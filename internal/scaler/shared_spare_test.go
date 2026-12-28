@@ -55,7 +55,8 @@ func TestSharedRestartUnconfirmed(t *testing.T) {
 }
 
 // An ordinary machine that is starting has to spare what the jobs it was started
-// for leave, by route: where a listener stands in the list says nothing.
+// for leave, by route. For listeners without a route in common, as here, their
+// order in the list makes no difference.
 func TestOrdinaryStartSpares(t *testing.T) {
 	slot := func(req string, gone bool) Slot { return Slot{Serves: map[string]bool{req: true}, Gone: gone} }
 	job := func(id, req string) Demand { return Demand{ID: id, Since: t0.Add(-time.Hour), Requires: req} }
@@ -117,5 +118,38 @@ func TestSharedWaitsForSpareUntilLate(t *testing.T) {
 		if got := Recheck(in, "b", false, docs).Reason; got != c.why || slices.Contains(did(Decide(in)), "start b") != (c.why == "") {
 			t.Errorf("after %v: last check %q, want %q; decided %v", c.after, got, c.why, did(Decide(in)))
 		}
+	}
+}
+
+// The listener for the job that a machine was started for is gone. An ordinary
+// machine still covers the job until its start is over or late. A shared one does
+// not: an ordinary machine is started for it, another shared one waits.
+func TestStartedJobListenerGone(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		first, second bool // shared
+		want          []string
+	}{
+		{"ordinary, beside an ordinary one", false, false, []string{}},
+		{"ordinary, beside a shared one", false, true, []string{}},
+		{"shared, beside an ordinary one", true, false, []string{"start b"}},
+		{"shared, beside a shared one", true, true, []string{"no start b route_covered"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a, b := off("a", 1), off("b", 1)
+			a.Slots[0].Gone = true
+			if c.first {
+				a = shared(a, true)
+			}
+			if c.second {
+				b = shared(b, true)
+			}
+			in := Input{Now: t0, Settings: rules(), Machines: []Machine{a, b}, Demand: []Demand{waits("1", time.Hour)},
+				Open: []Open{{ID: 7, Machine: "a", Requires: ci, At: t0.Add(-time.Minute), Takes: []string{"1"}}}}
+			in.Settings.Starts = true
+			if got := did(Decide(in)); !slices.Equal(got, c.want) {
+				t.Errorf("decided %v, want %v", got, c.want)
+			}
+		})
 	}
 }
