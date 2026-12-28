@@ -1,6 +1,7 @@
 package github
 
 import (
+	"bytes"
 	"container/list"
 	"sync"
 )
@@ -66,6 +67,19 @@ func (c *ETagCache) remove(key string) {
 		c.order.Remove(el)
 		delete(c.entries, key)
 	}
+}
+
+// Clone returns an independent cache with the same entries and eviction order.
+func (c *ETagCache) Clone() *ETagCache {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	copy := NewETagCache(c.maxBytes)
+	for el := c.order.Back(); el != nil; el = el.Prev() {
+		entry := *el.Value.(*etagEntry)
+		entry.body = bytes.Clone(entry.body)
+		copy.put(entry)
+	}
+	return copy
 }
 
 // Clear drops every cached response.

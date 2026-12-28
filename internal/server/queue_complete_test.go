@@ -2,6 +2,10 @@ package server
 
 import (
 	"encoding/json"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -193,6 +197,43 @@ func TestQueueCompleteInReplies(t *testing.T) {
 	}
 }
 
+// replyQueueFixture prepares the first sync and read once. Each probe gets a
+// writable database copy and a new server, with the same poller and hub state.
+func replyQueueFixture(t *testing.T, created, began time.Duration) func() *queueEnv {
+	t.Helper()
+	seed := queueTest(t, "acme/web")
+	seed.read(time.Minute)
+	path := filepath.Join(t.TempDir(), "queue.db")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := seed.s.Store.DB.ExecContext(t.Context(), `VACUUM INTO ?`, path); err != nil {
+		t.Fatal(err)
+	}
+	hub := seed.hub
+	var ok, same int
+	var paths []string
+	hub.edit(func() { ok, same, paths = hub.ok, hub.same, slices.Clone(hub.paths) })
+	return func() *queueEnv {
+		s := jobTestServerOn(t, false, func(dst string) (*store.Store, error) { return openTemplateStore(path, dst) })
+		// Cache keys include the URL, so keep the fixture's listener. Only
+		// one probe uses it at a time; give it fresh runs and counters.
+		s.jobs.githubBase = seed.s.jobs.githubBase
+		s.jobs.cycles = seed.s.jobs.cycles
+		s.jobs.queueStart = seed.s.jobs.queueStart
+		s.jobs.queueNext = seed.s.jobs.queueNext
+		s.jobs.queueFailed = maps.Clone(seed.s.jobs.queueFailed)
+		s.jobs.groupsTried = maps.Clone(seed.s.jobs.groupsTried)
+		s.jobs.etags = seed.s.jobs.etags.Clone()
+		hub.edit(func() {
+			hub.runs = make(map[string][]*hubRun)
+			hub.ok, hub.same, hub.paths = ok, same, slices.Clone(paths)
+		})
+		hub.add("acme/web", 1, seed.t0.Add(created), "queued", selfHosted, "queued")
+		return &queueEnv{T: t, s: s, hub: hub, t0: seed.t0, now: seed.t0.Add(began)}
+	}
+}
+
 // A read that begins and ends while a reply is built: complete_as_of may not be
 // newer than the jobs of the reply. The read is put at each point where the
 // reply asks for the time, and sees a job created just before the reply began
@@ -226,12 +267,16 @@ func TestRepliesAreNotOlderThanTheirCompleteAsOf(t *testing.T) {
 			created, began time.Duration
 		}{{"before", 70 * time.Second, 80 * time.Second}, {"since", 90 * time.Second, time.Minute}} {
 			t.Run(name+", a job created "+tc.when, func(t *testing.T) {
+				t.Parallel()
+				fixtureStart := time.Now()
+				newProbe := replyQueueFixture(t, tc.created, tc.began)
 				created, seen, missed := tc.created, 0, 0
+				setup := time.Since(fixtureStart)
+				var calls time.Duration
+				var points, unknown int
 				for point := 1; ; point++ {
-					e := queueTest(t, "acme/web")
-					e.read(time.Minute)
-					e.hub.add("acme/web", 1, e.t0.Add(created), "queued", selfHosted, "queued")
-					e.now = e.t0.Add(tc.began)
+					start := time.Now()
+					e := newProbe()
 					asked := 0
 					e.s.Now = func() time.Time {
 						if asked++; asked == point {
@@ -239,14 +284,19 @@ func TestRepliesAreNotOlderThanTheirCompleteAsOf(t *testing.T) {
 						}
 						return e.now
 					}
+					setup += time.Since(start)
+					start = time.Now()
 					open, jobs, err := call(e)
+					calls += time.Since(start)
 					if err != nil {
 						t.Fatal(err)
 					}
 					if asked < point { // the reply was done before
 						break
 					}
+					points++
 					if open.CompleteAsOf == nil {
+						unknown++
 						continue // a read while the state itself is read: not known
 					}
 					switch at := time.Time(*open.CompleteAsOf).Sub(e.t0); {
@@ -258,6 +308,7 @@ func TestRepliesAreNotOlderThanTheirCompleteAsOf(t *testing.T) {
 						missed++
 					}
 				}
+				t.Logf("counts: points=%d seen=%d missed=%d unknown=%d setup=%s calls=%s", points, seen, missed, unknown, setup, calls)
 				if seen == 0 || missed == 0 && tc.when == "since" && name != "queue_times" { // which counts up to the end of the reply
 					t.Fatalf("the job was in %d replies and too new for %d: one case is not tested", seen, missed)
 				}
