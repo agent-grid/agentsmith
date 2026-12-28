@@ -60,14 +60,22 @@ func (l *liveFixture) wantPowerWarning(power azurePowerState, since time.Time) {
 // would be used on resumption, without ever dispatching another action.
 func (l *liveFixture) wantStartReserved(srv *Server) {
 	l.t.Helper()
-	in, _, _, err := srv.inputNow(l.t.Context(), nil, l.e.now())
+	// After the clock jump an old runner list would count both machines
+	// as unknown. With both runners freshly offline only the open start
+	// should consume a slot.
+	fresh := map[string][]runnerNow{l.scope(): {
+		{id: 101, name: l.names[0], labels: l.labels[0]},
+		{id: 102, name: l.names[1], labels: l.labels[1]},
+	}}
+	in, _, _, err := srv.inputNow(l.t.Context(), fresh, l.e.now())
 	if err != nil {
 		l.t.Fatal(err)
 	}
-	in.Stale = true
+	in.Stale = true // count existing reservations without planning new starts
+	d := scaler.Decide(in)
 	if len(in.Open) != 1 || !in.Open[0].PendingRequest || in.Open[0].Machine != l.id[0] ||
-		!slices.Contains(in.Spend.NotRecorded, l.id[0]) || scaler.Decide(in).On != 1 {
-		l.t.Fatalf("lost open start or reservation: open=%v spend=%+v on=%d", in.Open, in.Spend, scaler.Decide(in).On)
+		!slices.Contains(in.Spend.NotRecorded, l.id[0]) || d.On != 1 || len(d.Ended) != 0 {
+		l.t.Fatalf("lost open start or reservation: open=%v spend=%+v on=%d ended=%v", in.Open, in.Spend, d.On, d.Ended)
 	}
 	l.wantSent("start 1")
 }
