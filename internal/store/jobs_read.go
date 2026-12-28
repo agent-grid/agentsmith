@@ -142,7 +142,7 @@ func waitsSince(prefix string) string {
 // creation of the oldest job that was let go since.
 func openSince(prefix string, from time.Time) string {
 	t := strconv.FormatInt(Unix(from), 10)
-	return "(" + prefix + "created_at>=MIN(" + t + ",COALESCE((SELECT MIN(l.created_at) FROM jobs l WHERE l.released_at>=" + t + " AND l.status<>'completed')," + t + "))" +
+	return "(" + prefix + "created_at>=MIN(" + t + ",COALESCE((SELECT MIN(l.created_at) FROM jobs l INDEXED BY jobs_by_released WHERE l.released_at>=" + t + " AND l.status<>'completed')," + t + "))" +
 		" AND (" + prefix + "created_at>=" + t + " OR " + prefix + "released_at>=" + t + "))"
 }
 

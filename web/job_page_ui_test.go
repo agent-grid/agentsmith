@@ -185,3 +185,19 @@ hold = null;
 await pageCtx.reload({ quiet: true });
 assert.equal(data(), "all all all");`)
 }
+
+// A job that an approval let go days after it was created says until when it
+// was held, and waits from then (#686).
+func TestJobPageHeldUntil(t *testing.T) {
+	t.Parallel()
+	got := runJS(t, jobPage+`
+const j = await handle("GET", "/api/ui/jobs/3", null, "1");
+console.log("before: " + words(show(j)).includes("Held until"));
+console.log(words(show({ ...j, created_at: "2026-12-17T22:42:00Z", released_at: "2026-12-22T22:36:00Z", confirmed_at: "2026-12-22T22:41:00Z" })));
+process.exit(0);`)
+	for _, want := range []string{"before: false", "Held until: 14:36 PT, 6m ago", "Queue time: Waiting 5m 00s"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in\n%s", want, got)
+		}
+	}
+}
