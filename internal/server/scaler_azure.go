@@ -9,7 +9,6 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/azurepower"
-	"github.com/agent-grid/agentsmith/internal/store"
 )
 
 // What the scaler needs of Azure, and the gates before it may act (SPEC.md
@@ -173,15 +172,8 @@ func (s *Server) scalerGates(ctx context.Context, next api.ScalerSettings) error
 	for _, r := range rows {
 		names[r.ID] = r.DisplayName
 	}
-	// One that the owner set aside is never started, and nobody has to renew its
-	// shutdown time meanwhile. Once it is given back, its start checks it.
-	aside := map[string]bool{}
-	if owner, err := s.Store.HandsOff(ctx); err == nil {
-		for _, m := range next.Machines {
-			rule, _ := owner.Rule(m.MachineID, m.AzureID, true)
-			aside[m.MachineID] = rule.HandsOff
-		}
-	} else if !errors.Is(err, store.ErrHandsOffRead) {
+	aside, err := s.setAside(ctx, next.Machines) // once given back, its start checks it
+	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
