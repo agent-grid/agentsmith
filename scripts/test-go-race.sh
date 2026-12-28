@@ -134,9 +134,14 @@ for pid in $pids; do
 		# The log gets a summary. If the process failed, it also gets the
 		# package's own messages and the output of failed and unfinished tests.
 		# The timing report is uploaded, never the raw output.
-		report=$timings
-		[ "$report" = /dev/null ] || report=${timings%.json}-$process.json
-		if ! go run "$here/race-test-timings.go" "$report" "$result" <"$raw/$process"; then
+		# It also names slow tests without a weight, but not in the daily run,
+		# where every test takes longer.
+		report=$timings weights=
+		if [ "$report" != /dev/null ]; then
+			report=${timings%.json}-$process.json
+			weights=$here/server-race-weights.json
+		fi
+		if ! go run "$here/race-test-timings.go" "$report" "$result" ${weights:+"$weights"} <"$raw/$process"; then
 			echo "could not generate server race timing report" >&2
 			[ "$result" = 0 ] || cat "$raw/$process"
 		fi

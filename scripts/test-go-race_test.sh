@@ -28,6 +28,10 @@ cp "$here/test-go-race.sh" "$here/server-race-shards.go" "$here/race-test-timing
 # can be enough to move a test.
 sed -i.bak 's/^var allowancesMS = .*/var allowancesMS = []int{10_000, 20_000, 30_000, 40_000}/' scripts/server-race-shards.go
 grep -q '{10_000, 20_000, 30_000, 40_000}' scripts/server-race-shards.go
+# Tests without a weight go by their hash alone here. The planner's own tests
+# check what they count for.
+sed -i.bak 's/^const unmeasuredMS = .*/const unmeasuredMS = 0/' scripts/server-race-shards.go
+grep -q '^const unmeasuredMS = 0$' scripts/server-race-shards.go
 cat >scripts/server-race-weights.json <<'EOF'
 {"weights_ms":{"TestListed":900000,"FuzzNew":800000,"TestSecond":700000,"TestHeavy":600000,
 "TestThird":500000,"TestThirdToo":400000,"TestFourth":300000,"TestFourthToo":200000,"Example":5000}}
@@ -405,6 +409,26 @@ if grep -q 'Skipped tests' parallel-log; then
 	echo "the log lists skipped tests where none was skipped" >&2
 	exit 1
 fi
+# With the weights file, a notice names the passed tests that have no weight and
+# take longer than the planner assumes, and nothing else.
+echo '{"weights_ms":{"TestMeasured":1}}' >notice-weights.json
+cat >notice-events.json <<'EOF'
+{"Action":"pass","Package":"example.com/server","Test":"TestSlowNew/case","Elapsed":46}
+{"Action":"pass","Package":"example.com/server","Test":"TestSlowNew","Elapsed":46}
+{"Action":"pass","Package":"example.com/server","Test":"TestSlowToo","Elapsed":3.6}
+{"Action":"pass","Package":"example.com/server","Test":"TestQuickNew","Elapsed":3}
+{"Action":"pass","Package":"example.com/server","Test":"TestMeasured","Elapsed":90}
+{"Action":"pass","Package":"example.com/server","Elapsed":143}
+EOF
+go run "$here/race-test-timings.go" "$tmp/notice.json" 0 notice-weights.json <notice-events.json >notice-log
+grep '^::' notice-log >notice
+grep -q '^::notice title=[^:]*::TestSlowNew (46 s), TestSlowToo (4 s)\. ' notice
+[ "$(wc -l <notice)" -eq 1 ] || fail "want one notice"
+go run "$here/race-test-timings.go" "$tmp/notice.json" 0 <notice-events.json >notice-log
+if grep -q '^::' notice-log; then
+	fail "a notice without a weights file"
+fi
+
 # The log names each skipped case and its reason. The daily run's report goes to
 # /dev/null.
 go run "$here/race-test-timings.go" /dev/null 0 >skipped-log <<'EOF'

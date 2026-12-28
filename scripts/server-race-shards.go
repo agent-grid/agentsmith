@@ -25,12 +25,16 @@ var laneNames = []string{"first", "rest", "third", "fourth"}
 const laneProcesses = 2
 
 // What each lane's job does besides its server tests, in milliseconds, checked
-// against five CI runs with two processes. The first also has the Go checks. The second
+// against seven CI runs with two processes. The first also has the Go checks. The second
 // has the release snapshot and the third the lane script's own tests, which most
 // pull requests skip: both values lie between the times with and without them.
-// The fourth has the other packages' race tests. Its time varies with how many
-// of them Go takes from its cache: 139 to 218 s in those runs, median 197 s.
-var allowancesMS = []int{95_000, 60_000, 60_000, 195_000}
+// The fourth has the other packages' race tests: 148 s with most of them run
+// afresh, less when Go takes more of them from its cache.
+var allowancesMS = []int{95_000, 60_000, 60_000, 145_000}
+
+// What a test without a weight counts for. 95% of the measured tests take less.
+// The timing report names new tests that take longer (race-test-timings.go).
+const unmeasuredMS = 3_000
 
 // sharedPerfServer builds its database once per test process. Keep its users
 // together and budget one cold initialization, rather than splitting that cost
@@ -155,6 +159,15 @@ func partition(input io.Reader, weights map[string]int) ([]weightedTests, error)
 	for i := range shards {
 		shards[i].weight = allowancesMS[i/laneProcesses]
 	}
+	// Place the tests without a weight first, by a stable hash, so that the
+	// measured ones even out what these are likely to take.
+	for _, name := range unknown {
+		hash := fnv.New32a()
+		_, _ = hash.Write([]byte(name))
+		i := int(hash.Sum32() % uint32(len(shards)))
+		shards[i].names = append(shards[i].names, name)
+		shards[i].weight += unmeasuredMS
+	}
 	for _, tests := range known {
 		best := 0
 		for i := 1; i < len(shards); i++ {
@@ -164,12 +177,6 @@ func partition(input io.Reader, weights map[string]int) ([]weightedTests, error)
 		}
 		shards[best].names = append(shards[best].names, tests.names...)
 		shards[best].weight += tests.weight
-	}
-	for _, name := range unknown {
-		hash := fnv.New32a()
-		_, _ = hash.Write([]byte(name))
-		i := int(hash.Sum32() % uint32(len(shards)))
-		shards[i].names = append(shards[i].names, name)
 	}
 	return shards, nil
 }
