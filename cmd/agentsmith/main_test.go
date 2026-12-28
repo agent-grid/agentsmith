@@ -126,3 +126,17 @@ func TestWindowsWatchOnlyCommands(t *testing.T) {
 		t.Errorf("agent provision: exit %d, stderr %q, stdout %q", code, &stderr, &stdout)
 	}
 }
+
+// A copy of this binary named agentsmith-pause is that command only: it takes
+// none of agentsmith's, and agentsmith does not take it as one.
+func TestPauseIsACommandOfItsOwn(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := start([]string{"/usr/local/libexec/agentsmith-pause", "version"}, strings.NewReader(""), &stdout, &stderr)
+	if code == cliutil.OK || stdout.Len() > 0 || !strings.HasPrefix(stderr.String(), "agentsmith-pause: error: ") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, &stdout, &stderr)
+	}
+	stderr.Reset()
+	if code := start([]string{"/usr/local/bin/agentsmith", "agentsmith-pause"}, strings.NewReader(""), &stdout, &stderr); code != cliutil.Usage {
+		t.Fatalf("exit %d, stderr %q", code, &stderr)
+	}
+}

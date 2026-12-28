@@ -1,0 +1,632 @@
+package pause
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+)
+
+const (
+	pauseFor   = 4 * time.Minute  // then the timer ends a pause that is not sealed
+	sealMargin = time.Minute      // a seal needs this much of it left
+	retryEvery = 15 * time.Second // between two tries of the timer
+	settleTime = 5 * time.Second  // for a stop, a freeze or a thaw to show
+	pollEvery  = 100 * time.Millisecond
+)
+
+// state is what is kept between calls, in one file, so that every step from
+// one state to the next is one rename.
+type state struct {
+	V    int    `json:"v"`
+	Mark mark   `json:"mark"`           // the newest request taken from the scaler
+	Last string `json:"last,omitempty"` // the last pause that ended
+	Open *pause `json:"open,omitempty"`
+}
+
+type mark struct {
+	Key        string `json:"key"` // SHA-256 of the scaler's key: a new key counts from the start
+	Generation int64  `json:"generation"`
+	Seq        int64  `json:"seq"`
+	Payload    string `json:"payload"` // SHA-256
+}
+
+type pause struct {
+	ID      string   `json:"id"`
+	Boot    string   `json:"boot"`
+	State   string   `json:"state"`
+	Owner   owner    `json:"owner"`    // the owner's file as it was when the pause began
+	GateSum string   `json:"gate_sum"` // of the owner's program, SHA-256
+	Runners []record `json:"runners"`
+	Until   int64    `json:"until"`            // when the timer ends it, in seconds since boot
+	Code    string   `json:"code,omitempty"`   // why the last try to end it failed
+	Runner  int64    `json:"runner,omitempty"` // which one that was about
+}
+
+// record is what a listed runner's service held when the pause began.
+type record struct {
+	Service string      `json:"service"`
+	ID      int64       `json:"id"`
+	Cgroup  string      `json:"cgroup"`
+	Procs   [3]identity `json:"procs"` // launcher, node, listener
+}
+
+type identity struct {
+	PID   int    `json:"pid"`
+	Start uint64 `json:"start"`
+}
+
+type engine struct {
+	sys  system
+	log  *slog.Logger
+	boot string
+	st   state
+}
+
+// serve answers one request.
+func (e *engine) serve(input []byte) answer {
+	env, err := readEnvelope(input)
+	if err != nil {
+		return e.finish("", answer{}, refuse(codeRequest))
+	}
+	if env.Do == doStatus {
+		return e.locked(doStatus, func() error { return nil })
+	}
+	return e.locked("request", func() error { return e.act(env) })
+}
+
+// expire is what the timer runs. It ends only the pause it was made for, and
+// never a sealed one, so a timer that is left over is harmless.
+func (e *engine) expire(id string) answer {
+	return e.locked("expire", func() error {
+		if p := e.st.Open; p != nil && p.ID == id && p.State != stateSealed {
+			return e.end(false)
+		}
+		if err := e.sys.StopTimer(id); err != nil {
+			e.log.Warn("timer not stopped", "id", id)
+		}
+		return nil
+	})
+}
+
+// locked runs do under the one lock that every call takes, and describes how
+// things are after it. While a pause is on, that is what a new look at the
+// machine shows, never what was meant to be.
+func (e *engine) locked(what string, do func() error) answer {
+	unlock, err := e.sys.Lock()
+	if err != nil {
+		return e.finish(what, answer{}, err)
+	}
+	defer unlock()
+	if err := e.load(); err != nil {
+		return e.finish(what, answer{Boot: e.boot}, err)
+	}
+	err = do()
+	a := answer{State: stateIdle, ID: e.st.Last, Boot: e.boot}
+	if p := e.st.Open; p != nil {
+		a.State, a.ID, a.PauseBoot = p.State, p.ID, p.Boot
+		runners, wrong := e.inspect(p)
+		if a.Runners = runners; err == nil {
+			err = wrong
+		}
+		if up, upErr := e.sys.Uptime(); upErr == nil && p.State == statePaused && p.Boot == e.boot {
+			a.ThawIn = max(0, p.Until-int64(up.Seconds()))
+		}
+	}
+	return e.finish(what, a, err)
+}
+
+func (e *engine) finish(what string, a answer, err error) answer {
+	a.V, a.At = 1, e.sys.Now().UTC().Truncate(time.Second)
+	var r *refusal
+	if err != nil && !errors.As(err, &r) {
+		r = refuse(codeSystem).because(err)
+	}
+	if r != nil {
+		a.Code, a.Runner = r.code, r.runner
+	}
+	e.log.Info("pause", "do", what, "id", a.ID, "state", a.State, "code", a.Code, "runner", a.Runner)
+	return a
+}
+
+func (e *engine) load() error {
+	if e.boot = e.sys.Boot(); e.boot == "" {
+		return refuse(codeSystem)
+	}
+	data, err := e.sys.Load()
+	if err != nil {
+		return refuse(codeState).because(err)
+	}
+	e.st = state{V: 1}
+	if data != nil {
+		if err := strict(data, &e.st); err != nil || e.st.V != 1 {
+			return refuse(codeState).because(err)
+		}
+	}
+	// A hold without a pause means that the state is lost. Nothing here can
+	// know then whether a power-off is pending: that takes a person.
+	if held, err := e.sys.Held(); err != nil || held && e.st.Open == nil {
+		return refuse(codeState).because(err)
+	}
+	return nil
+}
+
+func (e *engine) save(next state) error {
+	data, err := json.Marshal(next)
+	if err == nil {
+		err = e.sys.Save(data)
+	}
+	if err != nil {
+		return refuse(codeState).because(err)
+	}
+	e.st = next
+	return nil
+}
+
+// put saves p as the open pause.
+func (e *engine) put(p pause) error {
+	next := e.st
+	next.Open = &p
+	return e.save(next)
+}
+
+// act does what a signed request asks for, if the right one asks, this
+// machine is meant, in this boot and now, and the request is a new one.
+func (e *engine) act(env envelope) error {
+	// An open pause is ended with the keys it began with, whatever has become
+	// of the owner's file since.
+	o, err := owner{}, error(nil)
+	if p := e.st.Open; p != nil {
+		o = p.Owner
+	} else if o, err = e.sys.Owner(); err != nil {
+		return refuse(codeOwner)
+	}
+	payload, by, err := o.verify(env)
+	if err != nil {
+		return err
+	}
+	operator := by.Name != o.Scaler.Name
+	req, err := readRequest(payload, by, operator)
+	if err != nil {
+		return err
+	}
+	left := time.Unix(req.Expires, 0).Sub(e.sys.Now())
+	switch {
+	case req.Host != o.Host:
+		return refuse(codeHost)
+	case left <= 0 || left > maxValid:
+		return refuse(codeExpired)
+	case req.Boot != e.boot:
+		return refuse(codeBoot)
+	}
+	e.log.Info("request", "do", req.Do, "id", req.ID, "generation", req.Generation, "seq", req.Seq,
+		"outcome", req.Outcome, "azure_request_id", req.AzureID)
+	if !operator {
+		m := mark{Key: hash(by.Key), Generation: req.Generation, Seq: req.Seq, Payload: hash(payload)}
+		if m == e.st.Mark {
+			return e.again(req)
+		}
+		if m.Key == e.st.Mark.Key && !m.after(e.st.Mark) {
+			return refuse(codeOld)
+		}
+		next := e.st
+		next.Mark = m
+		if err := e.save(next); err != nil {
+			return err
+		}
+	}
+	switch req.Do {
+	case doPause:
+		return e.pause(o, req.ID)
+	case doSeal:
+		return e.seal(req.ID)
+	default:
+		return e.thaw(req)
+	}
+}
+
+func hash(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func (m mark) after(o mark) bool {
+	return m.Generation > o.Generation || m.Generation == o.Generation && m.Seq > o.Seq
+}
+
+// again answers the very request that was taken last, whose answer may have
+// been lost. It does nothing: the answer shows how things are now.
+func (e *engine) again(req request) error {
+	now := stateIdle
+	if p := e.st.Open; p != nil && p.ID == req.ID {
+		now = p.State
+	}
+	switch {
+	case req.Do == doPause && now == statePaused,
+		req.Do == doSeal && now == stateSealed,
+		req.Do == doThaw && now == stateIdle && e.st.Last == req.ID:
+		return nil
+	}
+	return refuse(codeRepeated)
+}
+
+// pause is the only thing that begins one. Up to the timer it only looks.
+func (e *engine) pause(o owner, id string) error {
+	if e.st.Open != nil {
+		return refuse(codeOpen)
+	}
+	if e.st.Last == id {
+		return refuse(codeOver)
+	}
+	seen, err := e.look(o)
+	if err != nil {
+		return err
+	}
+	agent, err := e.sys.Account(o.AgentUser, nil)
+	if err != nil {
+		return refuse(codeOwner) // it names an account that isn't there
+	}
+	p := pause{ID: id, Boot: e.boot, State: stateUndoing, Owner: o}
+	for i, r := range o.Runners {
+		s := seen.runners[i]
+		procs, err := s.idle()
+		if err != nil {
+			return err.of(r.ID)
+		}
+		if s.frozen || procs[2].Stopped { // by somebody else, who may count on it
+			return refuse(codeRunnerNotIdle).of(r.ID)
+		}
+		if err := e.harmless(s.unit.User, agent, procs); err != nil {
+			return err.of(r.ID)
+		}
+		if err := e.sys.Condition(r.Service); err != nil {
+			return refuse(codeCondition).of(r.ID).because(err)
+		}
+		rec := record{Service: r.Service, ID: r.ID, Cgroup: s.unit.Cgroup}
+		for j, q := range procs {
+			rec.Procs[j] = identity{q.PID, q.Start}
+		}
+		p.Runners = append(p.Runners, rec)
+	}
+	if seen.stray != nil {
+		return seen.stray
+	}
+	if p.GateSum, err = e.sys.GateSum(o.Gate); err != nil {
+		return refuse(codeGate).because(err)
+	}
+	up, err := e.sys.Uptime()
+	if err != nil {
+		return refuse(codeSystem).because(err)
+	}
+	p.Until = int64((up + pauseFor).Seconds())
+
+	// First the timer, then the state, then the first effect. After a crash
+	// in between there is always a timer that undoes what the state names; a
+	// timer without a state does nothing.
+	if err := e.sys.SetTimer(id, pauseFor); err != nil {
+		return refuse(codeTimer).because(err)
+	}
+	if err := e.put(p); err != nil {
+		return err
+	}
+	if err := e.apply(p); err != nil {
+		return e.undo(err)
+	}
+	return nil
+}
+
+// apply blocks new local work, stops every listener and freezes its service.
+// A stopped listener starts no job, so what is seen after the stop is still
+// so when the freeze takes effect, and after the freeze it is looked at again.
+func (e *engine) apply(p pause) error {
+	if err := e.ask(p, "close"); err != nil {
+		return err
+	}
+	for _, r := range p.Runners {
+		if err := e.signal(r, true); errors.Is(err, errGone) {
+			return refuse(codeRunnerChanged).of(r.ID)
+		} else if err != nil {
+			return refuse(codeSystem).of(r.ID).because(err)
+		}
+	}
+	if err := e.await(p, false); err != nil {
+		return err
+	}
+	for _, r := range p.Runners {
+		if err := e.sys.Freeze(r.Service); err != nil {
+			return refuse(codeFreeze).of(r.ID).because(err)
+		}
+	}
+	if err := e.await(p, true); err != nil {
+		return err
+	}
+	p.State = statePaused
+	return e.put(p)
+}
+
+// seal makes a pause last until a power-off of the machine is settled.
+func (e *engine) seal(id string) error {
+	p := e.st.Open
+	switch {
+	case p == nil && e.st.Last == id:
+		return refuse(codeOver)
+	case p == nil:
+		return refuse(codeNotPaused)
+	case p.ID != id:
+		return refuse(codeOpen)
+	case p.State == stateSealed:
+		return nil
+	case p.State != statePaused || p.Boot != e.boot:
+		return refuse(codeNotPaused)
+	}
+	if o, err := e.sys.Owner(); err != nil || !reflect.DeepEqual(o, p.Owner) {
+		return refuse(codeOwner)
+	}
+	if err := e.confirm(*p); err != nil {
+		return e.undo(err)
+	}
+	if err := e.sys.StopTimer(id); err != nil {
+		e.log.Warn("timer not stopped", "id", id)
+	}
+	return nil
+}
+
+func (e *engine) confirm(p pause) error {
+	if err := e.ask(p, "check"); err != nil {
+		return err
+	}
+	if _, err := e.inspect(&p); err != nil {
+		return err
+	}
+	up, err := e.sys.Uptime()
+	if err != nil {
+		return refuse(codeSystem).because(err)
+	}
+	if p.Until-int64(up.Seconds()) < int64(sealMargin.Seconds()) {
+		return refuse(codeTooLate)
+	}
+	// The hold comes first. If all stops here, no runner starts after a
+	// restart, and the timer or a thaw still ends the pause.
+	if err := e.sys.Hold(p.ID); err != nil {
+		return refuse(codeState).because(err)
+	}
+	p.State = stateSealed
+	return e.put(p)
+}
+
+// thaw ends a pause, for the scaler or for an operator.
+func (e *engine) thaw(req request) error {
+	p := e.st.Open
+	switch {
+	case p == nil:
+		// The id is over all the same: a pause with it that comes later is refused.
+		next := e.st
+		next.Last = req.ID
+		return e.save(next)
+	case p.ID != req.ID:
+		return refuse(codeOpen)
+	case p.State == stateSealed && req.Outcome == "":
+		return refuse(codeSealed)
+	case req.Outcome == outcomeOff && p.Boot == e.boot:
+		return refuse(codeNotOff)
+	}
+	if req.Do == doRelease {
+		line, err := json.Marshal(map[string]string{
+			"at": e.sys.Now().UTC().Format(time.RFC3339), "do": req.Do, "id": req.ID, "boot": e.boot,
+			"was": p.State, "operator": req.Operator, "outcome": req.Outcome, "reason": req.Reason,
+		})
+		if err == nil {
+			err = e.sys.Audit(line)
+		}
+		if err != nil {
+			return refuse(codeAudit).because(err)
+		}
+	}
+	return e.end(req.Do == doRelease)
+}
+
+// undo ends a pause that did not come about, and says why it did not, or what
+// is still not undone, which matters more.
+func (e *engine) undo(cause error) error {
+	e.log.Warn("undoing", "id", e.st.Open.ID, "cause", cause.Error())
+	if err := e.end(false); err != nil {
+		return err
+	}
+	return cause
+}
+
+// end takes back all that a pause did: the start condition, the freeze, the
+// stop and the block on local work. Each of these may have been taken back
+// before, or never done. One that fails keeps none of the others from being
+// tried, and only when nothing has failed is the pause over. Until then the
+// timer tries again.
+//
+// A release by an operator is over even if the gate does not open. That is
+// the way out when the program is gone for good.
+func (e *engine) end(byOperator bool) error {
+	p := *e.st.Open
+	sealed := p.State == stateSealed
+	if sealed || p.Boot != e.boot {
+		// The timer that tries again is gone. As in pause, it comes first: as
+		// long as the state says sealed, it does nothing.
+		if err := e.sys.SetTimer(p.ID, retryEvery); err != nil {
+			e.log.Warn("no timer", "id", p.ID)
+		}
+	}
+	next := e.st
+	next.Last = p.ID // before anything moves: from here on the id is worth nothing
+	p.State, p.Code, p.Runner = stateUndoing, "", 0
+	next.Open = &p
+	if err := e.save(next); err != nil && sealed {
+		return err // nobody could tell later that it was settled, so it stays sealed
+	}
+
+	var failed *refusal
+	try := func(r *refusal) {
+		if r != nil {
+			e.log.Warn("not undone", "id", p.ID, "code", r.Error(), "runner", r.runner)
+			if failed == nil {
+				failed = r
+			}
+		}
+	}
+	unhold := e.sys.Unhold()
+	if unhold != nil {
+		try(refuse(codeState).because(unhold))
+	}
+	if p.Boot == e.boot { // the recorded processes are of that boot
+		try(e.unfreeze(p))
+	}
+	if unhold == nil { // with it, systemd would only keep them back again
+		try(e.startKept(p))
+	}
+	if _, err := e.sys.Gate(p.Owner.Gate, p.GateSum, "open", p.ID); err != nil {
+		try(refuse(codeGateOpen).because(err))
+	}
+	if failed != nil && !(byOperator && failed.code == codeGateOpen) {
+		p.Code, p.Runner = failed.code, failed.runner
+		if err := e.put(p); err != nil {
+			e.log.Warn("reason not saved", "id", p.ID)
+		}
+		return failed
+	}
+	next.Open = nil
+	if err := e.save(next); err != nil {
+		return err
+	}
+	if err := e.sys.StopTimer(p.ID); err != nil {
+		e.log.Warn("timer not stopped", "id", p.ID)
+	}
+	if failed != nil {
+		return failed
+	}
+	return nil
+}
+
+// unfreeze thaws every service and lets the recorded listeners go on, until a
+// look at the machine confirms it.
+func (e *engine) unfreeze(p pause) *refusal {
+	for end := e.sys.Now().Add(settleTime); ; e.sys.Sleep(pollEvery) {
+		stuck := map[string]error{}
+		for _, r := range p.Runners {
+			stuck[r.Service] = e.sys.Thaw(r.Service)
+			if err := e.signal(r, false); err != nil && !errors.Is(err, errGone) {
+				stuck[r.Service] = err
+			}
+		}
+		units, err := e.sys.Units()
+		procs, err2 := e.sys.Procs()
+		if err = errors.Join(err, err2); err != nil {
+			return refuse(codeThaw).because(err)
+		}
+		bad := (*refusal)(nil)
+		for _, r := range p.Runners {
+			frozen, err := e.sys.Frozen(r.Cgroup)
+			if frozen || err != nil || stopped(procs, r.Procs[2]) ||
+				// A freeze that systemd has not finished could still come. Only
+				// its word that it thawed, or a service that has ended, rules that out.
+				stuck[r.Service] != nil && units[r.Service].Active == "active" {
+				bad = refuse(codeThaw).of(r.ID).because(errors.Join(err, stuck[r.Service]))
+				break
+			}
+		}
+		if bad == nil || e.sys.Now().After(end) {
+			return bad
+		}
+	}
+}
+
+func stopped(procs []proc, id identity) bool {
+	return slices.ContainsFunc(procs, func(q proc) bool {
+		return q.PID == id.PID && q.Start == id.Start && q.Stopped
+	})
+}
+
+// startKept starts the listed services that the start condition kept back,
+// and no other: one that is off for another reason stays off.
+func (e *engine) startKept(p pause) *refusal {
+	units, err := e.sys.Units()
+	if err != nil {
+		return refuse(codeStart).because(err)
+	}
+	var failed *refusal
+	for _, r := range p.Runners {
+		if u := units[r.Service]; u.Kept && u.ended() {
+			if err := e.sys.Start(r.Service); err != nil && failed == nil {
+				failed = refuse(codeStart).of(r.ID).because(err)
+			}
+		}
+	}
+	return failed
+}
+
+var errGone = errors.New("the process has ended")
+
+// signal stops the listener of r or lets it go on, that very process and no
+// other: it is pinned first and compared with the record after that.
+func (e *engine) signal(r record, stop bool) error {
+	id := r.Procs[2]
+	p, err := e.sys.Pin(id.PID)
+	if err != nil {
+		return err
+	}
+	defer p.Close()
+	start, err := p.Start()
+	if err != nil {
+		return err
+	}
+	if start != id.Start {
+		return errGone
+	}
+	if stop {
+		return p.Stop()
+	}
+	return p.Continue()
+}
+
+// ask puts the gate's question. Only the exact answer lets a pause go on.
+func (e *engine) ask(p pause, verb string) error {
+	out, err := e.sys.Gate(p.Owner.Gate, p.GateSum, verb, p.ID)
+	if err != nil || strings.TrimSuffix(out, "\n") != "clear "+p.ID {
+		return refuse(codeGate).because(err)
+	}
+	return nil
+}
+
+// await waits until every listener is stopped, and frozen if asked for. It
+// ends at once when anything else on the machine is not as recorded.
+func (e *engine) await(p pause, frozen bool) error {
+	for end := e.sys.Now().Add(settleTime); ; e.sys.Sleep(pollEvery) {
+		seen, err := e.look(p.Owner)
+		if err != nil {
+			return err
+		}
+		if seen.stray != nil {
+			return seen.stray
+		}
+		late := int64(0)
+		for i, r := range p.Runners {
+			procs, err := seen.runners[i].idle()
+			if err != nil {
+				return err.of(r.ID)
+			}
+			if !r.same(procs) {
+				return refuse(codeRunnerChanged).of(r.ID)
+			}
+			if !procs[2].Stopped || seen.runners[i].frozen != frozen {
+				late = r.ID
+			}
+		}
+		if late == 0 {
+			return nil
+		}
+		if e.sys.Now().After(end) {
+			return refuse(codeFreeze).of(late)
+		}
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/user"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/cliutil"
 	"github.com/agent-grid/agentsmith/internal/mcpbridge"
+	"github.com/agent-grid/agentsmith/internal/pause"
 	"github.com/agent-grid/agentsmith/internal/runner"
 	"github.com/agent-grid/agentsmith/internal/server"
 	"github.com/agent-grid/agentsmith/internal/service"
@@ -90,7 +92,16 @@ func watchOnly(goos, cmd string, args []string) error {
 
 func main() {
 	agent.FindHome = agentHome
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(start(os.Args, os.Stdin, os.Stdout, os.Stderr))
+}
+
+// start runs this binary under the name it was called by: a copy named
+// agentsmith-pause is that root command and nothing else (SPEC.md §3.10).
+func start(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if filepath.Base(argv[0]) == pause.Name {
+		return pause.Main(argv[1:], stdin, stdout, stderr)
+	}
+	return run(argv[1:], stdout, stderr)
 }
 
 func run(argv []string, stdout, stderr io.Writer) int {
