@@ -122,6 +122,8 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 			continue
 		}
 		newest[a.MachineID] = true
+		// A failed poll and a retained VM warning can both need attention.
+		signIn = signIn || a.EndedAt == nil && a.Error == azureCredential
 		if roomStop(&a) && (a.EndedAt == nil || ended && a.Ended == scaler.EndOff && recent(now, *a.EndedAt)) {
 			limit := "the machine limit"
 			if a.Detail == scaler.MaxUSD {
@@ -142,12 +144,18 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 			took := humanDur(max(0, now.Sub(since)))
 			switch a.StartPower {
 			case string(vmStopped):
-				add("start_unresolved", mcp.SeverityWarning, a.MachineID, &since, "VM stopped but allocated for %s. Check for work, then deallocate and settle any open start. It still costs money.", took)
+				add("start_unresolved", mcp.SeverityWarning, a.MachineID, &since, "VM stopped but allocated at last check. First seen %s ago. Check for work, then deallocate and settle to stop costs.", took)
 				continue
 			case string(vmUnknown):
 				add("start_unresolved", mcp.SeverityWarning, a.MachineID, &since, "VM power unknown for %s. Restore read access and check Azure before settling. It still counts toward cost and quota.", took)
-				signIn = signIn || a.Error == azureCredential
 				continue
+			case string(vmStarting), string(vmStopping):
+				// Even with scaling off, closeStarts keeps following these
+				// VMs. A change of direction must not reset the deadline.
+				if startPowerBlocked(a) && now.Sub(*a.ConfirmedAt) >= store.StartWarning {
+					add("start_unresolved", mcp.SeverityWarning, a.MachineID, &since, "VM %s for %s after a confirmed start. Check the VM and activity log in Azure. It counts toward cost and quota.", a.StartPower, took)
+					continue
+				}
 			}
 		}
 		switch {
@@ -189,7 +197,7 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 			add(scaler.ErrShort, mcp.SeverityWarning, a.MachineID, a.EndedAt, "%s started, but ten minutes later it had no free runner for every job it was started for. Another machine may start for the rest.", name(a.MachineID))
 		case ended && a.Ended == scaler.EndGone:
 			add("vm_gone", mcp.SeverityWarning, a.MachineID, a.EndedAt, "Azure has no VM under the id of %s: the %s was given up, and it counts as off. Take it off the list, or correct its Azure id.", name(a.MachineID), a.Action)
-		case a.Stage == store.ScalerConfirmed && set.Mode == api.ScalerOff: // closeStarts ends it
+		case a.Stage == store.ScalerConfirmed && set.Mode == api.ScalerOff: // other confirmed starts close without a decision
 		case a.EndedAt == nil && slowAction(a, now): // it stays open, and is looked at until Azure says how it ended
 			took, code, why := humanDur(now.Sub(*a.SentAt)), "start_slow", ""
 			if a.Action == "stop" {
@@ -213,7 +221,6 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 				add(code, mcp.SeverityWarning, a.MachineID, a.SentAt, "Azure was asked to %s %s %s ago and has not said what became of it%s. It counts as on.", a.Action, name(a.MachineID), took, why)
 			}
 		}
-		signIn = signIn || a.EndedAt == nil && a.Error == azureCredential
 	}
 	if !live {
 		return out, nil
