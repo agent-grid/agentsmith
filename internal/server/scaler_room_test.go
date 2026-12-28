@@ -116,6 +116,35 @@ func TestScalerRoomHeldEvidence(t *testing.T) {
 	check(0, false, true)
 	check(0, true, false)
 	check(scalerListAge+time.Second, false, false)
+	// An answer from the future proves nothing. The same one is good once the
+	// clock got there, though the decision began before (#790).
+	at := 6 * time.Second
+	check(-at, false, false)
+	l.e.advance(at)
+	check(-at, false, true)
+	check(-at, true, false)
+}
+
+// The first job is read slowly, so GitHub says that the other one is held
+// seconds after the decision began. That is not from the future: the job that
+// is ready still gets its room in the same decision (#790).
+func TestScalerRoomHeldRunSlowRead(t *testing.T) {
+	l := roomFixture(t)
+	id := l.job("queued", "", 30*time.Minute)
+	var read []int64
+	l.hub(func() {
+		l.gh.heldJob = id
+		l.gh.jobRead = func(job int64) {
+			if read = append(read, job); len(read) == 1 {
+				l.e.advance(6 * time.Second)
+			}
+		}
+	})
+	l.minute()
+	if len(read) < 2 || read[0] != 1 || !slices.Contains(read, id) || l.e.srv.jobsSaid()[id].state != jobHeld {
+		t.Fatalf("want job 1 read before held job %d, got %v", id, read)
+	}
+	l.wantSent("deallocate 1")
 }
 
 func TestScalerRoomStatus(t *testing.T) {
@@ -267,43 +296,68 @@ func TestScalerRoomRecheck(t *testing.T) {
 }
 
 // Exercise the write boundary independently of the planner. The machine
-// is ordinary, so the old shared-only guard would commit this stop.
+// is ordinary, so the old shared-only guard would commit this stop. It is idle
+// for long enough, so only the fit of the late job can refuse it.
 func TestScalerRoomTransaction(t *testing.T) {
-	l := roomFixture(t)
-	ctx := t.Context()
-	hold, err := l.held(ctx, l.id[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := l.e.now()
-	a := api.ScalerAction{MachineID: l.id[0], AzureID: testVM(0), At: now, Action: "stop", Detail: scaler.MaxOn,
-		Requires: newNeed("acme/web", []string{"self-hosted", "linux", "size-s"}).String(), Demand: []string{"1"}}
-	permit, err := l.e.st.PermitStop(ctx, a.MachineID, a.AzureID, hold, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	a.RequestID = permit.ID
-	policy, err := l.e.st.ScalerSettings(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	check := store.ScalerCheck{Hold: hold, Policy: &policy, Listeners: []store.StopListener{{ID: 101, Name: l.names[0], Root: strings.Repeat("a", 12), Repos: []string{"acme/web"}, Labels: l.labels[0]}}}
-	id := l.job("queued", "", time.Second)
-	l.exec(`UPDATE jobs SET labels_json='["docs"]' WHERE id=?`, id)
-	// Even with matching versions, the in-transaction fit check must veto.
-	check.Room, err = l.e.st.RoomVersion(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := l.e.st.SendScalerAction(ctx, now, &a, check); !errors.Is(err, store.ErrScalerWork) || a.ID != 0 {
-		t.Fatalf("late compatible work must veto the stop, got row %d, error %v", a.ID, err)
-	}
-	r, err := l.e.st.StopRequest(ctx, permit.ID)
-	if err != nil || r.State != store.StopPermit || r.ActionID != 0 || !r.SentAt.IsZero() {
-		t.Fatalf("veto consumed the permit: %+v, %v", r, err)
-	}
-	holds, err := l.e.st.ScalerHolds(ctx)
-	if err != nil || len(holds) != 1 || holds[0].ID != hold || holds[0].ActionID != 0 || len(l.auto()) != 0 {
-		t.Fatalf("veto linked the hold or saved a stop: %+v, %v", holds, err)
+	for name, late := range map[string]bool{"no other job": false, "late compatible job": true} {
+		t.Run(name, func(t *testing.T) {
+			l := roomFixture(t)
+			ctx := t.Context()
+			l.live(false, false)
+			for range 2 { // 590 seconds of idle time are not the 600 that the policy asks for
+				l.minute()
+			}
+			l.exec("DELETE FROM scaler_actions")
+			l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.MaxOn = 1 })
+			hold, err := l.held(ctx, l.id[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := l.e.now()
+			a := api.ScalerAction{MachineID: l.id[0], AzureID: testVM(0), At: now, Action: "stop", Detail: scaler.MaxOn,
+				Requires: newNeed("acme/web", []string{"self-hosted", "linux", "size-s"}).String(), Demand: []string{"1"}}
+			permit, err := l.e.st.PermitStop(ctx, a.MachineID, a.AzureID, hold, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.RequestID = permit.ID
+			policy, err := l.e.st.ScalerSettings(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check := store.ScalerCheck{Hold: hold, Policy: &policy, Listeners: []store.StopListener{{ID: 101, Name: l.names[0], Root: strings.Repeat("a", 12), Repos: []string{"acme/web"}, Labels: l.labels[0]}}}
+			if late {
+				id := l.job("queued", "", time.Second)
+				l.exec(`UPDATE jobs SET labels_json='["docs"]' WHERE id=?`, id)
+			}
+			// Even with matching versions, the in-transaction fit check must veto.
+			if check.Room, err = l.e.st.RoomVersion(ctx); err != nil {
+				t.Fatal(err)
+			}
+			err = l.e.st.SendScalerAction(ctx, now, &a, check)
+			r, e := l.e.st.StopRequest(ctx, permit.ID)
+			if e != nil {
+				t.Fatal(e)
+			}
+			holds, e := l.e.st.ScalerHolds(ctx)
+			if e != nil || len(holds) != 1 || holds[0].ID != hold {
+				t.Fatalf("want the one hold: %+v, %v", holds, e)
+			}
+			if !late {
+				if err != nil || a.ID == 0 || len(l.auto()) != 1 || holds[0].ActionID != a.ID || r.ActionID != a.ID || r.State != store.StopPossiblySent {
+					t.Fatalf("want one stop with the hold and the used permit: row %d, hold %+v, permit %+v, %v", a.ID, holds, r, err)
+				}
+				return
+			}
+			if !errors.Is(err, store.ErrScalerWork) || a.ID != 0 {
+				t.Fatalf("late compatible work must veto the stop, got row %d, error %v", a.ID, err)
+			}
+			if r.State != store.StopPermit || r.ActionID != 0 || !r.SentAt.IsZero() {
+				t.Fatalf("veto consumed the permit: %+v", r)
+			}
+			if holds[0].ActionID != 0 || len(l.auto()) != 0 {
+				t.Fatalf("veto linked the hold or saved a stop: %+v", holds)
+			}
+		})
 	}
 }
