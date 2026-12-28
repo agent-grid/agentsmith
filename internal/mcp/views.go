@@ -119,7 +119,7 @@ var openJobsSchema = Obj(map[string]Schema{
 	"next_retry_at": timeS("When a paused sync resumes."),
 	"pause_reason":  Enum("Why it is paused.", "github_reserve", "budget", "github_retry"),
 	"note":          Str("In words, when sync is slowed to save GitHub requests: when the next one comes."),
-	"read_at":       timeS("When the waiting and running jobs were last read from GitHub, by a sync or by the fast read between syncs. Waits are measured to this time. Absent when they never were."),
+	"read_at":       timeS("When the waiting and running jobs were last read from GitHub, by a sync or by the fast read between syncs. Waits are measured to this time, except queue_s of a job row, which says itself until when it counts: do not add age_s to it. Absent when they never were."),
 	"age_s":         Int("How long ago read_at was, in seconds."),
 	"read_stale": Bool("That read is more than 90 seconds old, or there is none: do not act on the waiting or running jobs (start, stop or drain anything) until a newer read. " +
 		"stale can be false meanwhile: it only says that the next sync is not overdue."),
