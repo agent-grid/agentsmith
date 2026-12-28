@@ -99,7 +99,7 @@ func (s *Server) followStart(ctx context.Context, a api.ScalerAction) {
 
 func (s *Server) recordStartLook(ctx context.Context, r store.StartRequest, state, code string, ended time.Time) {
 	if err := s.Store.RecordStart(ctx, r, state, code, s.Now(), ended, false); err != nil && ctx.Err() == nil {
-		s.Log.Warn("could not record start outcome", "row", a.ID, "err", err)
+		s.Log.Warn("could not record start outcome", "machine_id", r.MachineID, "err", err)
 	}
 }
 

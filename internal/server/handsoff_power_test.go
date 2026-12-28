@@ -10,7 +10,6 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/mcp"
-	"github.com/agent-grid/agentsmith/internal/store"
 )
 
 // A refusal and even a terminal operation do not describe the VM. Keep
