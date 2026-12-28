@@ -11,7 +11,7 @@ import { clock } from '../clock.js';
 import * as ui from '../ui.js';
 import * as projects from '../projects.js';
 import * as kit from '../kit/index.js';
-import { unknownRunner, pill, jobState, unconfirmedCell, WAITING, UNCONFIRMED_WHY } from '../status.js';
+import { unknownRunner, pill, jobState, unconfirmedCell, WAITING, unconfirmedWhy } from '../status.js';
 import { staleSync, staleLine, asOf } from '../stale.js';
 import { osIcon, osOf } from '../icons/platform.js';
 import { lucide, withIcon, setLabel } from '../icons/lucide.js';
@@ -498,8 +498,8 @@ function unconfirmedNote(items) {
   const open = (items || []).filter(j => j.unconfirmed && !j.probably_finished_at);
   if (!open.length) return null;
   const last = open.reduce((t, j) => (j.confirmed_at && (!t || j.confirmed_at > t) ? j.confirmed_at : t), '');
-  const when = clock(last);
+  const when = clock(last), one = open.length === 1;
   return h('div', { class: 'statusline', role: 'status', 'data-scope': 'jobs-unconfirmed' },
     pill('warn', `${open.length} open job${open.length === 1 ? '' : 's'} not confirmed`),
-    h('span', null, last ? ` GitHub has not confirmed them since ${when}; they may have finished.` : ' GitHub has never confirmed them.', ` ${UNCONFIRMED_WHY}`));
+    h('span', { class: 'statusline-text' }, `${last ? `GitHub has not confirmed ${one ? 'it' : 'them'} since ${when}; ${one ? 'it' : 'they'} may have finished.` : `GitHub has never confirmed ${one ? 'it' : 'them'}.`} ${unconfirmedWhy(open.length)}`));
 }

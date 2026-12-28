@@ -60,8 +60,10 @@ export const WAITING = new Set(['queued', 'waiting', 'pending', 'requested']);
 // They may have finished, so they never show an open-ended elapsed time.
 const confirmedWhen = job => clockOrStamp(job.confirmed_at);
 
-// Why, while GitHub sync is current.
-export const UNCONFIRMED_WHY = 'Either the run is over and its jobs are not read yet, or the last syncs did not see the job.';
+// Why, while GitHub sync is current, for the n jobs a line is about.
+export const unconfirmedWhy = n => (n === 1
+  ? 'Either its run is over and was not read again yet, or the last syncs did not see the job.'
+  : 'Either their run is over and was not read again yet, or the last syncs did not see the jobs.');
 
 // The full sentence, for the tooltip.
 export function unconfirmedSince(job) {

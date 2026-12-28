@@ -188,7 +188,11 @@ func (s *Server) burstNow(ctx context.Context, runners []routing.Runner, listed 
 	if _, err := s.Store.GetState(ctx, store.StateBurstSince, &since); err != nil {
 		return nil, err
 	}
-	in.Last = lastBurstWanted(samples, time.Unix(since, 0))
+	on := time.Unix(since, 0)
+	if store.Ahead(on, now) { // the clock was set back since: when is not known
+		on = time.Time{}
+	}
+	in.Last = lastBurstWanted(samples, on)
 	public := s.publicRepos(ctx, now)
 	for _, g := range routing.Classify(runners, jobs).Groups { // oldest first
 		in.Groups = append(in.Groups, burst.Group{Repo: g.Repo, Labels: g.Labels,

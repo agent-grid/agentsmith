@@ -678,10 +678,15 @@ func (a *noToken) Token(context.Context) (string, any, error) {
 }
 func (a *noToken) Unauthorized(context.Context, any) error { return errAppTokenDown }
 
-// Without an App token no finished run can be read: the first four say so, and
-// the rest are not tried.
+// Without an App token no finished run and no long wait can be read: the first
+// four, or the first, say so, and the rest are not tried.
 func TestFinishedRunsStopWithoutAToken(t *testing.T) {
 	e := queueTest(t, "acme/web")
+	for i := range 3 {
+		e.hub.add("acme/web", int64(100+i), e.t0.Add(-12*time.Minute), "waiting", selfHosted, "queued")
+	}
+	e.full()
+	e.now = e.t0.Add(2 * time.Minute)
 	cred, err := e.s.pollingCredential(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -698,6 +703,10 @@ func TestFinishedRunsStopWithoutAToken(t *testing.T) {
 	}
 	if c.readEnded(runs) || auth.asked.Load() != queueParallel {
 		t.Fatalf("%d requests tried", auth.asked.Load())
+	}
+	auth.asked.Store(0)
+	if c.confirmLongWaits(); auth.asked.Load() != 1 {
+		t.Fatalf("%d long waits tried", auth.asked.Load())
 	}
 }
 
