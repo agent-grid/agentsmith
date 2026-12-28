@@ -1,6 +1,7 @@
 package store
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -66,8 +67,8 @@ func TestReleasedAt(t *testing.T) {
 			t.Errorf("step %d: waits since %s", i, jobs[0].WaitsSince())
 		}
 	}
-	// The bound keeps the lists of open jobs on their index.
-	rows, err := st.DB.Query("EXPLAIN QUERY PLAN SELECT COUNT(*) FROM jobs j INDEXED BY jobs_by_created WHERE " + openSince("j.", t0))
+	// Open jobs are read by their status, however old the oldest one let go is.
+	rows, err := st.DB.Query("EXPLAIN QUERY PLAN SELECT COUNT(*) FROM jobs j INDEXED BY jobs_by_status WHERE " + jobActive + " AND " + openSince("j.", t0))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,10 +82,8 @@ func TestReleasedAt(t *testing.T) {
 		}
 		plan += step + "\n"
 	}
-	for _, want := range []string{"SEARCH j USING INDEX jobs_by_created (created_at>?)", "SEARCH l USING INDEX jobs_by_released (released_at>?)"} {
-		if !strings.Contains(plan, want) {
-			t.Errorf("no %q in the plan:\n%s", want, plan)
-		}
+	if want := "SEARCH j USING INDEX jobs_by_status (status=?)"; !strings.Contains(plan, want) {
+		t.Errorf("no %q in the plan:\n%s", want, plan)
 	}
 	if w := (api.Job{CreatedAt: created}).WaitsSince(); !w.Equal(created) {
 		t.Errorf("never held: waits since %s", w)
@@ -170,5 +169,156 @@ func TestARunHeldOrLetGoIsReadAgain(t *testing.T) {
 	store("queued")
 	if at := releasedAt("runs"); at != 0 {
 		t.Errorf("a new attempt: let go at %d, want never", at)
+	}
+}
+
+// The lists of jobs have a job that was let go in their period, however long ago
+// it was created and whether or not it has finished (#781), after all the others:
+// pages go on into them. Statistics do not.
+func TestJobsLetGoInThePeriodAreListed(t *testing.T) {
+	st := openTokens(t)
+	ctx := t.Context()
+	now := time.Date(2026, 1, 20, 16, 0, 0, 0, time.UTC)
+	st.Clock = func() time.Time { return now }
+	add := func(id int64, status string, created, released time.Duration) {
+		t.Helper()
+		var let any
+		if released != 0 {
+			let = now.Add(-released).Unix()
+		}
+		if _, err := st.DB.Exec(`INSERT INTO jobs(id,run_id,run_attempt,repo,workflow_name,name,status,created_at,released_at,ran_on,runner_name,runner_group_name) VALUES (?,?,1,'acme/web','CI','test',?,?,?,'hosted','x','GitHub Actions')`,
+			id, id, status, now.Add(-created).Unix(), let); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const day = 24 * time.Hour
+	add(1, "completed", time.Hour, 0)
+	add(2, "completed", 5*time.Hour, 2*time.Hour) // held, all in the period: once
+	add(3, "completed", 9*day, 3*time.Hour)
+	add(4, "queued", 12*day, time.Hour)
+	add(5, "completed", 9*day, 2*day) // let go before the period
+	add(6, "waiting", 9*day, 0)       // still held
+	add(7, "completed", 9*day, 0)
+	for _, tc := range []struct {
+		name string
+		q    JobQuery
+		want []int64
+	}{
+		{"list", JobQuery{LetGo: true}, []int64{1, 2, 3, 4}},
+		{"until before the last was let go", JobQuery{LetGo: true, To: now.Add(-90 * time.Minute)}, []int64{2, 3}},
+		{"completed", JobQuery{LetGo: true, Status: "completed"}, []int64{1, 2, 3}},
+		{"queued", JobQuery{LetGo: true, Status: "queued"}, []int64{4}},
+		{"queued, until before it was let go", JobQuery{LetGo: true, Status: "queued", To: now.Add(-90 * time.Minute)}, []int64{}},
+		{"by provider", JobQuery{LetGo: true, Provider: api.ProviderGitHub}, []int64{1, 2, 3, 4}},
+		{"statistics", JobQuery{}, []int64{1, 2}},
+	} {
+		tc.q.From = now.Add(-day)
+		for _, limit := range []int{0, 1, 2, 3, 4, 5} {
+			q, got := tc.q, []int64{}
+			q.Limit = limit
+			for range 10 {
+				page, err := st.QueryJobs(ctx, q)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, j := range page {
+					got = append(got, j.ID)
+				}
+				if limit == 0 || len(page) < limit {
+					break
+				}
+				last := page[len(page)-1]
+				q.CursorTime, q.CursorID = last.CreatedAt, last.ID
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("%s, pages of %d: jobs %v, want %v", tc.name, limit, got, tc.want)
+			}
+		}
+	}
+}
+
+// A job's queue time starts when it was let go, also once it has started or
+// finished (#781).
+func TestQueueTimeLeavesOutTheHold(t *testing.T) {
+	t0 := time.Date(2026, 1, 2, 16, 0, 0, 0, time.UTC)
+	created := t0.Add(-5 * 24 * time.Hour)
+	runner := int64(5)
+	at := func(d time.Duration) *time.Time { v := t0.Add(d); return &v }
+	for _, tc := range []struct {
+		name  string
+		reads []github.Job // a minute apart, from t0
+		want  float64      // -1: none
+	}{
+		{"never held", []github.Job{{Status: "queued"}, {Status: "in_progress", Started: at(30 * time.Second), RunnerID: &runner}}, 5*86400 + 30},
+		{"running", []github.Job{{Status: "waiting"}, {Status: "queued"}, {Status: "in_progress", Started: at(100 * time.Second), RunnerID: &runner}}, 40},
+		{"finished", []github.Job{{Status: "pending"}, {Status: "queued"}, {Status: "completed", Conclusion: "success", Started: at(100 * time.Second), Completed: at(110 * time.Second), RunnerID: &runner}}, 40},
+		{"let go, started and finished between two reads", []github.Job{{Status: "waiting"}, {Status: "completed", Conclusion: "success", Started: at(20 * time.Second), Completed: at(40 * time.Second), RunnerID: &runner}}, 0},
+		{"cancelled in the queue", []github.Job{{Status: "waiting"}, {Status: "queued"}, {Status: "completed", Conclusion: "cancelled", Started: &created, Completed: at(90 * time.Second)}}, 30},
+		{"cancelled while held", []github.Job{{Status: "waiting"}, {Status: "completed", Conclusion: "cancelled", Started: &created, Completed: at(40 * time.Second)}}, 5*86400 + 40},
+	} {
+		st := openTokens(t)
+		for i, job := range tc.reads {
+			now := t0.Add(time.Duration(i) * time.Minute)
+			st.Clock = func() time.Time { return now }
+			run := github.Run{ID: 1, Name: "CI", Event: "push", Created: created, Updated: now, Status: job.Status, Attempt: 1}
+			job.ID, job.Name, job.Created = 11, "test", created
+			if err := st.UpsertPollRun(t.Context(), "acme/web", run); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.SavePollJobs(t.Context(), "acme/web", run, []github.Job{job}, now); err != nil {
+				t.Fatal(err)
+			}
+		}
+		jobs, err := st.QueryJobs(t.Context(), JobQuery{ID: 11})
+		if err != nil || len(jobs) != 1 {
+			t.Fatalf("%s: %v, %v", tc.name, jobs, err)
+		}
+		got := -1.0
+		if q := jobs[0].QueueS; q != nil {
+			got = *q
+		}
+		if got != tc.want {
+			t.Errorf("%s: queue time %v s, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// A run that starts at an unchanged updated_at is stored, and so are the jobs
+// read with it (#781).
+func TestARunThatStartsAtTheSameTimeIsStored(t *testing.T) {
+	st := openTokens(t)
+	ctx := t.Context()
+	now := time.Date(2026, 1, 2, 16, 0, 0, 0, time.UTC)
+	st.Clock = func() time.Time { return now }
+	run := github.Run{ID: 1, Name: "CI", Event: "push", Created: now, Updated: now, Attempt: 1}
+	for _, status := range []string{"queued", "in_progress", "queued", "in_progress", "completed", "in_progress"} {
+		run.Status = status
+		if err := st.UpsertPollRun(ctx, "acme/web", run); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := st.ConfirmUnchangedRunJobs(ctx, "acme/web", run, now.Add(-time.Minute), now); err != nil || ok {
+			t.Fatalf("%s: confirmed without a read: %v, %v", status, ok, err)
+		}
+		if err := st.SavePollJobs(ctx, "acme/web", run, []github.Job{{ID: 11, Name: "test", Created: now, Status: status}}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got string
+	if err := st.DB.QueryRow(`SELECT r.status||' '||j.status FROM runs r JOIN jobs j ON j.run_id=r.id`).Scan(&got); err != nil || got != "completed completed" {
+		t.Errorf("run and job %q, %v; want both completed for good", got, err)
+	}
+	st = openTokens(t)
+	run.Status = "queued"
+	for _, status := range []string{"queued", "in_progress"} {
+		run.Status = status
+		if err := st.UpsertPollRun(ctx, "acme/web", run); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SavePollJobs(ctx, "acme/web", run, []github.Job{{ID: 11, Name: "test", Created: now, Status: status}}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.DB.QueryRow(`SELECT r.status||' '||j.status FROM runs r JOIN jobs j ON j.run_id=r.id`).Scan(&got); err != nil || got != "in_progress in_progress" {
+		t.Errorf("run and job %q, %v; want both in progress", got, err)
 	}
 }

@@ -43,6 +43,7 @@ export function jobStates(now) {
     job(17, [6, null, 5], { name: 'coverage', labels: [] }),
     job(18, [5 * 24 * 60, null, null], { name: 'deploy', event: 'push', branch: 'main', released_at: at(6), confirmed_at: at(1) }), // approved after 5 days
     staleJob(job(19, [5 * 24 * 60, null, null], { name: 'deploy', event: 'push', branch: 'main', released_at: at(46), github: { ...PAUSED, last_success_at: at(40), next_retry_at: at(-20) } }), at(40)), // so too, before a pause
+    job(20, [5 * 24 * 60, 4, 2], { ...FLEET, name: 'deploy', event: 'push', branch: 'main', released_at: at(6), queue_s: 120 }), // so too, and finished
   ];
 }
 

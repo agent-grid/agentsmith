@@ -34,15 +34,15 @@ const words = main => {
 const page = async id => show(await handle("GET", "/api/ui/jobs/" + id, null, "1"));
 `
 
-// Every state of the page, by the mock's jobs 1 to 19: what it must say, and
+// Every state of the page, by the mock's jobs 1 to 20: what it must say, and
 // what it must not. A missing time is never 0, and no job without a runner has one.
 func TestJobPageStates(t *testing.T) {
 	t.Parallel()
 	got := runJS(t, jobPage+`
-for (let id = 1; id <= 19; id++) console.log("== " + id + "\n" + words(await page(id)));
+for (let id = 1; id <= 20; id++) console.log("== " + id + "\n" + words(await page(id)));
 process.exit(0);`)
 	states := strings.Split(got, "== ")
-	if len(states) != 20 {
+	if len(states) != 21 {
 		t.Fatalf("%d states:\n%s", len(states)-1, got)
 	}
 	wait := []string{"Started: Not started yet", "No runner yet"}
@@ -69,6 +69,7 @@ process.exit(0);`)
 		// Let go by an approval after five days: it waits for a runner since then (#686).
 		18: {append(wait, "| Queued |", "Held until: 14:36 PT, 6m ago", "Queue time: Waiting 5m 00s"), []string{"Finished", "Duration", "Waiting 5d"}},
 		19: {[]string{"| Waiting? |", "Held until: 13:56 PT, 46m ago", "Queue time: Had waited 6m 00s"}, []string{"waited 5d"}},
+		20: {[]string{"| Passed |", "Held until: 14:36 PT, 6m ago", "Queue time: 2m 00s", "Duration: 2m 00s"}, []string{"5d 0h"}},
 	} {
 		s := states[id]
 		for _, w := range c.want {

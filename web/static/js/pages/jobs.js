@@ -48,7 +48,7 @@ const STATUS_GROUPS = [
 ];
 const STATUS_WORD = Object.fromEntries(STATUS_GROUPS.flatMap(([, opts]) => opts));
 
-const QUEUE_TIP = 'Time from GitHub creating the job to a runner starting it. A job cancelled before a runner took it counts with the time until the cancel. A job still waiting shows its wait when GitHub was last read for it, without the time it was held for an approval or its concurrency group.';
+const QUEUE_TIP = 'Time from GitHub creating the job to a runner starting it. A job cancelled before a runner took it counts with the time until the cancel. A job still waiting shows its wait when GitHub was last read for it. The time a job was held for an approval or its concurrency group is left out.';
 
 // More filters: null follows the filters (open when one of them is set);
 // true/false is the user's own choice, kept across the 30 s refresh.
@@ -419,7 +419,7 @@ export function view(ctx, d) {
   const body = h('div');
   const more = h('div', { class: 'row jobs-foot' });
   d.ctx = ctx;
-  main.appendChild(ui.panel(`Jobs created in the last ${d.window}`, [toolbar(d, set), chipRow, body, more], { flush: true }));
+  main.appendChild(ui.panel(`Jobs of the last ${d.window}`, [toolbar(d, set), chipRow, body, more], { flush: true }));
   if (refocus) {
     const el = main.querySelector(`.jobs-filters [name="${refocus}"]`);
     refocus = null;

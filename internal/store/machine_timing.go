@@ -23,10 +23,10 @@ var timingJobs = `CASE WHEN a.action='start' AND (a.ended IN ('','on','done') OR
 		AND (p.at>a.ready_at OR EXISTS (SELECT 1 FROM machine_power b WHERE b.machine_id=a.machine_id
 			AND b.kind='boot' AND b.at>=a.called_at AND b.at<p.at)) ORDER BY p.at LIMIT 1),?3+1))
 	END,
-	CASE WHEN t.started_at BETWEEN t.created_at AND ?3 AND ` + startedJob("t.") + `
-		THEN t.started_at-t.created_at
-		WHEN t.conclusion='cancelled' AND NOT ` + startedJob("t.") + ` AND t.completed_at>t.created_at AND t.completed_at<=?3
-		THEN t.completed_at-t.created_at END,
+	CASE WHEN t.started_at BETWEEN ` + waitsSince("t.") + ` AND ?3 AND ` + startedJob("t.") + `
+		THEN t.started_at-` + waitsSince("t.") + `
+		WHEN t.conclusion='cancelled' AND NOT ` + startedJob("t.") + ` AND t.completed_at>` + waitsSince("t.") + ` AND t.completed_at<=?3
+		THEN t.completed_at-` + waitsSince("t.") + ` END,
 	COALESCE(t.conclusion='cancelled' AND NOT ` + startedJob("t.") + `,0)`
 
 var timingTrigger = ` LEFT JOIN jobs t ON t.id=json_extract(a.trigger_json,'$.id') AND t.created_at>0
