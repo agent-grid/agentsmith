@@ -2276,6 +2276,9 @@ function getSettings() {
 //                   (Settings: One more step; Overview: one more step bar)
 //   connected_own   connected, and a Client ID saved from the ⋯ menu:
 //                   Connect with this app (confirm; the connection stays until then)
+//   connected_pending  connected, Connect with this app clicked, reloaded mid-flow:
+//                   the code screen comes back and the connection stays
+//   connected_ownconfirm  the same after GitHub approved: the "Connect as" confirm
 //   token           no app, a poll token: "Connected with a token"
 //   disconnected    an app and a poll token (the default)
 //   reconnect|demo  reconnect needed; server run --demo
@@ -2297,11 +2300,11 @@ const gh = (() => {
     if (q.has('gh')) sessionStorage.setItem(GH_KEY, q.get('gh'));
     start = sessionStorage.getItem(GH_KEY) || start;
   } catch { /* default */ }
-  const conn = { apptoken: 'connected', apptokenfail: 'connected', apptokennotinstalled: 'connected', apptokenrestart: 'connected', runners: 'connected', connected: 'connected', listlimited: 'connected', listempty: 'connected', wide: 'connected', noinstall: 'connected', savefail: 'connected', connected_own: 'connected', reconnect: 'reconnect_needed', not_configured: 'not_configured', candidate: 'not_configured', token: 'not_configured', demo: 'demo_disabled' }[start] || 'disconnected';
+  const conn = { apptoken: 'connected', apptokenfail: 'connected', apptokennotinstalled: 'connected', apptokenrestart: 'connected', runners: 'connected', connected: 'connected', listlimited: 'connected', listempty: 'connected', wide: 'connected', noinstall: 'connected', savefail: 'connected', connected_own: 'connected', connected_pending: 'connected', connected_ownconfirm: 'connected', reconnect: 'reconnect_needed', not_configured: 'not_configured', candidate: 'not_configured', token: 'not_configured', demo: 'demo_disabled' }[start] || 'disconnected';
   // candidate: a pasted Client ID not yet connected; uiApp: the connected
   // dashboard-created app ({client_id, slug}).
   const s = { conn, flow: null, repoError: '', candidate: null, uiApp: null, wide: start === 'wide', listLimited: start === 'listlimited' ? 'cached' : start === 'listempty' ? 'empty' : '', noinstall: start === 'noinstall', savefail: start === 'savefail' };
-  if (start === 'candidate' || start === 'own' || start === 'ownconfirm' || start === 'connected_own') s.candidate = { client_id: 'Iv23liMOCKAPP001' };
+  if (start === 'candidate' || start === 'own' || start === 'ownconfirm' || start === 'connected_own' || start === 'connected_pending' || start === 'connected_ownconfirm') s.candidate = { client_id: 'Iv23liMOCKAPP001' };
   // These start without a poll token, so the card shows the app path alone.
   if (start === 'paused' || start === 'cooldown') {
     s.cooldown = start === 'cooldown';
@@ -2311,9 +2314,13 @@ const gh = (() => {
   }
   if (start.startsWith('apptoken')) s.appToken = { apptoken: 'ok', apptokennotinstalled: 'not_installed', apptokenrestart: 'restart_needed' }[start] || 'failed';
   if (start === 'runners') state.settings.provision_token_set = true;
-  if (['apptoken', 'apptokenfail', 'apptokendown', 'apptokennotinstalled', 'apptokenrestart', 'runners', 'not_configured', 'candidate', 'connect', 'pending', 'confirm', 'connected', 'listlimited', 'listempty', 'wide', 'noinstall', 'savefail', 'own', 'ownconfirm', 'midflow', 'connected_own'].includes(start)) state.settings.github_token_set = false;
+  if (['apptoken', 'apptokenfail', 'apptokendown', 'apptokennotinstalled', 'apptokenrestart', 'runners', 'not_configured', 'candidate', 'connect', 'pending', 'confirm', 'connected', 'listlimited', 'listempty', 'wide', 'noinstall', 'savefail', 'own', 'ownconfirm', 'midflow', 'connected_own', 'connected_pending', 'connected_ownconfirm'].includes(start)) state.settings.github_token_set = false;
   if (start === 'midflow') s.flow = { state: 'pending', started: Date.now() + 14e3, expires: Date.now() + 15 * 60e3, id: mockFlowId() };
   if (start === 'ownconfirm') s.flow = { state: 'awaiting_confirmation', started: Date.now(), expires: Date.now() + 15 * 60e3, id: mockFlowId(), candidate: true };
+  // Connected, own app clicked, reloaded mid-flow: the flow is still this
+  // session's and the old connection stays active until the confirm.
+  if (start === 'connected_pending') s.flow = { state: 'pending', started: Date.now() + 14e3, expires: Date.now() + 15 * 60e3, id: mockFlowId(), candidate: true };
+  if (start === 'connected_ownconfirm') s.flow = { state: 'awaiting_confirmation', started: Date.now(), expires: Date.now() + 15 * 60e3, id: mockFlowId(), candidate: true };
   if (start === 'pending' || start === 'confirm') s.flow = { state: start === 'confirm' ? 'awaiting_confirmation' : 'pending', started: Date.now(), expires: Date.now() + 15 * 60e3, id: mockFlowId() };
   return s;
 })();

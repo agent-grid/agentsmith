@@ -27,12 +27,16 @@ export function appConfigured(st) {
 }
 
 // True when a device flow this session started may be pending: an app is
-// configured or a pasted Client ID (candidate) is waiting. The card then asks
-// the server and shows the code or the confirm step again.
+// configured, a pasted Client ID (candidate) is waiting, or a connection is
+// active with a saved own app (Connect with this app can start a flow while
+// connected, and the server shows that flow to the session that started it).
+// The card then asks the server and shows the code or the confirm step again;
+// with no flow it keeps the view it already painted.
 export function shouldResume(st) {
   const view = cardState(st);
-  if (view === 'connected' || view === 'demo') return false;
+  if (view === 'demo') return false;
   const app = (st && st.github_app) || {};
+  if (view === 'connected') return !!app.candidate;
   return appConfigured(st) || !!app.candidate;
 }
 
