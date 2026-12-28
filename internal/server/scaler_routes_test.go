@@ -151,9 +151,11 @@ func TestListedRunnerWithANamesake(t *testing.T) {
 	l.wantSent("start 1", "start 2")
 }
 
-// The registration is lost, and a decision is made, while the start is being
-// sent: its row is not written yet.
-func TestLostRegistrationWhileSending(t *testing.T) {
+// Lose the registration and make another decision during a start. The
+// send lock now precedes the final local read. Both hooks run before
+// the start row exists, on opposite sides of that read.
+func loseDuringStart(t *testing.T, afterRead bool) *liveFixture {
+	t.Helper()
 	l := newLiveFixtureN(t, 3)
 	l.prices(.01, .02, .03)
 	l.live(false, false)
@@ -168,7 +170,7 @@ func TestLostRegistrationWhileSending(t *testing.T) {
 	l.job("queued", "", time.Hour)
 	done := false
 	l.e.srv.scaler.checking = func(inside bool) {
-		if inside || done {
+		if inside != afterRead || done {
 			return
 		}
 		done = true
@@ -178,14 +180,39 @@ func TestLostRegistrationWhileSending(t *testing.T) {
 		l.e.srv.decideNow(t.Context())
 	}
 	l.minute()
-	l.wantSent("start 1")
 	if !done {
 		t.Fatal("no decision in between")
 	}
+	var last scalerLast
+	if _, err := l.e.st.ScalerState(t.Context(), &last); err != nil || !last.At.Equal(l.e.now().Truncate(time.Second)) {
+		t.Fatalf("intervening decision not recorded: last %v, now %v, err %v", last.At, l.e.now(), err)
+	}
+	return l
+}
+
+func TestLostRegistrationBeforeFinalRead(t *testing.T) {
+	// The final read can no longer prove access for machine 1. Only
+	// the alternative selected by the intervening decision may start.
+	l := loseDuringStart(t, false)
+	l.wantSent("start 2")
+	l.on(1)
+	l.minute()
+	l.wantSent("start 2")
+}
+
+func TestLostRegistrationWhileSending(t *testing.T) {
+	// Machine 1 passed the last check. Only its in-flight marker can
+	// preserve its route until the row is written.
+	l := loseDuringStart(t, true)
+	l.wantSent("start 1")
 	l.up[0], l.down[0] = true, true
 	l.minute()
+	l.wantSent("start 1")
 	l.minute()
 	l.wantSent("start 1", "start 2")
+	if rows := l.auto(); len(rows) != 2 || rows[0].Error != scaler.EndMissing || !slices.Equal(rows[0].Takes, rows[1].Takes) {
+		t.Fatalf("replacement %+v", rows)
+	}
 }
 
 func TestRouteFacts(t *testing.T) {

@@ -625,18 +625,31 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 			return false, readAt, why, err
 		}
 	}
+	lock := func() {
+		if s.scaler.checking != nil {
+			s.scaler.checking(false)
+		}
+		s.scaler.sendMu.Lock()
+	}
+	// For a start, read the whole local picture in send order. Replacing
+	// just the open rows can release a reservation while spend still
+	// describes the previous request or the previous UTC day.
+	start := row.Action == "start"
+	if start {
+		lock()
+		defer s.scaler.sendMu.Unlock()
+	}
 	in, p, policy, err := s.inputNow(ctx, fresh, listAt)
 	if err != nil {
 		return false, readAt, why, err
 	}
-	// Only from here one at a time: what others began since counts for this one.
-	if s.scaler.checking != nil {
-		s.scaler.checking(false)
-	}
-	s.scaler.sendMu.Lock()
-	defer s.scaler.sendMu.Unlock()
-	if in.Open, in.Known, err = s.scalerOpen(ctx, s.Now()); err != nil {
-		return false, readAt, why, err
+	if !start {
+		// Stops need no new budget. Keep their local reads parallel.
+		lock()
+		defer s.scaler.sendMu.Unlock()
+		if in.Open, in.Known, err = s.scalerOpen(ctx, s.Now()); err != nil {
+			return false, readAt, why, err
+		}
 	}
 	// The initial check selected the VM and the type of GitHub proof.
 	// The decision and its transaction must use the same policy, including

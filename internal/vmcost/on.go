@@ -33,6 +33,23 @@ type Event struct {
 // Hour is the seconds a machine was on within one hour, and of those idle.
 type Hour struct{ OnS, IdleS int64 }
 
+// Span is time actually included in OnS, in Unix seconds, excluding End.
+type Span struct{ Start, End int64 }
+
+// Spans holds the counted time in order, with gaps between runs.
+type Spans []Span
+
+func (s *Spans) Add(start, end int64) {
+	if start >= end {
+		return
+	}
+	if n := len(*s); n > 0 && (*s)[n-1].End == start {
+		(*s)[n-1].End = end
+		return
+	}
+	*s = append(*s, Span{start, end})
+}
+
 // Track adds up a machine's hours from its samples and power events, both in
 // time order. Through is the time accounted for so far.
 type Track struct {
@@ -41,6 +58,7 @@ type Track struct {
 	Started bool // false until the first sample
 	Events  []Event
 	Hours   map[int64]Hour // by the Unix start of the UTC hour
+	Counted Spans          // the same time, before splitting into hours
 }
 
 // Sample accounts for the time up to a sample at t. busy is nil when the
@@ -141,6 +159,7 @@ func (k *Track) span(b int64) {
 }
 
 func (k *Track) add(a, b int64, idle bool) {
+	k.Counted.Add(a, b)
 	if k.Hours == nil {
 		k.Hours = map[int64]Hour{}
 	}

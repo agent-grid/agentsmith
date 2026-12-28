@@ -649,7 +649,8 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 			spend.NotRecorded = append(spend.NotRecorded, id)
 		}
 	}
-	in.Spend = scaler.Spend{USD: spend.USD, NoPrice: spend.NoPrice, NotRecorded: spend.NotRecorded, Failed: err != nil}
+	in.Spend = scaler.Spend{USD: spend.USD, NoPrice: spend.NoPrice, NotRecorded: spend.NotRecorded,
+		StartSeconds: spend.StartSeconds, Failed: err != nil}
 	for i := range in.Machines {
 		slices.Sort(in.Machines[i].Covers) // the first one missing is the one named
 	}
