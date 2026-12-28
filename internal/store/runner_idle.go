@@ -158,56 +158,28 @@ func editGone(ctx context.Context, tx *sql.Tx, now time.Time, edit func([]GoneRu
 	return err
 }
 
-// noteGone adds runners that a machine's report no longer has. came is those
-// that it has now and did not have before, or not as they are.
-func noteGone(ctx context.Context, tx *sql.Tx, now time.Time, machineID string, gone []GoneRunner, came []api.RunnerState) error {
-	if len(gone) == 0 && len(came) == 0 {
-		return nil
-	}
+// noteGone adds runners that a machine's report no longer has. reported is all
+// that it does have: a missing runner of any machine is back with the next
+// report that has it, whatever was stored before.
+func noteGone(ctx context.Context, tx *sql.Tx, now time.Time, machineID string, gone []GoneRunner, reported []api.RunnerState) error {
 	for i, g := range gone {
 		listed, err := listedRunners(ctx, tx, g.Scope)
 		if err != nil {
 			return err
 		}
 		gone[i].InRepo = slices.ContainsFunc(listed, func(l GitHubRunnerRow) bool { return g.is(l.ID, l.Name) })
-		// It can have come first: to another folder, or to another machine.
-		if gone[i].Back, err = reportedNow(ctx, tx, now, g); err != nil {
-			return err
-		}
 	}
 	return editGone(ctx, tx, now, func(all []GoneRunner) ([]GoneRunner, bool) {
-		changed := len(gone) > 0
+		all, changed := append(all, gone...), len(gone) > 0
 		for i, g := range all {
-			if g.Back || !slices.ContainsFunc(came, func(r api.RunnerState) bool {
+			if !g.Back && slices.ContainsFunc(reported, func(r api.RunnerState) bool {
 				return g.MachineID == machineID && g.RootHash == r.RootHash || g.isReport(machineID, r.Scope, r.GitHubRunnerID, r.Name)
 			}) {
-				continue
+				all[i].Back, changed = true, true
 			}
-			all[i].Back, changed = true, true
 		}
-		return append(all, gone...), changed
+		return all, changed
 	})
-}
-
-// reportedNow reports whether a machine whose reports are current has g.
-func reportedNow(ctx context.Context, tx *sql.Tx, now time.Time, g GoneRunner) (bool, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT r.machine_id, r.scope, COALESCE(r.github_runner_id, 0), r.name FROM runners r
-		JOIN machines m ON m.id = r.machine_id AND m.revoked_at IS NULL WHERE r.scope = ? COLLATE NOCASE AND r.last_seen_at BETWEEN ? AND ?`,
-		g.Scope, Unix(now.Add(-OnlineAfter)), Unix(now.Add(ClockSlack)))
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
-	found := false
-	for rows.Next() {
-		var machineID, scope, name string
-		var id int64
-		if err := rows.Scan(&machineID, &scope, &id, &name); err != nil {
-			return false, err
-		}
-		found = found || g.isReport(machineID, scope, id, name)
-	}
-	return found, rows.Err()
 }
 
 func listedRunners(ctx context.Context, tx *sql.Tx, repo string) ([]GitHubRunnerRow, error) {
@@ -240,7 +212,7 @@ func listRead(ctx context.Context, tx *sql.Tx, list string, at time.Time, runner
 				continue
 			}
 			has := slices.ContainsFunc(runners, func(r GitHubRunnerRow) bool { return g.is(r.ID, r.Name) || g.ID == 0 && r.Name == "" })
-			if has {
+			if has && at.After(g.ListedAt) {
 				g.ListedAt = at
 			}
 			if ofRepo {

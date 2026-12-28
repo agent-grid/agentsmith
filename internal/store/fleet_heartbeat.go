@@ -230,7 +230,6 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 		return false, err
 	}
 
-	var came []api.RunnerState
 	seen := map[string]bool{}
 	unplaced := slices.ContainsFunc(runners, func(r api.RunnerState) bool { return r.Busy && r.Name == "" && r.GitHubRunnerID == 0 })
 	for _, r := range runners {
@@ -241,7 +240,6 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 		}
 		if old, ok := existing[r.RootHash]; !ok || old != (runnerKey{r.Name, r.Scope, r.IdentitySource, r.ServiceScopeHint, r.GitHubRunnerID, r.Managed}) {
 			changed = true
-			came = append(came, r)
 			if ok {
 				reports[previousRunnerEvidence(old.runnerState(), windows)] = struct{}{}
 				// Registered again in the same directory: what it was is gone.
@@ -306,7 +304,7 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 			}
 		}
 	}
-	if err := noteGone(ctx, tx, now, machineID, gone, came); err != nil {
+	if err := noteGone(ctx, tx, now, machineID, gone, runners); err != nil {
 		return false, err
 	}
 	return changed, retrySnapshotServiceJobs(ctx, tx, now, reports)

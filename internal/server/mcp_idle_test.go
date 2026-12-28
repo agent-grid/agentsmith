@@ -335,6 +335,17 @@ func TestIdleSinceOfAMissingRunner(t *testing.T) {
 	}
 }
 
+// of is what list_machines says of each machine, by id.
+func (f *idleFixture) of() map[string]string {
+	f.t.Helper()
+	got := map[string]string{}
+	for _, m := range items(structured(f.t, callTool(f.t, f.e.srv, "list_machines", nil)), "items") {
+		m := m.(map[string]any)
+		got[m["id"].(string)] = f.say(m["idle"])
+	}
+	return got
+}
+
 func TestIdleSinceOfARunnerThatMoved(t *testing.T) {
 	for _, first := range []bool{true, false} { // the new machine reports it before, or after, the old one does not
 		f := newIdleFixture(t)
@@ -348,31 +359,57 @@ func TestIdleSinceOfARunnerThatMoved(t *testing.T) {
 		for _, step := range steps {
 			step()
 		}
-		got := map[string]string{}
-		for _, m := range items(structured(t, callTool(t, f.e.srv, "list_machines", nil)), "items") {
-			m := m.(map[string]any)
-			got[m["id"].(string)] = f.say(m["idle"])
+		want := "since 10, reported 10"
+		if first { // only a report from after it went counts
+			want = "runner_missing"
 		}
-		if want := "since 10, reported 10"; got[from.MachineID] != want || got[to.MachineID] != want {
-			t.Errorf("the new machine first %v: %v", first, got)
+		if got := f.of()[from.MachineID]; got != want {
+			t.Errorf("the new machine first %v: %q, want %q", first, got, want)
+		}
+		f.m = to
+		f.at(20).beat("c=b#7")
+		if got := f.of(); got[from.MachineID] != "since 10, reported 10" || got[to.MachineID] != "since 10, reported 20" {
+			t.Errorf("the new machine first %v, its next report: %v", first, got)
 		}
 	}
 }
 
-// A machine that went silent with the same runner accounts for nothing.
+// What another machine said of the runner before accounts for nothing: it went
+// silent, was refused, or started again and can't see its runners. Its next
+// report of the runner does, also when that says what its last one said.
 func TestIdleSinceWithAnOldReportElsewhere(t *testing.T) {
-	f := newIdleFixture(t)
-	f.beat("b#7")
-	f.m = f.e.mustEnroll()
-	for _, at := range []int{100, -3600} { // the second after the clock was set back
-		f.at(at).beat("a", "b#7")
-		f.at(at + 10).beat("a")
-		for _, m := range items(structured(t, callTool(t, f.e.srv, "list_machines", nil)), "items") {
-			m := m.(map[string]any)
-			if got := f.say(m["idle"]); m["id"] == f.m.MachineID && got != "runner_missing" {
-				t.Errorf("at %d: %q, want runner_missing", at, got)
+	for name, then := range map[string]func(f *idleFixture){
+		"silent": func(f *idleFixture) { f.at(100) },
+		"refused": func(f *idleFixture) {
+			if err := f.e.st.RecordRefusal(t.Context(), f.m.MachineID, f.at(5).e.now(), store.Refusal{ProtocolVersion: 1, Reason: api.ReasonAgentTooOld}); err != nil {
+				t.Fatal(err)
 			}
-		}
+		},
+		"started again": func(f *idleFixture) {
+			f.boot, f.noList = f.at(5).e.now(), true
+			f.at(8).beat()
+			f.boot, f.noList = f.start.Add(-time.Hour), false
+		},
+		"the clock was set back": func(f *idleFixture) { f.at(-3600) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newIdleFixture(t)
+			f.boot = f.start.Add(-2 * time.Hour)
+			f.beat("b#7")
+			old, m := f.m, f.e.mustEnroll()
+			then(f)
+			s := int(f.e.now().Sub(f.start) / time.Second)
+			f.m = m
+			f.beat("a", "b#7").at(s + 10).beat("a")
+			if got := f.of()[m.MachineID]; got != "runner_missing" {
+				t.Errorf("%q, want runner_missing", got)
+			}
+			f.m = old
+			f.at(s + 12).beat("b#7")
+			if got, want := f.of()[m.MachineID], fmt.Sprintf("since %d, reported %d", s+10, s+10); got != want {
+				t.Errorf("after the other machine's next report: %q, want %q", got, want)
+			}
+		})
 	}
 }
 
