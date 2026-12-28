@@ -2306,7 +2306,7 @@ Limits: a machine that slept or hibernated keeps its boot, so that time counts a
 
 ### 3.10 Start and stop of existing machines
 
-The other half of on-demand capacity (#637, related to #504): a fixed list of machines that exist already, started when jobs wait and stopped when idle. It never creates and never deletes a machine. `mode` is `off` (the default) or `dry_run`, which decides, records and shows, and makes no request to a cloud. With `stop_enabled` or `start_enabled` it acts, each for its own half; the other half stays a dry run.
+The other half of on-demand capacity (#637, related to #504): a fixed list of machines that exist already, started when jobs wait and stopped when idle. It never creates and never deletes a machine. `mode` is `off` (the default) or `dry_run`, which decides, records and shows, and makes no request to a cloud, except to read the shutdown times with `guard_lead_s` set. With `stop_enabled` or `start_enabled` it acts, each for its own half; the other half stays a dry run.
 
 `internal/scaler` is the decision, a pure function. It knows demand (what waits, since when, what it requires) and capacity (a machine: on or off, busy or idle or not known, idle since when, what it offers), and neither GitHub nor runners. `internal/server/scaler.go` makes the one from the other, with the matching of `internal/routing`.
 
@@ -2328,6 +2328,7 @@ The other half of on-demand capacity (#637, related to #504): a fixed list of ma
 | `hold_labels` | `[]` | at most 20 | a machine with a runner that has one of these GitHub labels is left alone |
 | `min_on` | `[]` | at most 50 | `{labels, on}`: so many machines stay on for jobs that ask for these labels. It never starts one |
 | `assumed_start_s` | 0 | 0–3600 | from the start to a runner that is online, until it is measured. 0: not known |
+| `guard_lead_s` | 0 | 0, 2700–72000 | what must at least be left until Azure's own shutdown of a machine before it is started ("The guard of a start"). 0: not checked |
 
 **Owner exclusions and longer waits (#753).** Existing installations keep their current behavior until the owner of the server data directory enrolls the pool. No dashboard, agent or MCP write can edit or disable this record. Run the following locally against the existing database, with `--data-dir DIR` if needed.
 
@@ -2367,7 +2368,7 @@ What a machine costs an hour is `vm_prices`, by its display name, and the limit 
 
 #### Turning it on and off
 
-Turning `stop_enabled` or `start_enabled` on needs the admin password, and so does a change of `azure`, `tag` or `machines` while one is on. Then every gate is checked, and the first that fails is the 409's code:
+Turning `stop_enabled` or `start_enabled` on needs the admin password, and so does a change of `azure`, `tag` or `machines` while one is on, or a lower `guard_lead_s` while starts are on. Then every gate is checked, and the first that fails is the 409's code:
 
 | Code | Gate |
 |---|---|
@@ -2376,6 +2377,7 @@ Turning `stop_enabled` or `start_enabled` on needs the admin password, and so do
 | `scaler_github_login`, `scaler_github` | GitHub is read with the App token source, not with a person's login or token, and that works now |
 | `scaler_history` | the record of what jobs asked for can be read |
 | `scaler_azure`, `scaler_azure_id`, `scaler_azure_read` | the sign-in is set and its files can be used; every machine has an `azure_id`; Azure says of each whether it is on |
+| `scaler_guard` | with starts on and `guard_lead_s` set: the guard would let every machine start, except those that the owner set aside (`hands_off`): they are never started, and their time need not be renewed meanwhile. The message names the machine and what is wrong |
 
 Turning one off, or sending a `mode` alone, which turns both off, needs only a session. It works at once, also while Azure or GitHub is down. What was sent before that is looked up to its end and not sent again; until then `azure` and that machine's `azure_id` can't change (409 `scaler_action_open`), unless Azure can't be read or it takes too long: then the change may be the repair. Only what a request alters counts for that, so one that turns off or tightens is never refused for an open action, whatever became of it. The command line on the server can turn off, never on.
 
@@ -2544,7 +2546,7 @@ It never shows `azure` (tenant, client, file paths) or an `azure_id`. It has no 
 What was decided is checked again on what is read right before, and only then sent (`internal/server/scaler_act.go`). Starts and stops of one pass go in parallel, at most 20 stops at once. Every machine has its own goroutine, checks, timeouts and tries, so a slow or failed one holds up neither the others nor the next decision. A stop that is refused or fails leaves more on than planned, never less.
 
 1. The switch is on and the machine is on the list. A stop: the machine has a hold ("The hold before a stop").
-2. Azure: the machine has the tag and is `running` for a stop, off for a start.
+2. Azure: the machine has the tag and is `running` for a stop, off for a start. A start with `guard_lead_s` set: the guard holds (below). That is looked at again before each try of steps 4 and 5, and right before step 6: without a request, or, for the one request of an enrolled machine, after the sign-in.
 3. A start: GitHub is asked for the waiting job itself. It must be `queued` without a runner, and its run `queued` or `in_progress`. Check up to 5 jobs assigned to this machine. One must still qualify in the latest queue after the runner read.
 4. GitHub's runner lists are read now, for every runner of the machine. With them the rules above are applied once more: hold labels, reserved, draining, busy, idle time, waiting jobs, what must stay on, the limit and the most machines.
 5. The row is written, in one transaction with a last look at the switch and, for a stop, at its hold. If the lists are more than 5 seconds old by then, they are read again. If they are only once the row is written, a start reads them again for its next try, and a stop is given up unsent (`never_sent`): the next decision may ask again. Machines share a read only when it began after both were decided, at most 2 seconds ago.
@@ -2573,7 +2575,24 @@ What was decided is checked again on what is read right before, and only then se
 - Azure's reference to the accepted operation (`Azure-AsyncOperation`) is stored, never logged, and read with the machine. Without the right to read it (`forbidden`), once Azure has no such record (`not_found`), or when it calls the reference wrong (`invalid`), the machine's power decides. While it can't be read for another reason, such as no answer, the stop stays open, also when the machine is `deallocated`: that may be somebody else's doing.
 - Rows are kept for 90 days, those never sent for 7, and all of them at least as long as they or their hold are open. A stop from before schema v42 has no such row; it is followed by the machine's power alone.
 
-Anything not known refuses it, with a reason in the refusals: `switched_off`, `no_hold`, `azure_unreadable`, `tag_missing`, `power_changed`, `github_login`, `github_unreadable`, `job_gone`, or one of the rules. Only that machine's action is dropped. When the reason is about the machine, it is left alone for 2 minutes and others get their turn, but a refusal for the daily limit (`max_usd`, also as the detail of `last_on`) holds it no longer than 00:00 UTC; when it is about GitHub, the job or idle time, the next decision tries again.
+**The guard of a start.** When the server or its host is down nothing stops a machine that is on. Azure can: a VM has a daily shutdown time of its own (`Microsoft.DevTestLab/schedules`, `shutdown-computevm-<name>`). Somebody else's loop keeps moving it on; the scaler only reads it and never writes it (`internal/server/scaler_guard.go`). With `guard_lead_s` set, a start or a retry needs all of this of the very VM, else it is refused:
+
+| Refusal | When |
+|---|---|
+| `guard_unreadable` | Azure gave no answer that can be used; `detail` is its code (`forbidden`, `rate_limited`, …). An earlier good read doesn't help. A retry is not given up for it, but looked at again |
+| `guard_off` | there is no schedule, or it is not enabled |
+| `guard_wrong` | it is for another VM or task, not daily, not in UTC, or Azure has not saved it |
+| `guard_short` | less than `guard_lead_s` is left |
+| `guard_waiting` | the time was not seen to move forward yet, and it is watched for 40 minutes at most. That is so after the setting was turned on, after the time was moved back, after the server's clock was set back, and when nobody looked for over 40 minutes. It ends with the next renewal and is no fault, so no alert says it |
+| `guard_stale` | it is watched for longer, and was not seen to move forward in the last 40 minutes; or the time passed without being renewed |
+
+- A schedule holds only a time of day and nothing dependable about when it was changed, so one that nobody renews looks good again every day. The proof that the loop works is that the time moved forward. The same time a day later is no move, nor is a jump of more than 6 hours: that is a time put back to before now.
+- The loop has to renew machines that are off too, about every 15 minutes: one renewal may fail, not two.
+- The times of all listed machines are read every 5 minutes, also in a dry run, and right before a start (at most a minute old at the last look, after which the call to Azure may take 20 seconds). A move counts from the read before it. What was seen is kept in the server's state, so a restart does not begin anew. A machine that is added while starts are on is looked at when that is refused, and again when it is tried again within 40 minutes.
+- A change of `guard_lead_s` between the check and the row refuses the start (`switched_off`).
+- It is about the start only. When the renewals stop while a machine is on, Azure turns it off at the last time set, with the job it has; nothing here says so before.
+
+Anything not known refuses it, with a reason in the refusals: `switched_off`, `no_hold`, `azure_unreadable`, `tag_missing`, `power_changed`, `guard_*`, `github_login`, `github_unreadable`, `job_gone`, or one of the rules. Only that machine's action is dropped. When the reason is about the machine, it is left alone for 2 minutes and others get their turn, but a refusal for the daily limit (`max_usd`, also as the detail of `last_on`) holds it no longer than 00:00 UTC; when it is about GitHub, the job or idle time, the next decision tries again.
 
 - While Azure says `stopping`, the machine counts as on and its compute is counted until Azure says `deallocated`.
 - For unenrolled starts only, an unclear answer may have worked, so the machine is read, not asked again. If Azure says after a minute that nothing happened, the start is sent again, after every check. When Azure still says so after three tries, or 10 minutes after it was first sent, it has `failed`. A stop has `failed` only when it is `refused`. The machine is not chosen again for an hour after that, however long ago it was decided (`start_failed`, `stop_failed`).
@@ -2602,7 +2621,7 @@ Anything not known refuses it, with a reason in the refusals: `switched_off`, `n
 | `last_on_budget` | with starts and stops on, the daily limit keeps the last machine on for a requirement. One warning per machine, with `requires` (repo and labels), `usd_per_hour` (its compute price) and `day_start` (00:00 UTC). A change to any of the three shows a dismissed warning again. The text says when labels are unknown. No waiting job is needed. It clears at the reset, when the decision or queue is stale, or when the refusal no longer applies. Changes to the rules, connected list, limit or prices require a fresh decision. MCP puts the repo and labels in the subject | warning |
 | `azure_sign_in` | Azure refuses the certificate, or its files can't be used | critical |
 | `certificate` | it ends within 14 days; critical once it has ended | warning |
-| `cant_read` | for 10 minutes a machine can't be started or stopped because GitHub, Azure or its agent can't be read, or it lacks the tag | warning |
+| `cant_read` | for 10 minutes a machine can't be started or stopped because GitHub, Azure or its agent can't be read, or it lacks the tag, or because its guard refuses every start (not for `guard_waiting`) | warning |
 | `jobs_stale` | the waiting jobs were read too long ago and that holds back a start or stop, or for 10 minutes whatever is due; says how old they are, how many machines it holds back and the repo that can't be read, if known. Gone with the next read. A stop held back by a failing fast read is under `queue_not_read` instead, and while that is listed the 10 minutes don't count here | warning |
 | `queue_not_read` | for 10 minutes without a break a due stop is held back because not every run in the queue was read; says why, how many machines and the repo that can't be read, if known. While the fast read fails it stays through full syncs, and also while the last read is too old, when it adds that none is started either | warning |
 | `runners_stale` | a start or stop is due, the machine's runner list is older than 90 seconds and could not be read | warning |

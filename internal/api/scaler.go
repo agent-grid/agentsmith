@@ -31,6 +31,7 @@ type ScalerSettings struct {
 	HoldLabels   []string        `json:"hold_labels"`     // a machine with one of these GitHub runner labels is left alone
 	MinOn        []ScalerMinOn   `json:"min_on"`          // at most 50
 	AssumedStart int             `json:"assumed_start_s"` // 0–3600; 0: not known
+	GuardLeadS   int             `json:"guard_lead_s"`    // 0 or 2700–72000: what must be left until Azure's own shutdown before a start; 0: not checked
 }
 
 // ScalerMachine is one machine that may be started and stopped.
