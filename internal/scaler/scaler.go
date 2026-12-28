@@ -631,7 +631,7 @@ func (d *decider) start() {
 			continue
 		}
 		for _, s := range m.Slots {
-			if m.Power == On && !m.Draining && s.Free && !d.stopping[m.ID] {
+			if m.Power == On && !m.Draining && s.Free && !s.Gone && !d.stopping[m.ID] {
 				free = append(free, &spare{Slot: s})
 			}
 		}

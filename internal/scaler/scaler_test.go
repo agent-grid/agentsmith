@@ -636,7 +636,7 @@ func TestKnownPower(t *testing.T) {
 }
 
 func TestLongWaitPeer(t *testing.T) {
-	for _, state := range []string{"online", "held", "starting", "stopping", "group denied", "stale group", "stale list"} {
+	for _, state := range []string{"online", "held", "starting", "stopping", "group denied", "stale group", "stale list", "unconfirmed spare", "unregistered spare"} {
 		t.Run(state, func(t *testing.T) {
 			peer := idle("peer", 1, time.Hour)
 			in := Input{Now: t0, Settings: rules(), Demand: []Demand{waits("1", 121*time.Second)}}
@@ -654,6 +654,10 @@ func TestLongWaitPeer(t *testing.T) {
 			case "stale list":
 				peer.Power, peer.Busy = PowerNotKnown, BusyNotKnown
 				peer.Slots[0].ListAt = t0.Add(-time.Hour)
+			case "unconfirmed spare", "unregistered spare":
+				peer.Busy, peer.Slots[0].Online = Working, false
+				peer.Slots[0].Gone = state == "unregistered spare"
+				peer.Slots = append(peer.Slots, Slot{Working: true, Online: true, Serves: map[string]bool{"other": true}})
 			}
 			in.Machines = []Machine{peer, idle("stay", 1, time.Hour), off("wake", 2), off("extra", 3)}
 			got := Decide(in)

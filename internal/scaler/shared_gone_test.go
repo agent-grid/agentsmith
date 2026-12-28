@@ -33,7 +33,7 @@ func TestSharedGone(t *testing.T) {
 				}
 				return did(Decide(in)), Recheck(in, "a", true, "").Reason, Recheck(in, "a", false, ci).Reason
 			}
-			jobs := []Demand{waits("1", time.Hour), waits("2", time.Hour)}
+			jobs := []Demand{waits("1", time.Hour)}
 
 			if got, stop, _ := decide(shared(idle("a", 1, time.Hour), true), peer); !slices.Contains(got, "stop a") || stop != "" {
 				t.Errorf("the last shared machine stays on: %v, last check %q", got, stop)
