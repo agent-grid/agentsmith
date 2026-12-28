@@ -1,0 +1,131 @@
+package scaler
+
+import (
+	"slices"
+	"testing"
+	"time"
+)
+
+func roomInput() Input {
+	set := rules()
+	set.Starts, set.Stops, set.MaxOn = true, true, 1
+	a := idle("a", 2, time.Hour)
+	a.Slots[0].Serves, a.Covers = map[string]bool{docs: true}, nil
+	return Input{Now: t0, Settings: set, Machines: []Machine{a, off("b", 1)}, Demand: []Demand{waits("1", time.Hour)}}
+}
+
+func TestRoomForWait(t *testing.T) {
+	for _, cap := range []string{MaxOn, MaxUSD} {
+		t.Run(cap, func(t *testing.T) {
+			in := roomInput()
+			if cap == MaxUSD {
+				in.Settings.MaxOn, in.Settings.MaxUSDPerDay = 3, 2
+			}
+			d := Decide(in)
+			if len(d.Actions) != 1 || !d.Actions[0].Stop || d.Actions[0].Machine != "a" ||
+				!slices.Equal(d.Actions[0].Demand, []string{"1"}) || d.On != 1 ||
+				!slices.Contains(d.Refusals, Refusal{Reason: cap, Requires: ci}) {
+				t.Fatalf("expected one stop to make room and no start: %+v", d)
+			}
+			// A restart can see the stop row and an offline listener before
+			// the cloud confirms off. Both caps must still charge for a.
+			in.Machines[0].Power = Off
+			in.Open = []Open{{Machine: "a", Stop: true, At: t0}}
+			if d := Decide(in); len(d.Actions) != 0 || d.On != 1 {
+				t.Fatalf("released before confirmation: %+v", d)
+			}
+			in.Open = nil
+			if d := Decide(in); len(d.Actions) != 1 || d.Actions[0].Stop || d.Actions[0].Machine != "b" || d.On != 1 {
+				t.Fatalf("did not replan after confirmation: %+v", d)
+			}
+		})
+	}
+	in := roomInput()
+	c := in.Machines[0]
+	c.ID, c.USDPerHour = "c", usd(3)
+	in.Machines = append(in.Machines, c)
+	in.Settings.MaxOn = 2
+	if d := Decide(in); len(d.Actions) != 1 || !d.Actions[0].Stop || d.Actions[0].Machine != "c" {
+		t.Fatalf("expected only the more expensive stop: %+v", d)
+	}
+	in.Open = []Open{{Machine: "c", Stop: true, At: t0}}
+	if d := Decide(in); len(d.Actions) != 0 {
+		t.Fatalf("another stop in flight: %+v", d)
+	}
+}
+
+func TestRoomHeldRun(t *testing.T) {
+	in := roomInput()
+	held := unsure("2")
+	held.Held = true
+	in.Demand = append(in.Demand, held)
+	check := func(want bool) {
+		t.Helper()
+		d := Decide(in)
+		got := len(d.Actions) == 1 && d.Actions[0].Stop && d.Actions[0].Machine == "a" && d.Actions[0].Room == MaxOn &&
+			slices.Equal(d.Actions[0].Demand, []string{"1"})
+		if got != want || !want && len(d.Actions) != 0 {
+			t.Fatalf("expected room stop %t with %+v, got %+v", want, in.Demand, d)
+		}
+		r := RecheckRoom(in, "a", ci, MaxOn, []string{"1"})
+		if (r.Reason == "") != want {
+			t.Fatalf("recheck for %+v: %+v", in.Demand, r)
+		}
+	}
+	check(true)
+	in.Demand[1].Requires = docs
+	check(false)
+	in.Demand[1].Requires = ci
+	in.Demand[1].Unknown = true
+	check(false)
+
+	// Without the ready job, nothing holds the ordinary idle stop on a.
+	// The held job alone must neither make room nor authorize a wake.
+	in.Demand = []Demand{held}
+	d := Decide(in)
+	if len(d.Actions) != 1 || !d.Actions[0].Stop || d.Actions[0].Machine != "a" ||
+		d.Actions[0].Room != "" || len(d.Actions[0].Demand) != 0 {
+		t.Fatalf("expected an ordinary idle stop only, got %+v", d)
+	}
+	if r := RecheckRoom(in, "a", ci, MaxOn, []string{"2"}); r.Reason != WorkWaits {
+		t.Fatalf("held job supplied a trigger: %+v", r)
+	}
+	in.Machines[0].Power = Off
+	if d := Decide(in); len(d.Actions) != 0 {
+		t.Fatalf("held job started a machine: %+v", d)
+	}
+}
+
+func TestRoomGuards(t *testing.T) {
+	for name, change := range map[string]func(*Input){
+		"fits":                             func(in *Input) { in.Machines[0].Slots[0].Serves[ci] = true },
+		"new job fits":                     func(in *Input) { in.Demand = append(in.Demand, Demand{ID: "2", Since: t0, Requires: docs}) },
+		"unknown request":                  func(in *Input) { in.Demand = append(in.Demand, Demand{ID: "2", Unknown: true}) },
+		"unconfirmed job":                  func(in *Input) { in.Demand = append(in.Demand, unsure("2")) },
+		"unknown access":                   func(in *Input) { in.Machines[0].OffersUnknown = true },
+		"stale":                            func(in *Input) { in.Stale = true },
+		"partial":                          func(in *Input) { in.StopsHeld = "incomplete" },
+		"history":                          func(in *Input) { in.HistoryUnknown = true },
+		"minimum":                          func(in *Input) { in.Settings.MinOn[docs] = 1 },
+		"held":                             func(in *Input) { in.Machines[0].Hold = "maintenance" },
+		"no cap":                           func(in *Input) { in.Settings.MaxOn = 2 },
+		"starts off":                       func(in *Input) { in.Settings.Starts = false },
+		"cannot wake":                      func(in *Input) { in.Machines[1].CantStart = Held },
+		"already covered":                  func(in *Input) { in.Woken = map[string]bool{"1": true} },
+		"too little money even after stop": func(in *Input) { in.Spend.USD = 99.5 },
+		"already over cap":                 func(in *Input) { in.Machines = append(in.Machines, busy("c", 1)) },
+		"last coverage": func(in *Input) {
+			in.Machines[0].Covers = []string{docs}
+			in.Open = []Open{{Machine: "a", Failed: true, Ended: t0}}
+		},
+		"failed stop": func(in *Input) { in.Open = []Open{{Machine: "a", Stop: true, Failed: true, Ended: t0}} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := roomInput()
+			change(&in)
+			if d := Decide(in); slices.ContainsFunc(d.Actions, func(a Action) bool { return a.Stop }) {
+				t.Fatalf("unexpected stop: %+v", d)
+			}
+		})
+	}
+}

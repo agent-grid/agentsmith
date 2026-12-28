@@ -45,7 +45,8 @@ type routeRunner struct {
 	reported string
 	// repos: for an org runner, the watched repos its runner group is
 	// verified to allow (routing.Access); nil without fresh evidence.
-	repos []string
+	repos    []string
+	accessAt time.Time // when GitHub verified this runner's group and repository access
 	// possible: an org runner whose access to the repo at hand is not
 	// verified (set by loadRouteFleet).
 	possible bool
@@ -209,6 +210,7 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 		for _, i := range byMachine[m.ID] {
 			r := snap[i]
 			var labels, repos []string
+			var accessAt time.Time
 			var listed, online, busy bool
 			scope, name := strings.ToLower(r.Scope), strings.ToLower(r.Name)
 			agents[i] = agentRunner{scope: scope, id: ids[i].id, name: name}
@@ -233,6 +235,7 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 				// membership or repo access leaves the runner possible.
 				if g.fresh {
 					repos = g.repos
+					accessAt = g.verifiedAt
 				}
 			}
 			var ghLabels []string
@@ -249,7 +252,7 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 				}
 			}
 			rm.runners = append(rm.runners, routeRunner{snapshotAt: r.SnapshotAt, rootHash: r.RootHash, name: r.Name, scope: r.Scope, reported: reg.reported[i], managed: r.Managed,
-				listener: r.Listener, busy: r.Busy, stopped: r.Stopped, labels: labels, unknown: unknown, repos: repos, hinted: hinted[i], githubID: ids[i].id, ghLabels: ghLabels,
+				listener: r.Listener, busy: r.Busy, stopped: r.Stopped, labels: labels, unknown: unknown, repos: repos, accessAt: accessAt, hinted: hinted[i], githubID: ids[i].id, ghLabels: ghLabels,
 				listed: listed, ghOnline: online, ghBusy: busy})
 		}
 		out = append(out, rm)

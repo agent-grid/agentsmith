@@ -106,8 +106,8 @@ func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.Scal
 	}) {
 		return ErrScalerSwitchedOff
 	}
-	if a.Action == "stop" && check.WakeLabels != nil {
-		if err := check.recheckStop(ctx, tx, a.MachineID, now, set.IdleS); err != nil {
+	if a.Action == "stop" {
+		if err := check.beforeStop(ctx, tx, a, now, set.IdleS); err != nil {
 			return err
 		}
 	}
