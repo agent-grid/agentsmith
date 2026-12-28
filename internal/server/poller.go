@@ -171,7 +171,7 @@ func (p *pollCycle) queueTurn() {
 	// the jobs the sync stores after it.
 	now := s.Now().UTC().Truncate(time.Second)
 	p.readAt = maxTime(p.readAt, now)
-	if _, err := s.fastRead(p.ctx, now); err != nil && p.ctx.Err() == nil {
+	if _, err := s.fastRead(p.ctx, now, true); err != nil && p.ctx.Err() == nil {
 		s.Log.Warn("could not run GitHub queue read")
 	}
 }

@@ -7,7 +7,7 @@ import { api } from '../api.js';
 import { clockOrStamp } from '../clock.js';
 import * as ui from '../ui.js';
 import * as kit from '../kit/index.js';
-import { pill } from '../status.js';
+import { pill, UNCONFIRMED_WHY } from '../status.js';
 import { staleSync, staleLine } from '../stale.js';
 import { OWN_NO_AGENT } from '../providers.js';
 import { WAITING, statusCell, copyTag, runnerCell, whyHere, queueTimeCell, durationCell } from './jobs.js';
@@ -130,8 +130,8 @@ function staleLineOf(j) {
     : read ? `GitHub has not confirmed this job since ${clockOrStamp(read)}.` : 'GitHub has never confirmed this job.';
   return h('div', { class: 'statusline', role: 'status', 'data-scope': 'job-stale' },
     pill('warn', st && read ? 'Last known' : 'Not confirmed'),
-    h('span', { class: 'statusline-text' }, `${said} It may have ${WAITING.has(j.status) ? 'started or finished' : 'finished'} since.`),
-    kit.action({ label: 'Why? See Overview', href: '#/', small: true }));
+    h('span', { class: 'statusline-text' }, `${said} It may have ${WAITING.has(j.status) ? 'started or finished' : 'finished'} since.${st ? '' : ` ${UNCONFIRMED_WHY}`}`),
+    st ? kit.action({ label: 'Why? See Overview', href: '#/', small: true }) : null);
 }
 
 export function view(ctx, j) {

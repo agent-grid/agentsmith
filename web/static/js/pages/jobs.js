@@ -11,7 +11,7 @@ import { clock } from '../clock.js';
 import * as ui from '../ui.js';
 import * as projects from '../projects.js';
 import * as kit from '../kit/index.js';
-import { unknownRunner, pill, jobState, unconfirmedCell, WAITING } from '../status.js';
+import { unknownRunner, pill, jobState, unconfirmedCell, WAITING, UNCONFIRMED_WHY } from '../status.js';
 import { staleSync, staleLine, asOf } from '../stale.js';
 import { osIcon, osOf } from '../icons/platform.js';
 import { lucide, withIcon, setLabel } from '../icons/lucide.js';
@@ -492,8 +492,8 @@ function staleNote(st, items) {
 }
 
 // Open jobs GitHub has not confirmed lately (Job.unconfirmed, SPEC.md §3.1): one
-// line over the table saying so, with the latest confirmation; the Overview
-// says why GitHub sync stopped (#303).
+// line over the table saying so, with the latest confirmation (#303). GitHub
+// sync is current here (else staleNote), so the reason is the jobs' own.
 function unconfirmedNote(items) {
   const open = (items || []).filter(j => j.unconfirmed && !j.probably_finished_at);
   if (!open.length) return null;
@@ -501,7 +501,5 @@ function unconfirmedNote(items) {
   const when = clock(last);
   return h('div', { class: 'statusline', role: 'status', 'data-scope': 'jobs-unconfirmed' },
     pill('warn', `${open.length} open job${open.length === 1 ? '' : 's'} not confirmed`),
-    h('span', null, last ? ` GitHub has not confirmed them since ${when}; they may have finished.` : ' GitHub has never confirmed them.'),
-    h('span', { class: 'spacer' }),
-    kit.action({ label: 'Why? See Overview', href: '#/', small: true }));
+    h('span', null, last ? ` GitHub has not confirmed them since ${when}; they may have finished.` : ' GitHub has never confirmed them.', ` ${UNCONFIRMED_WHY}`));
 }

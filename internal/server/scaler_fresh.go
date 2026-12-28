@@ -559,15 +559,10 @@ func (s *Server) askShare(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	limit, now, used := cred.queueLimit(limit), s.Now(), 0
+	limit, now := cred.queueLimit(limit), s.Now()
 	share := limit / scalerAskPart
 	spare := share - scalerReserve(cred, set, limit)
-	for minute, n := range b.FastMinutes {
-		if time.Unix(minute, 0).Add(budgetWindow).After(now) {
-			used += n
-		}
-	}
-	if used+requestsPerAsk > limit-spare {
+	if b.fastUsed(now)+requestsPerAsk > limit-spare {
 		return 0, nil
 	}
 	if left := b.Reset.Sub(now); b.Remaining != nil && left > 0 &&

@@ -648,9 +648,9 @@ func scanJob(rows *sql.Rows, rules []api.ProviderRule, fresh freshness) (JobReco
 	if job.NeverStarted() {
 		// No runner took it: GitHub's started_at is no start here either. A
 		// cancelled one waited until the cancel; one cancelled the second it
-		// was created or let go never waited, which is no queue time, not 0. With any
-		// other conclusion it may not have asked for a runner at all (a check
-		// made through the Checks API), so it has no queue time either.
+		// was created or let go never waited, which is no queue time, not 0.
+		// With any other conclusion it may not have asked for a runner at all
+		// (a check made through the Checks API), so it has no queue time either.
 		started.Valid = false
 		job.StartedAt = nil
 		if job.Conclusion == "cancelled" && completed.Valid && completed.Int64 > since {

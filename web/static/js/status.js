@@ -55,9 +55,13 @@ export const WAITING = new Set(['queued', 'waiting', 'pending', 'requested']);
 
 // Job status → [kind, word]. Status and conclusion are GitHub's values.
 // Unconfirmed jobs (SPEC.md §3.1): open locally, but GitHub has not
-// confirmed them in its last three syncs, or GitHub is not syncing.
+// confirmed them in its last three syncs, their run has finished or was read
+// without them since, or GitHub is not syncing.
 // They may have finished, so they never show an open-ended elapsed time.
 const confirmedWhen = job => clockOrStamp(job.confirmed_at);
+
+// Why, while GitHub sync is current.
+export const UNCONFIRMED_WHY = 'Either the run is over and its jobs are not read yet, or the last syncs did not see the job.';
 
 // The full sentence, for the tooltip.
 export function unconfirmedSince(job) {
