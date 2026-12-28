@@ -195,7 +195,7 @@ func (s *Store) SaveOpenRunJobs(ctx context.Context, repo string, run github.Run
 	if err != nil {
 		return false, err
 	}
-	if at := Time(began); began > 0 {
+	if at := Time(began); began > 0 && (run.Started == nil || at.After(*run.Started)) {
 		run.Started = &at
 	}
 	toCome = RunWithoutJobs(run, jobs, now)

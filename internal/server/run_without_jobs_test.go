@@ -124,7 +124,7 @@ func TestARerunWithOnlyCopiesIsUnread(t *testing.T) {
 }
 
 // The read asks once more, after a moment, so the usual delay of a few seconds
-// holds nothing. A run that stays without jobs costs that once.
+// holds nothing. A run that stays without jobs costs that once for each attempt.
 func TestTheReadAsksAgainForJobsToCome(t *testing.T) {
 	for _, late := range []bool{false, true} {
 		e := newQueueEnv(t, "acme/web")
@@ -150,6 +150,16 @@ func TestTheReadAsksAgainForJobsToCome(t *testing.T) {
 		}
 		if !slices.Equal(waits, []time.Duration{queueJobsWait}) {
 			t.Errorf("late %v: waited %v, want once", late, waits)
+		}
+		if waits = nil; late {
+			e.hub.rerun(hr, e.t0.Add(200*time.Second))
+			e.hub.edit(func() { hr.jobs = nil })
+			e.read(4 * time.Minute)
+			e.read(5 * time.Minute)
+			e.unread("started again", 1)
+			if len(waits) != 1 {
+				t.Errorf("started again: waited %v, want once", waits)
+			}
 		}
 	}
 }
@@ -183,7 +193,11 @@ func TestAskingAgainMayFail(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := newQueueEnv(t, "acme/web")
 			e.full()
-			e.hub.add("acme/web", 7, e.t0.Add(59*time.Second), "queued", selfHosted)
+			// More than are asked for at once: after a refusal the next one is not sent.
+			const runs = queueParallel + 1
+			for i := range int64(runs) {
+				e.hub.add("acme/web", 7+i, e.t0.Add(59*time.Second), "queued", selfHosted)
+			}
 			waited := false
 			e.s.jobs.wait = func(context.Context, time.Duration) {
 				waited = true
@@ -192,16 +206,23 @@ func TestAskingAgainMayFail(t *testing.T) {
 			if tc.late {
 				e.hub.edit(func() {
 					e.hub.tick = func(path string) {
-						if strings.Contains(path, "/jobs") {
+						if strings.Contains(path, "/jobs") && len(slices.DeleteFunc(slices.Clone(e.hub.paths), func(p string) bool { return !strings.Contains(p, "/jobs") })) == runs {
 							e.pass(23 * time.Second)
 						}
 					}
 				})
 			}
 			e.read(time.Minute)
-			e.unread("the read stands", 1)
-			if q := e.status().Queue; !q.ReadAt.Equal(e.t0.Add(time.Minute)) || waited == tc.late {
-				t.Errorf("read at %v, waited %v", q.ReadAt, waited)
+			e.unread("the read stands", runs)
+			if q := e.status().Queue; !q.ReadAt.Equal(e.t0.Add(time.Minute)) || q.PauseReason != "" || waited == tc.late {
+				t.Errorf("%+v, waited %v", q, waited)
+			}
+			// GitHub did not give them, so the next read asks again.
+			e.hub.edit(func() { e.hub.fail, e.hub.refuse, e.hub.tick = nil, nil, nil })
+			waited, tc.edit = false, func(*queueHub) {}
+			e.read(3 * time.Minute)
+			if name != "refused" && !waited { // a refusal pauses the reads
+				t.Error("the next read did not ask again")
 			}
 		})
 	}
