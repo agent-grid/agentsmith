@@ -2707,8 +2707,10 @@ Each of `runners` has an `id` and a `state`: `frozen` (the same processes as at 
 **What the agent reports.** With every heartbeat the agent looks whether the command is at its path. If it is, the agent asks it: once a minute at most while the last answer was `idle`, and with every heartbeat while a pause is open or the last look was `unknown`. So a pause can be open for about 70 seconds before a report shows it. The agent runs `/usr/bin/sudo -n /usr/local/libexec/agentsmith-pause`, without arguments, and asks for `status` and nothing else. The owner of the machine allows that with one sudo rule, for the agent's account and this command without arguments. The agent needs no key.
 
 - **Beside the heartbeat.** The call runs on its own. A heartbeat takes the last answer and never waits. An answer that takes more than 5 seconds doesn't count, and the look is `unknown`, `timeout`. While a call runs, no second one is started. A call is never killed: it is root's.
-- **`Heartbeat.pause`** (`PauseLook`, sent in every heartbeat) holds `state`, `reason`, `code`, `id`, `frozen_for`, `boot` and `uptime_s` of the look, and `at`, its time. What the command writes to stderr, the runners, and anything that is not a known value never leave the machine. Agent and server check it by the same rule (`PauseLook.Checked`).
-- **Never `idle` in doubt.** `idle` with a `code`, an answer from another boot, or an exit code that doesn't fit the answer is `unknown`, `bad_answer`. A code that is not known becomes `other`, because no code would mean that all is well.
+- **`Heartbeat.pause`** (`PauseLook`, sent in every heartbeat) holds `state`, `reason`, `code`, `id`, `frozen_for`, `undoing_for`, `killed`, `killed_ago`, `killed_at_unreliable` and `last` as the command gives them, `boot` and `uptime_s` of the look, and `at`, its time. `last` (`PauseEnded`) is the last pause that ended, with GitHub's ids of its runners. What the command writes to stderr, and any text that is not a known value, never leave the machine. Agent and server check it by the same rule (`PauseLook.Checked`).
+- **Never `idle` in doubt.** `idle` with a `code`, an answer from another boot, or an exit code that doesn't fit the answer is `unknown`, `bad_answer`. A code that is not known becomes `other`, because no code would mean that all is well. `idle` with `working` is `unknown`, `no_state`: a pause may be about to begin.
+- **Not known is said.** An unknown or missing `killed` or `last.how` is `unknown`, never "no" and never left out for an open pause. A command that doesn't send the newer fields yet (`undoing_for`, `killed…`, `last`) reads that way.
+- **`working` is no failure,** and `sealed` with `start_failed` is one, although it looks like a clean seal: `hold` could not be removed. Part 2 of #857 goes by that.
 
 | `state` | When |
 |---|---|
@@ -2718,7 +2720,15 @@ Each of `runners` has an `id` and a `state`: `frozen` (the same processes as at 
 
 **What the server keeps** for each machine (`machine_pause`, migration v47) is the last look and the last look that showed an open pause (`paused`, `sealed` or `undoing`). Only a later look that shows `idle` settles an open pause. No answer, a command that is gone or an agent that reports none settles nothing. Within a boot the looks are ordered by `uptime_s`, not by a clock. One from the boot before the present one is dropped. `at` is moved to the server's clock and is never in the future.
 
-`Machine.pause` (`MachinePause`) shows that: `state`, `reason`, `last`, `last_open` and `last_open_ended_at`. Its `state` is that of `last`, with two exceptions. It is `not_reported` when the last heartbeat had no `pause`, as from an older agent. And it is `unknown` with the reason `old` while the machine is not current (§9.1). It is only shown: nothing acts on it yet.
+It also keeps **one record for each pause**, by its `id` (`machine_pauses`, `PauseRecord`, the newest 100 of a machine), also for one that began and ended between two looks. When the runners were paused, when they were ended (`killed_at`) and when the pause ended are three separate times, each with:
+
+- `at`: counted back from the server's clock by the seconds that the look gave. After a restart of the machine there are none, and `at` is absent.
+- `not_before`: the last look that showed that it had not happened yet, less 30 seconds for the time a report may be on its way. Absent when there was none. A look that is `unknown` doesn't count, and neither does one whose command doesn't name the last pause.
+- `not_after`: the first look that showed that it had happened. If nobody knows whether the runners were ended, that is the look that showed the pause as over.
+
+So the bounds can be too wide, not too narrow. `killed_at_unreliable` and `ended_at_unreliable` are the machine's own clock, only to be shown. What a record knows stays, and a later look only fills in what is missing. A `killed` of `yes` is never taken back. A pause that is over without a word on how has `how` `unknown`, and `killed` is then `unknown` too unless it was `yes`.
+
+`Machine.pause` (`MachinePause`) shows that: `state`, `reason`, `last`, `last_open`, `last_open_ended_at` and `recent`, the newest 5 records. Its `state` is that of `last`, with two exceptions. It is `not_reported` when the last heartbeat had no `pause`, as from an older agent. And it is `unknown` with the reason `old` while the machine is not current (§9.1). It is only shown: nothing acts on it yet.
 
 **On disk.** The state is in `/var/lib/agentsmith-pause`, root's and `0700`: `state.json` and `audit.log`. The installation makes the folder and a first state, `{"v":1}`; the command makes neither. `hold` is in `/run/agentsmith-pause`, which the command makes when it needs it. A file is replaced by a temp file, fsync, a rename and fsync of the folder.
 

@@ -175,6 +175,27 @@ func TestPauseHangingCommand(t *testing.T) {
 	})
 }
 
+// The fields that say more are passed on when the command sends them.
+func TestPauseAnswerSaysMore(t *testing.T) {
+	w := testWatch(t, say(`{"v":1,"state":"undoing","code":"working","id":"`+testPause+`","boot":"`+testBoot+`","undoing_for":7,"killed":"yes","killed_ago":95,
+		"killed_at_unreliable":"2026-01-02T03:02:42Z","last":{"how":"timer","id":"`+strings.Repeat("b", 32)+`","boot":"`+testBoot+`","runners":[101,102],"ended_ago":12,
+		"ended_at_unreliable":"2026-01-02T03:04:05Z","killed":"no","new_field":1},"new_field":1}`, 1))
+	w.start()
+	for end := time.Now().Add(10 * time.Second); w.report(time.Now()).Reason == api.PausePending && time.Now().Before(end); {
+		time.Sleep(time.Millisecond)
+	}
+	got := w.report(time.Now())
+	wantLook(t, "undoing", got, api.PauseUndoing, "")
+	if got.Code != api.PauseWorking || got.UndoingFor != 7 || got.Killed != api.PauseKilledYes || got.KilledAgo != 95 ||
+		!got.KilledAtUnreliable.Equal(time.Date(2026, 1, 2, 3, 2, 42, 0, time.UTC)) {
+		t.Fatalf("%+v", got)
+	}
+	if l := got.Last; l == nil || l.How != "timer" || l.ID != strings.Repeat("b", 32) || len(l.Runners) != 2 || l.EndedAgo != 12 || l.Killed != api.PauseKilledNo ||
+		!l.EndedAtUnreliable.Equal(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)) {
+		t.Fatalf("%+v", l)
+	}
+}
+
 // While no pause is open, one call a minute is enough. With an open one, or
 // without a clear answer, every heartbeat asks.
 func TestPauseHowOftenItAsks(t *testing.T) {

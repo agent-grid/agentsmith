@@ -1,7 +1,9 @@
 package store
 
 import (
+	"fmt"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -99,7 +101,7 @@ func TestPauseUpgradeAndOldAgent(t *testing.T) {
 	none := func(step string) {
 		t.Helper()
 		got, err := s.MachinePause(t.Context(), "m_1")
-		if err != nil || got != (api.MachinePause{State: api.PauseNotReported}) {
+		if err != nil || !reflect.DeepEqual(got, api.MachinePause{State: api.PauseNotReported}) {
 			t.Fatalf("%s: %+v, %v", step, got, err)
 		}
 	}
@@ -190,4 +192,209 @@ func TestPauseTimeIsTheServers(t *testing.T) {
 	send(110, b.now.Add(-5*time.Hour), 2*time.Second, at(2*time.Second)) // set back
 	send(120, b.now, -time.Minute, at(0))                                // never in the future
 	send(130, time.Time{}, 0, at(0))
+}
+
+// record is the one record of a pause.
+func (b *pauseBeats) record(step, id string) api.PauseRecord {
+	b.t.Helper()
+	got, err := b.s.MachinePause(b.t.Context(), "m_1")
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	var found []api.PauseRecord
+	for _, r := range got.Recent {
+		if r.ID == id {
+			found = append(found, r)
+		}
+	}
+	if len(found) != 1 {
+		b.t.Fatalf("%s: %d records of the pause: %+v", step, len(found), got.Recent)
+	}
+	return found[0]
+}
+
+// wantTime compares a time, in seconds before now; -1 is one that is absent.
+func (b *pauseBeats) wantTime(step string, got api.PauseTime, at, notBefore, notAfter int) {
+	b.t.Helper()
+	rel := func(p *time.Time) int {
+		if p == nil {
+			return -1
+		}
+		return int(b.now.Sub(*p).Seconds())
+	}
+	if rel(got.At) != at || rel(got.NotBefore) != notBefore || rel(got.NotAfter) != notAfter {
+		b.t.Fatalf("%s: %d, not before %d, not after %d; want %d, %d, %d", step, rel(got.At), rel(got.NotBefore), rel(got.NotAfter), at, notBefore, notAfter)
+	}
+}
+
+func ended(id string, change func(*api.PauseEnded)) *api.PauseEnded {
+	e := &api.PauseEnded{How: "timer", ID: id, Boot: bootA, Runners: []int64{101, 102}, EndedAgo: 12, Killed: api.PauseKilledYes, KilledAgo: 35,
+		EndedAtUnreliable: time.Unix(5, 0).UTC(), KilledAtUnreliable: time.Unix(4, 0).UTC()}
+	if change != nil {
+		change(e)
+	}
+	return e
+}
+
+const slack = int(reportSlack / time.Second)
+
+// A pause that began and ended between two looks is recorded once, by its id.
+func TestPauseBetweenTwoLooks(t *testing.T) {
+	b := newPauseBeats(t, pauseStore(t))
+	idle := func(last *api.PauseEnded) {
+		t.Helper()
+		l := b.look(api.PauseIdle, bootA, b.now.Unix()-1_799_999_000, "")
+		l.Last = last
+		b.beat(l)
+	}
+	idle(&api.PauseEnded{How: api.PauseHowNone, Killed: api.PauseKilledNo})
+	idle(ended(pause1, nil))
+	r := b.record("first seen", pause1)
+	if r.Open || r.How != "timer" || r.Boot != bootA || !slices.Equal(r.Runners, []int64{101, 102}) || r.Killed != api.PauseKilledYes || r.KilledAtUnreliable.Unix() != 4 || r.EndedAtUnreliable.Unix() != 5 {
+		t.Fatalf("%+v", r)
+	}
+	b.wantTime("paused", r.PausedAt, -1, 10+slack, 0)
+	b.wantTime("runners ended", r.KilledAt, 35, 10+slack, 0)
+	b.wantTime("over", r.EndedAt, 12, 10+slack, 0)
+
+	// The same again adds nothing and moves nothing.
+	idle(ended(pause1, func(e *api.PauseEnded) { e.EndedAgo, e.KilledAgo, e.How = 99, 99, "thaw" }))
+	if again := b.record("again", pause1); !reflect.DeepEqual(again, r) {
+		t.Fatalf("changed:\n%+v\n%+v", again, r)
+	}
+	// Nor does one that knows less.
+	idle(&api.PauseEnded{How: api.PauseHowUnknown, ID: pause1, Killed: api.PauseKilledUnknown})
+	if again := b.record("less", pause1); !reflect.DeepEqual(again, r) {
+		t.Fatalf("changed:\n%+v\n%+v", again, r)
+	}
+}
+
+// After a restart there are no seconds. The machine's own time is kept to be
+// shown, and only the bounds say when it was. An unclear look moves no bound.
+func TestPauseBoundsWithoutSeconds(t *testing.T) {
+	b := newPauseBeats(t, pauseStore(t))
+	none := &api.PauseEnded{How: api.PauseHowNone, Killed: api.PauseKilledNo}
+	first := b.look(api.PauseIdle, bootA, 100, "")
+	first.Last = none
+	b.beat(first)
+	paused := b.look(api.PausePaused, bootA, 110, pause1)
+	paused.FrozenFor, paused.Killed, paused.Last = 3, api.PauseKilledNo, none
+	b.beat(paused)
+	b.wantTime("paused", b.record("paused", pause1).PausedAt, 3, 10+slack, 0)
+	unknown := b.look(api.PauseUnknown, bootA, 120, "")
+	unknown.Reason = api.PauseTimeout
+	b.beat(unknown)
+	b.beat(nil)
+	after := b.look(api.PauseIdle, bootB, 5, pause1)
+	after.Last = ended(pause1, func(e *api.PauseEnded) { e.EndedAgo, e.KilledAgo = 0, 0 })
+	b.beat(after)
+	r := b.record("after the restart", pause1)
+	b.wantTime("runners ended", r.KilledAt, -1, 30+slack, 0)
+	b.wantTime("over", r.EndedAt, -1, 30+slack, 0)
+	b.wantTime("paused", r.PausedAt, 33, 40+slack, 30)
+}
+
+// The three times of one pause that the server saw from start to end.
+func TestPauseThreeTimes(t *testing.T) {
+	b := newPauseBeats(t, pauseStore(t))
+	step := func(state string, uptime int64, killed string, frozen, ago int64) api.PauseRecord {
+		t.Helper()
+		l := b.look(state, bootA, uptime, pause1)
+		l.Killed, l.FrozenFor, l.KilledAgo = killed, frozen, ago
+		b.beat(l)
+		return b.record(state, pause1)
+	}
+	r := step(api.PausePaused, 100, api.PauseKilledNo, 4, 0)
+	b.wantTime("never seen before", r.PausedAt, 4, -1, 0)
+	if !r.Open || r.Killed != api.PauseKilledNo || r.How != "" {
+		t.Fatalf("%+v", r)
+	}
+	r = step(api.PauseSealed, 110, api.PauseKilledUnknown, 0, 0)
+	b.wantTime("perhaps", r.KilledAt, -1, 10+slack, -1)
+	r = step(api.PauseSealed, 120, api.PauseKilledYes, 0, 6)
+	b.wantTime("sealed", r.KilledAt, 6, 20+slack, 0)
+	r = step(api.PauseUndoing, 130, api.PauseKilledUnknown, 0, 0)
+	if r.Killed != api.PauseKilledYes {
+		t.Fatalf("a yes was taken back: %+v", r)
+	}
+	over := b.look(api.PauseIdle, bootA, 140, pause1)
+	over.Last = ended(pause1, func(e *api.PauseEnded) { e.EndedAgo, e.Outcome, e.How = 2, "failed", "thaw" })
+	b.beat(over)
+	r = b.record("over", pause1)
+	b.wantTime("paused", r.PausedAt, 44, -1, 40)
+	b.wantTime("runners ended", r.KilledAt, 26, 40+slack, 20)
+	b.wantTime("over", r.EndedAt, 2, 10+slack, 0)
+	if r.Open || r.How != "thaw" || r.Outcome != "failed" {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// A command that doesn't name the last pause yet: whatever isn't known is
+// unknown, and no bound is narrower than what was seen.
+func TestPauseOlderCommand(t *testing.T) {
+	b := newPauseBeats(t, pauseStore(t))
+	b.beat(b.look(api.PauseIdle, bootA, 100, pause1)) // over before anybody looked
+	r := b.record("idle", pause1)
+	b.wantTime("over", r.EndedAt, -1, -1, 0)
+	if r.Open || r.How != api.PauseHowUnknown || r.Killed != api.PauseKilledUnknown || r.Runners != nil {
+		t.Fatalf("%+v", r)
+	}
+	paused := b.look(api.PausePaused, bootA, 110, pause2)
+	paused.Killed = api.PauseKilledUnknown
+	b.beat(paused)
+	b.beat(b.look(api.PauseIdle, bootA, 120, pause2))
+	r = b.record("the second", pause2)
+	b.wantTime("over", r.EndedAt, -1, 10+slack, 0)
+	b.wantTime("perhaps ended", r.KilledAt, -1, 20+slack, 0) // the search must be the wider one
+	if r.Killed != api.PauseKilledUnknown {
+		t.Fatalf("%+v", r)
+	}
+	// Once the command says more, that is filled in.
+	more := b.look(api.PauseIdle, bootA, 130, "")
+	more.Last = ended(pause2, func(e *api.PauseEnded) {
+		e.Killed, e.KilledAgo, e.KilledAtUnreliable = api.PauseKilledNo, 0, time.Time{}
+	})
+	b.beat(more)
+	r = b.record("more", pause2)
+	b.wantTime("not ended after all", r.KilledAt, -1, -1, -1)
+	b.wantTime("over", r.EndedAt, 12, 20+slack, 10)
+	if r.How != "timer" || r.Killed != api.PauseKilledNo {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// Another pause is open: the one before is over, though nobody saw how, and it
+// may have been sealed since the last look.
+func TestPauseEndedUnseen(t *testing.T) {
+	b := newPauseBeats(t, pauseStore(t))
+	one := b.look(api.PausePaused, bootA, 100, pause1)
+	one.Killed = api.PauseKilledNo
+	b.beat(one)
+	two := b.look(api.PausePaused, bootA, 110, pause2)
+	two.Killed = api.PauseKilledNo
+	b.beat(two)
+	r := b.record("the first", pause1)
+	if r.Open || r.How != api.PauseHowUnknown || r.Killed != api.PauseKilledUnknown {
+		t.Fatalf("%+v", r)
+	}
+	b.wantTime("perhaps ended", r.KilledAt, -1, 10+slack, 0)
+	// The look before named no last pause, so the second may be older than it.
+	b.wantTime("the second", b.record("the second", pause2).PausedAt, -1, -1, 0)
+}
+
+func TestPauseRecordsAreBounded(t *testing.T) {
+	b := newPauseBeats(t, pauseStore(t))
+	for i := range keptPauses + 3 {
+		l := b.look(api.PauseIdle, bootA, int64(100+i), "")
+		l.Last = ended(fmt.Sprintf("%032x", i), nil)
+		b.beat(l)
+	}
+	var n int
+	if err := b.s.DB.QueryRow(`SELECT COUNT(*) FROM machine_pauses`).Scan(&n); err != nil || n != keptPauses {
+		t.Fatalf("%d records, %v", n, err)
+	}
+	got, err := b.s.MachinePause(t.Context(), "m_1")
+	if err != nil || len(got.Recent) != recentPauses || got.Recent[0].ID != fmt.Sprintf("%032x", keptPauses+2) {
+		t.Fatalf("%+v, %v", got.Recent, err)
+	}
 }

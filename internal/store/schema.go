@@ -764,7 +764,15 @@ CREATE TABLE machine_pause (
   uptime_s      INTEGER NOT NULL,
   last_json     TEXT NOT NULL,              -- JSON: api.PauseLook
   open_json     TEXT,                       -- the last look that showed an open pause
-  open_ended_at INTEGER NOT NULL DEFAULT 0  -- when a later look showed idle
+  open_ended_at INTEGER NOT NULL DEFAULT 0, -- when a later look showed idle
+  clear_at      INTEGER NOT NULL DEFAULT 0  -- the last look that named every pause until then
 ) WITHOUT ROWID;
+CREATE TABLE machine_pauses (
+  seq         INTEGER PRIMARY KEY AUTOINCREMENT,
+  machine_id  TEXT NOT NULL REFERENCES machines(id) ON DELETE CASCADE,
+  pause_id    TEXT NOT NULL,
+  record_json TEXT NOT NULL,                -- JSON: api.PauseRecord
+  UNIQUE (machine_id, pause_id)
+);
 `,
 }

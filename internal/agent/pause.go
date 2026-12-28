@@ -184,14 +184,23 @@ func readPause(out []byte, exit int, err error) api.PauseLook {
 		ID        string `json:"id"`
 		Boot      string `json:"boot"`
 		FrozenFor int64  `json:"frozen_for"`
+		// A command that is older than these leaves them out.
+		UndoingFor         int64           `json:"undoing_for"`
+		Killed             string          `json:"killed"`
+		KilledAgo          int64           `json:"killed_ago"`
+		KilledAtUnreliable time.Time       `json:"killed_at_unreliable"`
+		Last               *api.PauseEnded `json:"last"`
 	}
 	// It exits 0 only without a code, and 1 with one.
 	if len(out) > maxPauseAnswer || json.Unmarshal(out, &a) != nil || a.V != 1 ||
 		exit != 0 && exit != 1 || (exit == 0) != (a.Code == "") {
 		return pauseUnknown(api.PauseBadAnswer)
 	}
+	look := api.PauseLook{State: a.State, Code: a.Code, ID: a.ID, Boot: a.Boot, FrozenFor: a.FrozenFor, UndoingFor: a.UndoingFor,
+		Killed: a.Killed, KilledAgo: a.KilledAgo, KilledAtUnreliable: a.KilledAtUnreliable, Last: a.Last}
 	if a.State == "" && a.Code != "" {
-		return api.PauseLook{State: api.PauseUnknown, Reason: api.PauseNoState, Code: a.Code}
+		look.State, look.Reason = api.PauseUnknown, api.PauseNoState
+		return look
 	}
 	switch a.State {
 	case api.PauseIdle, api.PausePaused, api.PauseSealed, api.PauseUndoing:
@@ -201,5 +210,5 @@ func readPause(out []byte, exit int, err error) api.PauseLook {
 	if a.Boot == "" {
 		return pauseUnknown(api.PauseBadAnswer)
 	}
-	return api.PauseLook{State: a.State, Code: a.Code, ID: a.ID, Boot: a.Boot, FrozenFor: a.FrozenFor}
+	return look
 }
