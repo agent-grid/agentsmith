@@ -196,6 +196,14 @@ var liveJobsSchema = Obj(map[string]Schema{
 	"running_earlier_read": earlierReadSchema("running"),
 }, "waiting", "running", "running_fleet", "running_own_no_agent")
 
+// RequestsUsed is api.GitHubRequests.
+type RequestsUsed struct {
+	Sync     int `json:"sync"`
+	SyncCap  int `json:"sync_cap"`
+	Queue    int `json:"queue"`
+	QueueCap int `json:"queue_cap"`
+}
+
 // SyncState is the GitHub sync state. Error is a fixed code.
 type SyncState struct {
 	Configured bool `json:"configured"`
@@ -210,6 +218,8 @@ type SyncState struct {
 	// The sync interval and hourly request cap in effect (SPEC.md §3.1).
 	PollIntervalS   int `json:"poll_interval_s,omitempty"`
 	RequestsPerHour int `json:"requests_per_hour,omitempty"`
+	// What the server used of its caps (api.GitHubRequests).
+	RequestsUsed *RequestsUsed `json:"requests_used,omitempty"`
 	// SlowedBy: why the next sync, at NextSyncAt, is later than the interval;
 	// Note says it in words.
 	SlowedBy   string `json:"slowed_by,omitempty"`
@@ -728,10 +738,16 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"slowed_by":         Enum("Sync goes on but later than poll_interval_s: github_reserve (GitHub's remaining count is falling) or budget (AgentSmith's own hourly cap).", "github_reserve", "budget"),
 		"next_sync_at":      timeS("When a slowed sync runs next."),
 		"note":              Str("The slowed state in words."),
-		"requests_per_hour": Int("Cap on AgentSmith's own GitHub requests in effect."),
-		"queue_read_at":     timeS("When waiting and running jobs were last read from GitHub, by the fast read between syncs or by a sync. Waits are measured to this time."),
-		"queue_age_s":       Int("How long ago queue_read_at was, in seconds."),
-		"queue_stale":       Bool("That read is more than 90 seconds old, or there is none: do not act on the waiting or running jobs. Absent otherwise."),
+		"requests_per_hour": Int("Cap on AgentSmith's own GitHub requests in effect, at the last sync. Not a count: that is requests_used."),
+		"requests_used": Obj(map[string]Schema{
+			"sync":      Int("By the full sync and discovery. Can be above sync_cap, which does not stop discovery."),
+			"sync_cap":  Int("The cap for sync."),
+			"queue":     Int("By the queue read between syncs and the scaler's checks."),
+			"queue_cap": Int("The cap for queue, on top of sync_cap."),
+		}, "sync", "sync_cap", "queue", "queue_cap").With("description", "AgentSmith's own requests of the last 61 minutes with the credential in use, next to its caps. Without 304 answers, and without requests sent with another token, by AgentSmith or by other tools."),
+		"queue_read_at": timeS("When waiting and running jobs were last read from GitHub, by the fast read between syncs or by a sync. Waits are measured to this time."),
+		"queue_age_s":   Int("How long ago queue_read_at was, in seconds."),
+		"queue_stale":   Bool("That read is more than 90 seconds old, or there is none: do not act on the waiting or running jobs. Absent otherwise."),
 		"queue_pause_reason": Enum("Why the fast read between syncs is not running: github_reserve (GitHub's remaining count is low), budget (its own hourly cap), github_retry (GitHub asked to wait). Syncs go on.",
 			"github_reserve", "budget", "github_retry"),
 	}, "configured", "ok"),
