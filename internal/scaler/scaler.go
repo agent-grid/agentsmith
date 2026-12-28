@@ -113,7 +113,7 @@ type Slot struct {
 	Free     bool            // as far as known it could take work now
 	Disabled bool            // positively stopped on purpose
 	Offline  bool            // confirmed offline on a current registration list
-	Gone     bool            // no work can reach it: stopped on purpose, or no longer registered. Only for what a machine counts on from its peers (peerHoldAfter, pendingSlots)
+	Gone     bool            // no work can reach it: stopped on purpose, or no longer registered. Only for what a machine counts on from its peers (peerHoldAfter, and pendingSlots, which start() asks about machines being started)
 	Working  bool            // the list at ListAt says so
 	ListAt   time.Time       // when the list that says so was read
 }
