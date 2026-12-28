@@ -643,7 +643,7 @@ func TestAudit(t *testing.T) {
 		"an ACL on it": {func(s *site) {
 			s.edit("/run/docker.sock", func(f *file) { f.ACL = true })
 		}, []string{"root_socket /var/run/docker.sock"}},
-		"systemd's own socket":  {func(s *site) { s.mode("/run/systemd/private", 0o777) }, []string{"root_socket /run/systemd/private"}},
+		"systemd's own socket":  {func(s *site) { s.mode("/run/systemd/private", 0o777) }, nil},
 		"Docker's port":         {func(s *site) { s.sockets = append(s.sockets, dockerPort) }, []string{"root_socket TCP port 2375"}},
 		"sockets can't be read": {func(s *site) { s.broken["sockets"] = errors.New("no") }, []string{"unknown sockets"}},
 

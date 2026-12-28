@@ -597,10 +597,12 @@ func (a *auditor) links() {
 	}
 }
 
-var rootSocketRE = regexp.MustCompile(`docker|containerd|podman|crio|buildkit|lxd|incus|^/run/systemd/private$`)
+var rootSocketRE = regexp.MustCompile(`docker|containerd|podman|crio|buildkit|lxd|incus`)
 
 // sockets judges those behind which something works as root for whoever may
-// open them. A container daemon of the account's own is none of these.
+// open them. A container daemon of the account's own is none of these, nor is
+// systemd's own socket: up to version 251 everybody may open it, and systemd
+// hangs up on all but root.
 func (a *auditor) sockets() {
 	names, err := a.Sockets()
 	a.unread("sockets", err)
