@@ -605,6 +605,8 @@ func TestExpiredCertificateIsCredentialAndSendsNothing(t *testing.T) {
 		unexpected := func() { t.Error("expired certificate counted as a management POST") }
 		wantError(t, c.Start(ctx, testVM, unexpected), CodeCredential, true)
 		wantStop(t, c.DeallocateOnce(ctx, testVM, testRequest, neverLook(t)), StopAnswer{Code: CodeCredential})
+		_, _, err = c.Operation(ctx, testVM, operationRef)
+		wantError(t, err, CodeCredential, true)
 		if len(f.sent()) != 1 || f.tokens() != 1 {
 			t.Fatalf("%s: something was sent", name)
 		}

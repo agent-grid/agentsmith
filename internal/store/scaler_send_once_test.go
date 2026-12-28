@@ -2,7 +2,9 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -153,6 +155,9 @@ func TestStopStaysOpen(t *testing.T) {
 	start := api.ScalerAction{At: later, MachineID: "m1", AzureID: "vm-1", Action: "start", Takes: []string{"1"}}
 	if err := s.SendScalerAction(ctx, later, &start, ScalerCheck{}); !errors.Is(err, ErrScalerSwitchedOff) {
 		t.Errorf("started: %v", err)
+	}
+	if stored, err := s.StopRequest(ctx, r.ID); err != nil || strings.Contains(fmt.Sprintf("%v %+v %#v %s", stored, stored, stored, stored), "/op?1") {
+		t.Errorf("Azure's reference is printed, or %v", err)
 	}
 	// The same VM, listed under another machine id since.
 	set := api.DefaultScalerSettings()

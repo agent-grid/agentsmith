@@ -63,6 +63,15 @@ type StopRequest struct {
 	EndedBy          string
 }
 
+// Format leaves Azure's reference out for every verb.
+func (r StopRequest) Format(f fmt.State, _ rune) {
+	type plain StopRequest
+	if r.Operation != "" {
+		r.Operation = "(set)"
+	}
+	_, _ = fmt.Fprintf(f, "%+v", plain(r))
+}
+
 // Open: it may still turn the machine off.
 func (r StopRequest) Open() bool { return r.State == StopPossiblySent }
 

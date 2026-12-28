@@ -37,6 +37,7 @@ type wire struct {
 	stops     []string // the request id of each POST that came in
 	power     string
 	operation string // the state of the accepted one
+	ended     string // when Azure says that it was over
 	noAnswer  int    // the status instead of that state
 	cut       bool   // no new connection is made
 	answer    http.HandlerFunc
@@ -47,7 +48,7 @@ func (w *wire) set(f func()) { w.mu.Lock(); defer w.mu.Unlock(); f() }
 
 func (w *wire) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	w.mu.Lock()
-	answer, power, operation, noAnswer := w.answer, w.power, w.operation, w.noAnswer
+	answer, power, operation, ended, noAnswer := w.answer, w.power, w.operation, w.ended, w.noAnswer
 	stop := r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/deallocate")
 	if stop {
 		w.stops = append(w.stops, r.Header.Get("x-ms-client-request-id"))
@@ -65,7 +66,7 @@ func (w *wire) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		rw.WriteHeader(noAnswer)
 		fmt.Fprint(rw, `{"error":{"code":"Example"}}`)
 	case strings.Contains(r.URL.Path, "/operations/"):
-		fmt.Fprintf(rw, `{"status":%q}`, operation)
+		fmt.Fprintf(rw, `{"status":%q,"endTime":%q}`, operation, ended)
 	default:
 		fmt.Fprintf(rw, `{"id":%q,"tags":{"scaled":"yes"},"properties":{"instanceView":{"statuses":[{"code":"PowerState/%s"}]}}}`, r.URL.Path, power)
 	}
@@ -194,6 +195,9 @@ func TestStopReachesAzureOnce(t *testing.T) {
 			l.e.mustStatus(200, "PATCH", "/api/ui/settings", `{"scaler":{"mode":"off"}}`)
 			l.look()
 			l.wantOpen(w, "while the scaler is off")
+			l.e.mustStatus(200, "PATCH", "/api/ui/settings", `{"scaler":{"machines":[]}}`)
+			l.look()
+			l.wantOpen(w, "with the machine off the list")
 
 			w.set(func() { w.power, w.operation = "deallocated", "Succeeded" })
 			l.look()
@@ -251,7 +255,43 @@ func TestStopFollowsTheOperation(t *testing.T) {
 		if state, reason := l.request(); state != c.state || reason != c.reason || len(w.stops) != 1 {
 			t.Errorf("%+v: request %s, %s, POSTs %q", c, state, reason, w.stops)
 		}
+		if c.reason == store.StopOperationFailed {
+			if a := l.read().Alerts; len(a) != 1 || a[0].Code != "no_effect" || !strings.Contains(a[0].Text, "partly off") {
+				t.Errorf("%+v: alerts %+v", c, a)
+			}
+		}
 	}
+}
+
+// Azure did it, and somebody started the machine again before we looked: it was
+// off when Azure says that the operation was over.
+func TestStopWasOverBefore(t *testing.T) {
+	l, w := onWire(t, azureSays(202, "", true))
+	l.minute()
+	l.e.advance(2 * time.Minute)
+	over := l.e.now().Add(-time.Minute).Truncate(time.Second).UTC()
+	w.set(func() { w.power, w.operation, w.ended = "running", "Succeeded", over.Format(time.RFC3339) })
+	l.look()
+	if a := l.auto(); len(a) != 1 || a[0].Ended != "off" || a[0].ConfirmedAt == nil || !a[0].ConfirmedAt.Equal(over) {
+		t.Errorf("rows %+v, want off at %v", a, over)
+	}
+}
+
+// A failed read while Azure already says stopping leaves no error behind.
+func TestStopErrorIsCleared(t *testing.T) {
+	l, w := onWire(t, azureSays(202, "", true))
+	l.minute()
+	w.set(func() { w.power = "deallocating" })
+	l.look()
+	row := l.auto()[0]
+	if err := l.e.st.SetScalerActionError(t.Context(), row.ID, azureCredential); err != nil || row.Stage != store.ScalerStopping {
+		t.Fatalf("%v, row %+v", err, row)
+	}
+	l.look()
+	if a := l.auto(); len(a) != 1 || a[0].Error != "" || a[0].EndedAt != nil {
+		t.Errorf("rows %+v", a)
+	}
+	l.wantAlerts()
 }
 
 // A crash at each step: a stop that may have been sent is never sent again, and

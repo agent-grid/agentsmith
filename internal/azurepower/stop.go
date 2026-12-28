@@ -118,6 +118,9 @@ func (c *Client) Operation(ctx context.Context, vmID, ref string) (state Operati
 	if !validVMID(vmID) || !validOperation(vmID, ref) {
 		return "", ended, &Error{Code: CodeInvalid, Definite: true}
 	}
+	if now := c.now(); now.Before(c.cert.notBefore) || !now.Before(c.cert.notAfter) {
+		return "", ended, &Error{Code: CodeCredential, Definite: true}
+	}
 	var answer struct {
 		Status  string `json:"status"`
 		EndTime string `json:"endTime"`

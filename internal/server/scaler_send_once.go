@@ -168,6 +168,8 @@ func (s *Server) followStop(ctx context.Context, row api.ScalerAction) {
 	case vm.Power == vmStopping:
 		if row.Stage != store.ScalerStopping { // clears the error too
 			warn("could not store that a machine is on its way", s.Store.SetScalerActionStage(ctx, row.ID, store.ScalerStopping))
+		} else if row.Error != "" {
+			warn("could not clear the error of a stop", s.Store.SetScalerActionError(ctx, row.ID, ""))
 		}
 	case row.Error == azureCredential: // Azure can be read again
 		warn("could not clear the error of a stop", s.Store.SetScalerActionError(ctx, row.ID, ""))
