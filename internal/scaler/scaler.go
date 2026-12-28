@@ -154,6 +154,9 @@ type Machine struct {
 	// RoomUnknown prevents a negative routing inference from incomplete
 	// evidence. Lack of a proven match alone does not prove incompatibility.
 	RoomUnknown bool
+	// RoomServes: the waiting requirements it surely serves once on. Another
+	// machine makes room only for one of them.
+	RoomServes map[string]bool
 	// WakeLabels nil leaves starts unrestricted. Otherwise Wake lists the
 	// requirements authorized by those labels, in addition to normal fit.
 	WakeLabels      []string
@@ -1010,7 +1013,7 @@ func (d *decider) trigger(need []Demand, remaining int) []Demand {
 	chosen := cands[:min(room, remaining)]
 	if len(chosen) == 0 {
 		d.refuse(Refusal{Reason: limit, Requires: req})
-		if set.Starts && (limit == MaxOn || limit == MaxUSD) && d.in.LongWait(need[0]) && !cands[0].RoomUnknown {
+		if set.Starts && (limit == MaxOn || limit == MaxUSD) && d.in.LongWait(need[0]) && cands[0].RoomServes[req] {
 			d.blocked = append(d.blocked, blockedWake{need[0], limit, *cands[0].USDPerHour})
 		}
 		return others

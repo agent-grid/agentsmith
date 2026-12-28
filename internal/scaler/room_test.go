@@ -11,7 +11,9 @@ func roomInput() Input {
 	set.Starts, set.Stops, set.MaxOn = true, true, 1
 	a := idle("a", 2, time.Hour)
 	a.Slots[0].Serves, a.Covers = map[string]bool{docs: true}, nil
-	return Input{Now: t0, Settings: set, Machines: []Machine{a, off("b", 1)}, Demand: []Demand{waits("1", time.Hour)}}
+	b := off("b", 1)
+	b.RoomServes = map[string]bool{ci: true}
+	return Input{Now: t0, Settings: set, Machines: []Machine{a, b}, Demand: []Demand{waits("1", time.Hour)}}
 }
 
 func TestRoomForWait(t *testing.T) {
@@ -111,6 +113,8 @@ func TestRoomGuards(t *testing.T) {
 		"no cap":                           func(in *Input) { in.Settings.MaxOn = 2 },
 		"starts off":                       func(in *Input) { in.Settings.Starts = false },
 		"cannot wake":                      func(in *Input) { in.Machines[1].CantStart = Held },
+		"uncertain stop target":            func(in *Input) { in.Machines[0].RoomUnknown = true },
+		"start is not proven to help":      func(in *Input) { in.Machines[1].RoomServes = map[string]bool{docs: true} },
 		"already covered":                  func(in *Input) { in.Woken = map[string]bool{"1": true} },
 		"too little money even after stop": func(in *Input) { in.Spend.USD = 99.5 },
 		"already over cap":                 func(in *Input) { in.Machines = append(in.Machines, busy("c", 1)) },

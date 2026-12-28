@@ -1814,3 +1814,44 @@ func TestSharedListenerEvidence(t *testing.T) {
 		})
 	}
 }
+
+// With the mode off a late start is failed once a list from after its deadline
+// shows no matching runner. Until there is one nobody can say, also when only
+// GitHub's list has the machine on.
+func TestScalerOffModeEnd(t *testing.T) {
+	for name, c := range map[string]struct {
+		agent, later, gone bool
+		want               string
+	}{
+		"agent, older list":            {true, false, false, scaler.EndDone},
+		"only on an older list":        {false, false, false, scaler.EndDone},
+		"agent, later list":            {true, true, false, scaler.EndFailed},
+		"only on the later list":       {false, true, false, scaler.EndFailed},
+		"agent, not on the later list": {true, true, true, scaler.EndDone},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := waiting(t)
+			l.minute()
+			l.wantSent("start 1")
+			l.e.mustStatus(200, "PATCH", "/api/ui/settings", `{"scaler":{"mode":"off"}}`)
+			l.hub(func() { // its runner came back without the job's label
+				l.up[0], l.runner[0].Online = c.agent, true
+				l.labels[0] = []string{"self-hosted", "linux", "docs"}
+			})
+			l.e.advance(scaler.StartTimeout - 30*time.Second)
+			l.groups(l.e.now())
+			l.e.advance(time.Minute)
+			if c.later {
+				if c.gone {
+					l.names[0] = ""
+				}
+				l.groups(l.e.now())
+			}
+			l.beat()
+			l.look()
+			if got := l.auto()[0]; got.Ended != c.want {
+				t.Errorf("ended %q, want %q", got.Ended, c.want)
+			}
+		})
+	}
+}

@@ -48,7 +48,9 @@ const (
 	refusedGitHub   = "github_unreadable"
 	refusedJobGone  = "job_gone" // none of the jobs behind a start still waits for a runner
 	refusedInternal = "server_error"
-	refusedNoHold   = "no_hold" // nobody holds new jobs back from the machine
+	// The jobs that only their labels rule out are too many for one stop.
+	refusedTooMuch = "too_much_to_read"
+	refusedNoHold  = "no_hold" // nobody holds new jobs back from the machine
 )
 
 // refusedFellBack is the error of a start after which Azure turned the machine
@@ -158,7 +160,8 @@ func (s *Server) followActions(ctx context.Context) {
 // closeStarts ends the confirmed starts while the mode is off: no decision is
 // made then that would. The rule is the same, on lists of any age from after the
 // start, and nothing is read for it. What nobody can say when a start is late
-// ends it too: its machine's agent calls (done), or it does not (failed).
+// ends it too: an ordinary machine appears on, by its agent or by a list (done),
+// or not (failed).
 func (s *Server) closeStarts(ctx context.Context, open []api.ScalerAction) (over map[int64]bool, err error) {
 	confirmed := slices.DeleteFunc(slices.Clone(open), func(a api.ScalerAction) bool {
 		return a.Kind != api.ScalerAuto || a.Action != "start" || a.EndedAt != nil || a.Stage != store.ScalerConfirmed || startPowerBlocked(a)
@@ -590,6 +593,9 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 		jobCtx, done := context.WithTimeout(bounded, scalerSendAge-1500*time.Millisecond)
 		jobs, err = s.jobsBeforeStop(jobCtx, client, row.MachineID)
 		if err == nil && room {
+			err = s.readRuledOut(jobCtx, client, row.MachineID, jobs)
+		}
+		if err == nil && room {
 			err = s.roomJob(jobCtx, client, row, jobs)
 		}
 		timedOut := jobCtx.Err() != nil
@@ -597,6 +603,9 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 		switch {
 		case ctx.Err() != nil:
 			return false, readAt, why, ctx.Err()
+		case errors.Is(err, errRuledOutReads):
+			// Not work_waits, which is tried again at once: the reads cost.
+			return false, readAt, scaler.Refusal{Reason: refusedTooMuch}, nil
 		case errors.Is(err, errNewRun):
 			return false, readAt, scaler.Refusal{Reason: scaler.WorkWaits}, nil
 		case timedOut || s.Now().Sub(readAt) > scalerSendAge-1500*time.Millisecond:
@@ -626,18 +635,31 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 			return false, readAt, why, err
 		}
 	}
+	lock := func() {
+		if s.scaler.checking != nil {
+			s.scaler.checking(false)
+		}
+		s.scaler.sendMu.Lock()
+	}
+	// For a start, read the whole local picture in send order. Replacing
+	// just the open rows can release a reservation while spend still
+	// describes the previous request or the previous UTC day.
+	start := row.Action == "start"
+	if start {
+		lock()
+		defer s.scaler.sendMu.Unlock()
+	}
 	in, p, policy, err := s.inputNow(ctx, fresh, listAt)
 	if err != nil {
 		return false, readAt, why, err
 	}
-	// Only from here one at a time: what others began since counts for this one.
-	if s.scaler.checking != nil {
-		s.scaler.checking(false)
-	}
-	s.scaler.sendMu.Lock()
-	defer s.scaler.sendMu.Unlock()
-	if in.Open, in.Known, err = s.scalerOpen(ctx, s.Now()); err != nil {
-		return false, readAt, why, err
+	if !start {
+		// Stops need no new budget. Keep their local reads parallel.
+		lock()
+		defer s.scaler.sendMu.Unlock()
+		if in.Open, in.Known, err = s.scalerOpen(ctx, s.Now()); err != nil {
+			return false, readAt, why, err
+		}
 	}
 	// The initial check selected the VM and the type of GitHub proof.
 	// The decision and its transaction must use the same policy, including
@@ -685,7 +707,7 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 		row.Takes = current
 	}
 	if row.Action == "stop" && (check.WakeLabels != nil || room) {
-		if reason := jobs.check(row.MachineID, p, fresh, &check); reason != "" {
+		if reason := jobs.check(row.MachineID, p, fresh, &check, room); reason != "" {
 			return false, readAt, scaler.Refusal{Reason: reason}, nil
 		}
 	}

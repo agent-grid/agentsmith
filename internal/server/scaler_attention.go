@@ -20,7 +20,9 @@ import (
 )
 
 // What needs a person in the start and stop of machines (SPEC.md §3.10). One
-// list for the Overview, ScalerStatus and MCP.
+// list for the settings card (ScalerStatus), the Overview and MCP. The card also
+// shows notes of severity info, such as making_room, which scalerAlerts leaves
+// out for the other two: nobody has to do anything.
 
 const (
 	scalerAlertKept = 24 * time.Hour   // a failure or a lost job

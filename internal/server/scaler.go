@@ -423,7 +423,8 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 		}
 		// A remembered approval wait cannot stand in for a current queue
 		// read or supply evidence for a cap stop after it goes stale.
-		if j.EarlierRead || asked && !recent(now, a.at) {
+		// Its age is as of now: the reads of this decision may have taken long.
+		if j.EarlierRead || asked && !recent(s.Now(), a.at) {
 			roomUncertain = true
 		}
 		w := scaler.Demand{ID: strconv.FormatInt(j.ID, 10), Since: ready[strconv.FormatInt(j.ID, 10)], Requires: add(newNeed(j.Repo, j.Labels)),
@@ -530,6 +531,7 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 		m.WakeLabels = wake[m.ID]
 		if m.Listed && in.Settings.Starts && len(in.Demand) > 0 {
 			m.RoomUnknown = roomUncertain || !roomRoutes(now, rm, in.Demand, needs, ambiguous)
+			m.RoomServes = roomServes(now, rm, in.Demand, needs, ambiguous)
 		}
 		if m.WakeLabels != nil {
 			if rm.current && rm.row.LastSeenAt != nil {
@@ -657,7 +659,8 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 			spend.NotRecorded = append(spend.NotRecorded, id)
 		}
 	}
-	in.Spend = scaler.Spend{USD: spend.USD, NoPrice: spend.NoPrice, NotRecorded: spend.NotRecorded, Failed: err != nil}
+	in.Spend = scaler.Spend{USD: spend.USD, NoPrice: spend.NoPrice, NotRecorded: spend.NotRecorded,
+		StartSeconds: spend.StartSeconds, Failed: err != nil}
 	for i := range in.Machines {
 		slices.Sort(in.Machines[i].Covers) // the first one missing is the one named
 	}

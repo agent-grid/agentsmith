@@ -130,7 +130,8 @@ const REASON = {
   guard_stale: 'its shutdown time in Azure was not renewed in the last 40 minutes',
   github_login: 'GitHub is read with a personal login',
   github_unreadable: 'GitHub can\'t be read',
-  job_gone: 'the job no longer waits',
+  too_much_to_read: 'making room would need too many reads at GitHub first',
+  job_gone: 'no job needs this start any more: none still waits, or another start covers it',
   job_not_checked: 'its jobs could not be checked in time; a later decision goes on',
   server_error: 'the server failed; its log says more',
 };
@@ -147,7 +148,7 @@ const STAGE = { sent: 'Sent', starting: 'Starting', stopping: 'Stopping', confir
 // Azure's as internal/azurepower names them. Another is shown as it is.
 const ERROR = {
   owner_confirmed_failed: 'the owner confirmed failure', check_expired: 'the last check expired',
-  no_effect: 'it had no effect', operation_failed: 'Azure accepted it and then did not finish it', fell_back: 'Azure turned it off again', turned_off: 'it was on and then turned off, perhaps by a person',
+  no_effect: 'it had no effect', listener_missing: 'two checks at least a minute apart found no runner for the job', operation_failed: 'Azure accepted it and then did not finish it', fell_back: 'Azure turned it off again', turned_off: 'it was on and then turned off, perhaps by a person',
   credential: 'Azure refuses the sign-in', forbidden: 'Azure does not allow it', not_found: 'Azure does not know the VM',
   rate_limited: 'Azure asks to wait', conflict: 'Azure is doing something else with the VM', locked: 'a read-only lock in Azure is on the VM', unavailable: 'Azure gave no clear answer', invalid: 'Azure refuses the request',
 };
@@ -164,6 +165,8 @@ export function actionResult(a) {
   if (a.ended === 'dropped') return a.error ? `Not sent: ${why(a.error)}` : 'Not sent again';
   if (a.ended === 'work') return a.error ? `Not stopped: ${why(a.error)}` : 'Not stopped: it worked again';
   if (a.ended === 'on' && a.error === 'listeners_short') return 'Came on without a runner for every job';
+  // The machine left the list or the mode was turned off first: no success.
+  if (a.ended === 'done' && a.kind === 'auto' && a.action === 'start') return 'Closed, not known whether its runner came back';
   if (a.ended) return ENDED[a.ended] || a.ended;
   if (a.kind === 'dry_run') return 'Dry run';
   return STAGE[a.stage] || a.stage || 'Decided';
