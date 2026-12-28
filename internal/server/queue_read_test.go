@@ -744,7 +744,7 @@ func TestBurstWantsOnlyJobsTheReadSaw(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := ov.Burst; got.Wanted+got.Unserved != wanted || (got.EarlierRead != nil) != earlier || len(got.Groups) != 1 || got.Groups[0].Waiting != 2 || got.Groups[0].Overdue != 2 {
+		if got := ov.Burst; got.Wanted+got.Unserved != wanted || (got.EarlierRead != nil) != earlier || earlier && got.EarlierRead.Jobs != 1 || len(got.Groups) != 1 || got.Groups[0].Waiting != 2 || got.Groups[0].Overdue != 2 {
 			t.Fatalf("burst %+v, want %d called for", got, wanted)
 		}
 	}

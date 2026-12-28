@@ -57,6 +57,9 @@ export function pill(kind, word, title) {
 const confirmedWhen = job => clockOrStamp(job.confirmed_at);
 
 // The full sentence, for the tooltip.
+// The statuses of a job no runner has started.
+export const WAITING = new Set(['queued', 'waiting', 'pending', 'requested']);
+
 export function unconfirmedSince(job) {
   return job.confirmed_at ? `not confirmed since ${confirmedWhen(job)}` : 'never confirmed by GitHub';
 }
@@ -89,7 +92,7 @@ export function jobState(job) {
   if (job.probably_finished_at && st !== 'completed') return ['neutral', 'probably finished'];
   if (job.unconfirmed && st !== 'completed') return ['warn', st === 'in_progress' ? 'running?' : 'waiting?'];
   if (st === 'in_progress') return ['running', 'running'];
-  if (st === 'queued' || st === 'waiting' || st === 'pending' || st === 'requested') return ['queued', st === 'queued' ? 'queued' : st];
+  if (WAITING.has(st)) return ['queued', st === 'queued' ? 'queued' : st];
   if (st === 'completed') {
     switch (job.conclusion) {
       case 'success': return ['pass', 'success'];

@@ -744,7 +744,8 @@ type OpenTotals struct {
 	Running      int    `json:"running"`
 	RunningFleet int    `json:"running_fleet"` // of Running, on the fleet's runners
 	// RunningServing: of RunningFleet, on machines that are online and not
-	// draining, the machines whose busy runners LiveRunners.Busy counts.
+	// draining, whose busy runners LiveRunners.Busy counts, and not on a
+	// runner whose listener is down (#764).
 	RunningServing int `json:"running_serving"`
 	// RunningOwnNoAgent: of Running, on the operator's own runners without
 	// an agent (ProviderOwnNoAgent).

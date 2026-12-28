@@ -25,7 +25,17 @@ say(await overview("queuepending"));
 console.log("read: " + scopeText(await overview("queuepending", o => { o.live.oldest_created_at = ago(340); o.github.queue.read_at = ago(40); }), "tile:Waiting for a runner").match(/Oldest \S+ \S+/)[0]);
 // So is each row's in Live jobs (#594); from a server that does not say when it read the job, to now.
 for (const read of [{ confirmed_at: ago(40) }, {}])
-  console.log("row: " + scopeText(await overview("queuepending", o => { o.running = [{ ...o.running[0], id: 9001, status: "queued", unconfirmed: false, last_known: false, started_at: null, created_at: ago(341), confirmed_at: undefined, ...read }]; }), "job:9001").match(/\d+m \d\ds/)[0]);
+  console.log("row: " + scopeText(await overview("queuepending", o => { o.running = [{ ...o.running[0], id: 9001, status: "queued", unconfirmed: false, last_known: false, started_at: null, created_at: ago(345), confirmed_at: undefined, ...read }]; }), "job:9001").match(/\d+m \d\ds/)[0]);
+// A row an earlier read brought says when that was, and only such a row (#765).
+const mixed = await overview("queuepending", o => {
+  const job = (id, read) => ({ ...o.running[0], id, status: "requested", unconfirmed: false, last_known: false, started_at: null, created_at: ago(400), confirmed_at: read });
+  o.github.queue.read_at = ago(40); o.running = [job(9002, o.github.queue.read_at), job(9003, ago(100))];
+  o.live.waiting_earlier_read = { jobs: 1, read_at: ago(100) };
+});
+for (const id of [9002, 9003]) console.log("mixed: " + / at \d\d:\d\d/.test(scopeText(mixed, "job:" + id)));
+const { queueCell } = await import("./js/ui.js");
+const wait = c => queueCell({ status: "requested", created_at: ago(400), confirmed_at: c });
+console.log("cell: " + wait(ago(100)).textContent + " | " + wait(ago(100)).attrs.title.replace(/\d+/g, "N") + " | " + wait(undefined).attrs.title);
 console.log("only: " + scopeText(await overview("queuepending", o => { o.live.waiting = o.live.queued = 0; o.live.oldest_created_at = null; o.waiting.groups = []; }), "pending"));
 // The full sync's own mark comes first; a server without the queue read says nothing of it.
 console.log("sync: " + scopeText(await overview("queuestale", o => { o.github.stale = true; }), "tile:Waiting for a runner").includes("queue read"));
@@ -70,6 +80,9 @@ tile:Waiting for a runner: .*206 Oldest [^\n]* 12 waiting their turn GitHub read
 read: Oldest 5m 0\ds
 row: 5m 0\ds
 row: 5m 4\ds
+mixed: false
+mixed: true
+cell: (?:5m 00s|4m 59s) \| Waited when GitHub was last read for this job, [^\n|]* \| Waiting so far
 only: 12 waiting their turn
 sync: false
 queue-read: 
