@@ -36,6 +36,11 @@ func TestHandsoffCLI(t *testing.T) {
 		err := c.main(append([]string{"scaler", "handsoff", which, "--data-dir", dir}, args...))
 		return c.out.String(), c.errOut.String(), err
 	}
+	for _, bad := range [][]string{{"set", "--apply", "--wait", "0s"}, {"show", "--wait", "0s"}, {"show", "--apply"}} {
+		if _, _, err := run("", bad[0], bad[1:]...); err == nil {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
 	raw := `{"controller":"owner","version":0,"machines":[{"machine_id":"build-1","azure_id":"` + testVM(0) + `","hands_off":true,"idle_s":900,"reason":"maintenance","shutdown_protected":true}]}`
 	for _, bad := range []string{
 		strings.Replace(raw, `"hands_off":true,`, "", 1),
@@ -60,6 +65,23 @@ func TestHandsoffCLI(t *testing.T) {
 	}
 	if _, _, err := run(raw, "set", "--apply"); !errors.Is(err, store.ErrHandsOffVersion) {
 		t.Fatal("old writer", err)
+	}
+	st, err = openStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = st.DB.Exec("UPDATE settings SET value_json='{}' WHERE key='scaler_handsoff'")
+	if err = errors.Join(err, st.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if out, _, err := run("", "show"); err == nil || !strings.Contains(out, "\"unreadable\":true") || strings.Contains(out, "protected_clear") {
+		t.Fatal(out, err)
+	}
+	if out, _, err := run("", "repair", "--version", "1"); err != nil || strings.Contains(out, "protected_clear") {
+		t.Fatal(out, err)
+	}
+	if out, _, err := run("", "repair", "--version", "1", "--apply"); err != nil || !strings.Contains(out, "protected_clear") {
+		t.Fatal(out, err)
 	}
 }
 
@@ -140,7 +162,7 @@ func TestHandsoffStatus(t *testing.T) {
 	l.e.advance(25 * time.Hour)
 	if !slices.ContainsFunc(l.read().Alerts, func(a api.ScalerAlert) bool {
 		return a.Code == "hands_off" && a.Severity == "warning" && a.Machine == buildN(0) && !strings.Contains(a.Text, l.id[0]) &&
-			strings.Contains(a.Text, "maintenance") && strings.Contains(a.Text, "900") && strings.Contains(a.Text, "25 hours")
+			strings.Contains(a.Text, "maintenance") && strings.Contains(a.Text, "15 min") && strings.Contains(a.Text, "25 hours")
 	}) {
 		t.Fatal(l.read().Alerts)
 	}
@@ -200,5 +222,245 @@ func TestHandsoffIdleHistory(t *testing.T) {
 	l.wantSent("deallocate 1")
 	if rows := l.auto(); len(rows) != 1 || rows[0].DueAt == nil || rows[0].IdleSince == nil || rows[0].DueAt.Sub(*rows[0].IdleSince) != 15*time.Minute {
 		t.Fatal(rows)
+	}
+}
+
+func TestHandsoffUnclear(t *testing.T) {
+	l := waiting(t)
+	p := l.inventory()
+	l.az.set(func() { l.az.quiet = true; l.az.fail["start"] = &azureError{Code: azureUnavailable} })
+	l.minute()
+	l.wantSent("start 1")
+	p.Machines[0].HandsOff, p.Machines[0].Reason = true, "maintenance"
+	if got := l.publish(&p); got.Status[0].State != "protected_pending" {
+		t.Fatal(got)
+	}
+	l.e.advance(time.Minute)
+	l.look()
+	l.restart()
+	l.e.advance(16 * time.Minute)
+	l.look()
+	l.wantSent("start 1")
+	if got, err := l.e.st.ReadHandsOff(t.Context()); err != nil || got.Status[0].State != "protected_pending" || len(got.Starts) != 1 || got.Starts[0].RequestID == "" {
+		t.Fatal(got, err)
+	}
+	if !slices.ContainsFunc(l.read().Alerts, func(a api.ScalerAlert) bool {
+		return a.Code == "start_unresolved" && strings.Contains(a.Text, "unknown")
+	}) {
+		t.Fatal(l.read().Alerts)
+	}
+}
+
+func TestHandsoffOperation(t *testing.T) {
+	for _, state := range []azureOperation{azureOperationSucceeded, azureOperationFailed} {
+		t.Run(string(state), func(t *testing.T) {
+			l := waiting(t)
+			l.inventory()
+			l.az.set(func() { l.az.operation = "private-ref"; l.az.state = azureOperationOpen })
+			l.minute()
+			l.on(0)
+			l.minute()
+			a := l.auto()[0]
+			if a.Stage == store.ScalerConfirmed || a.EndedAt != nil {
+				t.Fatal(a)
+			}
+			l.restart()
+			now := l.e.now()
+			l.az.set(func() { l.az.state = state; l.az.over = now })
+			l.look()
+			a = l.auto()[0]
+			if state == azureOperationSucceeded && a.Stage != store.ScalerConfirmed || state == azureOperationFailed && a.Ended != "failed" {
+				t.Fatal(a)
+			}
+			var end int64
+			if err := l.e.st.DB.QueryRow("SELECT start_op_end FROM scaler_actions WHERE id=?", a.ID).Scan(&end); err != nil || end != now.Unix() {
+				t.Fatal(end, err)
+			}
+			l.wantSent("start 1")
+		})
+	}
+}
+
+func TestHandsoffReplacement(t *testing.T) {
+	l := waiting(t)
+	l.inventory()
+	l.az.set(func() { l.az.quiet = true })
+	l.minute()
+	l.wantSent("start 1")
+	for range 12 {
+		l.minute()
+	}
+	l.wantSent("start 1", "start 2")
+	for range 12 {
+		l.minute()
+	}
+	l.wantSent("start 1", "start 2")
+	if rows := l.auto(); len(rows) != 2 || rows[0].EndedAt != nil {
+		t.Fatal(rows)
+	}
+}
+
+func TestHandsoffSettle(t *testing.T) {
+	for _, ref := range []string{"", "private-ref"} {
+		l := waiting(t)
+		l.inventory()
+		l.az.set(func() { l.az.operation = ref; l.az.quiet = true; l.az.state = azureOperationOpen })
+		l.minute()
+		row := l.auto()[0]
+		ctx := t.Context()
+		settle := func(apply bool) error { return settleStart(ctx, l.e.st, l.az, row.RequestID, l.e.now(), apply) }
+		if settle(true) == nil {
+			t.Fatal("early")
+		}
+		l.e.advance(16 * time.Minute)
+		if err := settleStart(ctx, l.e.st, l.az, "other", l.e.now(), true); err == nil {
+			t.Fatal("wrong request")
+		}
+		if ref != "" {
+			if settle(true) == nil {
+				t.Fatal("running operation")
+			}
+			l.az.set(func() { l.az.fail["operation"] = errors.New("missing") })
+			if settle(true) == nil {
+				t.Fatal("unreadable operation")
+			}
+			l.az.set(func() { delete(l.az.fail, "operation"); l.az.state = azureOperationSucceeded })
+			if settle(true) == nil {
+				t.Fatal("successful operation")
+			}
+			l.az.set(func() { l.az.state = azureOperationFailed })
+		}
+		for _, power := range []azurePowerState{vmRunning, vmStarting, vmUnknown} {
+			l.az.power(0, power)
+			if settle(true) == nil {
+				t.Fatal(power)
+			}
+		}
+		l.az.power(0, vmDeallocated)
+		if err := settle(false); err != nil || l.auto()[0].EndedAt != nil {
+			t.Fatal("preview", err)
+		}
+		if err := settle(true); err != nil || l.auto()[0].Ended != "failed" {
+			t.Fatal("apply", err)
+		}
+		if settle(true) == nil {
+			t.Fatal("repeated settlement")
+		}
+		var n int
+		if err := l.e.st.DB.QueryRow("SELECT COUNT(*) FROM audit_log WHERE action='scaler_start_failed' AND json_extract(detail_json,'$.request_id')=?", row.RequestID).Scan(&n); err != nil || n != 1 {
+			t.Fatal(n, err)
+		}
+		l.wantSent("start 1")
+	}
+}
+
+func TestHandsoffCurrent(t *testing.T) {
+	l := waiting(t)
+	l.live(false, false)
+	l.minute()
+	if l.read().Machines[0].State != scaler.StateWouldStart {
+		t.Fatal(l.read().Machines)
+	}
+	p := l.inventory()
+	l.live(false, false)
+	p.Machines[0].HandsOff, p.Machines[0].Reason = true, "maintenance"
+	l.publish(&p)
+	if l.read().Machines[0].State == scaler.StateWouldStart {
+		t.Fatal("old preview")
+	}
+	l.minute()
+	if l.read().Machines[1].State != scaler.StateWouldStart {
+		t.Fatal(l.read().Machines)
+	}
+}
+
+func TestHandsoffVersionChange(t *testing.T) {
+	l := waiting(t)
+	p := l.inventory()
+	changed := false
+	l.e.srv.scaler.checking = func(inside bool) {
+		if inside && !changed {
+			changed = true
+			p.Machines[1].IdleS = 1300
+			l.publish(&p)
+		}
+	}
+	l.minute()
+	if !changed {
+		t.Fatal("did not cross version")
+	}
+	l.wantSent("start 1")
+}
+func TestHandsoffMissingProtection(t *testing.T) {
+	l := waiting(t)
+	p := l.inventory()
+	p.Machines[0].HandsOff, p.Machines[0].Reason, p.Machines[0].ShutdownProtected = true, "repair", false
+	got := l.publish(&p)
+	if got.Status[0].State != "blocked" || !strings.Contains(got.Status[0].BlockedBy, "independent") {
+		t.Fatal(got)
+	}
+	if err := waitHandsOff(l.e.st, got, time.Second, json.NewEncoder(io.Discard)); err == nil || cliutil.Code(err) == 3 {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(l.read().Alerts, func(a api.ScalerAlert) bool {
+		return a.Code == "hands_off" && a.Severity == "warning" && strings.Contains(a.Text, "shutdown protection")
+	}) {
+		t.Fatal(l.read().Alerts)
+	}
+}
+func TestHandsoffWarnings(t *testing.T) {
+	l := waiting(t)
+	p := l.inventory()
+	p.Machines[0].HandsOff, p.Machines[0].Reason = true, "private_reason"
+	l.publish(&p)
+	l.e.advance(25 * time.Hour)
+	check := func(want string) {
+		t.Helper()
+		alerts, err := l.e.srv.scalerAlerts(t.Context(), l.e.now())
+		if err != nil || !slices.ContainsFunc(alerts, func(a api.ScalerAlert) bool { return a.Code == "hands_off" && strings.Contains(a.Text, want) }) || slices.ContainsFunc(alerts, func(a api.ScalerAlert) bool { return strings.Contains(a.Text, "private_reason") }) {
+			t.Fatal(alerts, err)
+		}
+	}
+	check("25 hours")
+	l.exec("DELETE FROM settings WHERE key='scaler_handsoff'")
+	check("handsoff show")
+}
+
+func TestHandsoffWaiting(t *testing.T) {
+	l := waiting(t)
+	p := l.inventory()
+	for i := range p.Machines {
+		p.Machines[i].HandsOff, p.Machines[i].Reason = true, "maintenance"
+	}
+	l.publish(&p)
+	l.minute()
+	l.wantSent()
+	check := func(want bool) {
+		t.Helper()
+		got := l.read()
+		found := slices.ContainsFunc(got.Alerts, func(a api.ScalerAlert) bool {
+			return a.Code == "hands_off_wait" && a.Machine == buildN(0) && a.Requires != "" && strings.Contains(a.Text, a.Requires) && strings.Contains(a.Text, "maintenance")
+		})
+		if found != want {
+			t.Fatal(got.Alerts)
+		}
+	}
+	check(true)
+	p.Machines[1].HandsOff = false
+	l.publish(&p)
+	check(false)
+	l.minute()
+	check(false)
+	l.wantSent("start 2")
+}
+
+func TestHandsoffUnsent(t *testing.T) {
+	l := waiting(t)
+	l.inventory()
+	l.e.srv.scaler.written = func() { l.e.advance(scalerSendAge + time.Second) }
+	l.minute()
+	l.wantSent()
+	if a := l.auto(); len(a) != 1 || a[0].Ended != "dropped" {
+		t.Fatal(a)
 	}
 }

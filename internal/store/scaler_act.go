@@ -38,7 +38,7 @@ const assignedJobs = `CASE WHEN a.trigger_json IS NOT NULL AND
 const missingListeners = `WITH missing AS (
 	SELECT j.value AS job, MIN(a.id) AS first_id
 	FROM scaler_actions a, json_each(` + assignedJobs + `) j
-	WHERE a.kind='auto' AND a.action='start' AND a.ended='failed' AND a.error='listener_missing'
+	WHERE a.kind='auto' AND a.action='start' AND (a.ended='failed' AND a.error='listener_missing' OR a.start_released=1)
 	GROUP BY j.value
 ) `
 
@@ -50,7 +50,7 @@ func (s *Store) ScalerWoken(ctx context.Context, since time.Time, live bool) (ma
 	rows, err := s.DB.QueryContext(ctx, missingListeners+`SELECT j.value, a.machine_id, COALESCE(a.id=m.first_id,0)
 		FROM scaler_actions a, json_each(`+assignedJobs+`) j
 		LEFT JOIN missing m ON m.job=j.value
-		WHERE (a.ended_at >= ? OR (a.ended_at=0 AND a.stage='confirmed')) AND a.action='start'
+		WHERE (a.ended_at >= ? OR (a.ended_at=0 AND (a.stage='confirmed' OR a.start_released=1))) AND a.action='start'
 		AND ((a.kind='auto' AND a.refused='' AND (a.ended='on' OR (a.stage<>'' AND a.id>=m.first_id)))
 			OR (? AND a.kind='dry_run' AND a.ended='on'))`, Unix(since), !live)
 	if err != nil {
@@ -122,6 +122,9 @@ func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.Scal
 	// decisions. Ignore the same row on retry and the exact confirmed
 	// late rows released by the final check. A success always wins.
 	if a.Action == "start" {
+		if check.HandsOffVersion != 0 && a.ID != 0 {
+			return ErrHandsOff
+		}
 		if len(a.Takes) == 0 {
 			return ErrScalerClaimed
 		}
@@ -141,7 +144,7 @@ func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.Scal
 			AND j.value IN (SELECT value FROM json_each(?))
 			AND (a.ended='on' OR a.id>m.first_id
 				OR (a.id=m.first_id AND a.machine_id=?)
-				OR (a.ended_at=0 AND (a.stage<>'confirmed' OR NOT EXISTS (
+				OR (a.ended_at=0 AND a.start_released=0 AND (a.stage<>'confirmed' OR NOT EXISTS (
 					SELECT 1 FROM json_each(?) WHERE value=a.id)))))`, a.ID, string(ids), a.MachineID, string(released)).Scan(&claimed); err != nil {
 			return err
 		}
@@ -174,6 +177,11 @@ func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.Scal
 			return err
 		}
 		if err := useStopPermit(ctx, tx, a.RequestID, a.MachineID, a.AzureID, check.Hold, row.ID, now); err != nil {
+			return err
+		}
+	}
+	if a.Action == "start" && check.HandsOffVersion != 0 {
+		if err := beginStart(ctx, tx, &row); err != nil {
 			return err
 		}
 	}

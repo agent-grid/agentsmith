@@ -74,6 +74,15 @@ func (d *decider) estimate(step int, cands []Machine, demand []Demand) api.Scale
 			}
 			left = rest
 			out.Machines++
+			idle := m.IdleWait(set).Seconds()
+			if idle != out.IdleS && out.MachineIdleS == nil {
+				for range out.USDPerHour {
+					out.MachineIdleS = append(out.MachineIdleS, out.IdleS)
+				}
+			}
+			if idle != out.IdleS || out.MachineIdleS != nil {
+				out.MachineIdleS = append(out.MachineIdleS, idle)
+			}
 			out.USDPerHour = append(out.USDPerHour, *m.USDPerHour)
 			usd += d.least(m)
 		}

@@ -60,7 +60,7 @@ const refusedTurnedOff = "turned_off"
 
 // refusedOnce are not about the machine or can be over at once: the next
 // decision tries again.
-var refusedOnce = []string{refusedJobGone, refusedGitHub, refusedInternal, scaler.Stale, scaler.QueueNotRead, scaler.NotIdle, scaler.WorkWaits}
+var refusedOnce = []string{refusedJobGone, refusedGitHub, refusedInternal, scaler.Stale, scaler.QueueNotRead, scaler.NotIdle, scaler.WorkWaits, scaler.HandsOff}
 
 func (s *Server) startScaler(ctx context.Context) {
 	s.scaler.actMu.Lock()
@@ -256,6 +256,10 @@ func slowAction(row api.ScalerAction, now time.Time) bool {
 func (s *Server) followAction(ctx context.Context, row api.ScalerAction) {
 	if row.Action == "stop" {
 		s.followStop(ctx, row)
+		return
+	}
+	if row.RequestID != "" && row.Stage != store.ScalerConfirmed {
+		s.followStart(ctx, row)
 		return
 	}
 	end := func(how, why string) {
@@ -481,6 +485,10 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 			s.scaler.written()
 		}
 		if age := s.Now().Sub(readAt); age < 0 || age > scalerSendAge { // writing the row took too long
+			if row.RequestID != "" {
+				s.startAnswer(ctx, *row, azureStop{Code: "check_expired"})
+				return no(refusedGitHub, "slow")
+			}
 			skipped = true
 			row.Tries-- // that was none: Azure was not asked
 			continue
@@ -492,7 +500,18 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 		}
 		callCtx, cancel := context.WithTimeout(ctx, azureCall)
 		var called time.Time
-		err = power.Start(callCtx, vmID, func() { called = s.Now() })
+		if row.RequestID != "" {
+			answer := power.StartOnce(callCtx, vmID, row.RequestID, func() bool {
+				called = s.Now()
+				return called.Sub(readAt) >= 0 && called.Sub(readAt) <= scalerSendAge
+			})
+			s.startAnswer(ctx, *row, answer)
+			if !answer.Sent {
+				called = time.Time{}
+			}
+		} else {
+			err = power.Start(callCtx, vmID, func() { called = s.Now() })
+		}
 		cancel()
 		skipped = false
 		if called.IsZero() {
@@ -645,6 +664,9 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 	// Recheck found this listed machine. Bind the transaction to the same
 	// policy even if the operator changes it between this read and the write.
 	err = s.Store.SendScalerAction(ctx, now, row, check)
+	if errors.Is(err, store.ErrHandsOffVersion) {
+		return false, readAt, scaler.Refusal{}, nil
+	}
 	if errors.Is(err, store.ErrHandsOff) || errors.Is(err, store.ErrHandsOffRead) {
 		return false, readAt, scaler.Refusal{Reason: scaler.HandsOff}, nil
 	}

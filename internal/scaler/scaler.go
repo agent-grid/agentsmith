@@ -239,6 +239,8 @@ type Open struct {
 	// Confirmed is when the cloud said that a real start worked. Until then
 	// nothing here says that it failed.
 	Confirmed time.Time
+	// A single-request start cannot be settled by a runner sighting alone.
+	PendingRequest, Released bool
 	// Miss is evidence about this shared start's route, or zero if incomplete.
 	Miss ListenerMiss
 }
@@ -301,7 +303,7 @@ func (in Input) ReleasedStarts() []int64 {
 // Late: a real start takes longer than it may. It is not over: the machine still
 // counts as on, but no longer as capacity to come.
 func (o Open) Late(now time.Time) bool {
-	return !o.Stop && !o.DryRun && !now.Before(o.due())
+	return !o.Stop && !o.DryRun && (o.Released || !now.Before(o.due()))
 }
 
 // due is when a real start is late.
@@ -367,8 +369,41 @@ func (in Input) CanStart(w Demand) bool {
 func (in Input) LongWait(w Demand) bool {
 	return !w.Held && !w.Unknown && in.Now.Sub(w.Since) > in.Settings.Wait &&
 		slices.ContainsFunc(in.Machines, func(m Machine) bool {
-			return m.Listed && m.WakeLabels == nil && m.serves(w.Requires)
+			return m.Listed && !m.HandsOff && m.WakeLabels == nil && m.serves(w.Requires)
 		})
+}
+
+// ExcludedRoutes groups waiting work by eligible route. A peer outside
+// this pool is still a way out if it is serving that route.
+func (in Input) ExcludedRoutes() map[string][]string {
+	if in.Stale || in.HandsOffVersion == 0 {
+		return nil
+	}
+	out := map[string][]string{}
+	seen := map[string]bool{}
+	for _, w := range in.Demand {
+		if w.Unknown || w.Held || seen[w.Requires] {
+			continue
+		}
+		seen[w.Requires] = true
+		var excluded []string
+		for _, m := range in.Machines {
+			if !m.serves(w.Requires) {
+				continue
+			}
+			if !m.HandsOff && (m.serving(w.Requires) || m.Listed && m.MayWake(w.Requires)) {
+				excluded = nil
+				break
+			}
+			if m.Listed && m.HandsOff && m.MayWake(w.Requires) {
+				excluded = append(excluded, m.ID)
+			}
+		}
+		for _, id := range excluded {
+			out[id] = append(out[id], w.Requires)
+		}
+	}
+	return out
 }
 
 // Action is one machine to start or stop. With Refused set to Held it is what
@@ -483,7 +518,7 @@ func Recheck(in Input, id string, stop bool, req string) Refusal {
 	}
 	if stop {
 		if due, why := CantStop(m, in.Settings, in.Now); why != "" {
-			return no(why, m.BusyWhy)
+			return no(why, m.stopDetail(why))
 		} else if !due {
 			return no(NotIdle, "")
 		}
@@ -568,6 +603,8 @@ func (d *decider) settle() {
 			// Keep following an unconfirmed call or a silent machine.
 			// A confirmed running machine can fail to provide a listener.
 			switch {
+			case o.PendingRequest:
+			// Only the request follower can settle the cloud operation.
 			case !listed && o.Expired(d.in.Now):
 				how = EndDone
 			case !listed || m.Power != On:
@@ -578,6 +615,8 @@ func (d *decider) settle() {
 			case o.Expired(d.in.Now) && !slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.ListAt.Before(o.due()) }):
 				how, d.failed[o.Machine] = EndFailed, true
 			}
+		case listed && (m.HandsOff || o.Stop && m.IdleFloor > d.in.Settings.Idle && (m.IdleFrom.IsZero() || d.in.Now.Sub(m.IdleFrom) < m.IdleFloor)):
+			how = EndDone // obsolete preview, never a real action
 		case o.Stop && listed && m.Power == Off:
 			how = EndOff
 		case o.Stop && listed && (m.Busy == Working || m.Busy == Idle && m.IdleFrom.After(o.At)):
@@ -604,7 +643,7 @@ func (d *decider) settle() {
 		}
 		// A late request with an unknown outcome still owns its jobs.
 		// Include successes here until they enter the stored history.
-		if !o.Stop && (how == EndOn || how == "" && !o.Expired(d.in.Now)) {
+		if !o.Stop && (how == EndOn || how == "" && !o.Released && !o.Expired(d.in.Now)) {
 			for _, id := range o.Takes {
 				d.claims[id] = true
 			}
@@ -1094,6 +1133,13 @@ func CantStop(m Machine, set Settings, now time.Time) (due bool, why string) {
 	return true, ""
 }
 
+func (m Machine) stopDetail(reason string) string {
+	if reason == BusyUnknown {
+		return m.BusyWhy
+	}
+	return ""
+}
+
 func (d *decider) stop() {
 	for _, m := range d.stopOrder() {
 		if !m.Listed || d.stopped[m.ID] || d.started[m.ID].Machine != "" {
@@ -1103,7 +1149,7 @@ func (d *decider) stop() {
 		if why == Held && !d.in.Settings.Stops {
 			due = true // recorded as what would be done without the hold
 		} else if why != "" {
-			d.refuse(Refusal{Machine: m.ID, Stop: true, Reason: why, Detail: m.BusyWhy})
+			d.refuse(Refusal{Machine: m.ID, Stop: true, Reason: why, Detail: m.stopDetail(why)})
 		}
 		if !due {
 			continue

@@ -48,3 +48,72 @@ func TestHandsoffDecision(t *testing.T) {
 		}
 	}
 }
+
+func TestHandsoffPreview(t *testing.T) {
+	for _, c := range []string{"start", "stop", "longer wait"} {
+		t.Run(c, func(t *testing.T) {
+			in := Input{Now: t0, Settings: rules(), Machines: []Machine{idle("first", 1, 8*time.Minute), off("second", 2)}}
+			in.Settings.Starts, in.Settings.Stops = false, false
+			in.Settings.Idle = 7 * time.Minute
+			o := Open{ID: 1, Machine: "first", DryRun: true, Stop: c != "start", At: t0.Add(-time.Minute)}
+			if !o.Stop {
+				in.Machines[0] = off("first", 1)
+				in.Demand = []Demand{waits("1", time.Hour)}
+				o.Takes = []string{"1"}
+			}
+			in.Open = []Open{o}
+			if c == "longer wait" {
+				in.Machines[0].IdleFloor = 15 * time.Minute
+			} else {
+				in.Machines[0].HandsOff = true
+			}
+			d := Decide(in)
+			if len(d.Ended) != 1 || d.Ended[0].How != EndDone {
+				t.Fatalf("stale preview: %+v", d)
+			}
+			if o.Stop && len(d.Actions) != 0 || !o.Stop && (len(d.Actions) != 1 || d.Actions[0].Machine != "second") {
+				t.Fatal(d.Actions)
+			}
+		})
+	}
+}
+
+func TestHandsoffEstimate(t *testing.T) {
+	in := Input{Settings: rules(), Now: t0, Machines: []Machine{off("a", 6), off("b", 6)}, Demand: []Demand{waits("1", 5*time.Minute), waits("2", 4*time.Minute)}}
+	in.Settings.StartTime = 2 * time.Minute
+	in.Machines[1].IdleFloor = 15 * time.Minute
+	e := Decide(in).Actions[0].Steps[0]
+	if len(e.MachineIdleS) != 2 || e.MachineIdleS[0]+e.MachineIdleS[1] != 1500 || *e.USD < 2.89 || *e.USD > 2.91 {
+		t.Fatal(e)
+	}
+}
+func TestHandsoffRefusal(t *testing.T) {
+	for _, why := range []string{HandsOff, Draining, BusyUnknown} {
+		m := idle("first", 1, time.Hour)
+		m.HandsOff, m.Draining, m.Busy, m.BusyWhy = why == HandsOff, why == Draining, BusyNotKnown, "list_old"
+		in := Input{Settings: rules(), Now: t0, Machines: []Machine{m}}
+		for _, r := range []Refusal{Decide(in).Refusals[0], Recheck(in, m.ID, true, "")} {
+			if r.Reason != why || (r.Detail == "list_old") != (why == BusyUnknown) {
+				t.Fatal(r)
+			}
+		}
+	}
+}
+
+func TestHandsoffRoute(t *testing.T) {
+	m := idle("unrelated", 1, time.Hour)
+	m.Slots[0].Serves = map[string]bool{"other": true}
+	m.Covers = []string{"other"}
+	in := Input{Now: t0, Settings: rules(), HandsOffVersion: 1, Machines: []Machine{off("reserved", 1), m}, Demand: []Demand{waits("1", time.Hour)}}
+	in.Machines[0].HandsOff = true
+	if a := Decide(in).Actions; len(a) != 1 || !a[0].Stop || a[0].Machine != "unrelated" {
+		t.Fatal(a)
+	}
+	if len(in.ExcludedRoutes()["reserved"]) != 1 {
+		t.Fatal(in.ExcludedRoutes())
+	}
+	in.Machines = append(in.Machines, off("alternative", 3))
+	if !in.LongWait(in.Demand[0]) || len(in.ExcludedRoutes()) != 0 {
+		t.Fatal(in.ExcludedRoutes())
+	}
+}

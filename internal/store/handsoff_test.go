@@ -188,7 +188,7 @@ func TestHandsoffIdleAtWrite(t *testing.T) {
 	check := ScalerCheck{Hold: h.ID, HandsOffVersion: p.Version, IdleFrom: now.Add(-15 * time.Minute)}
 	p.Machines[0].IdleS = 1200
 	publishRules(t, s, &p, now)
-	if err := s.SendScalerAction(ctx, now, &a, check); !errors.Is(err, ErrHandsOff) {
+	if err := s.SendScalerAction(ctx, now, &a, check); !errors.Is(err, ErrHandsOffVersion) {
 		t.Fatal("old decision", err)
 	}
 	check.HandsOffVersion = p.Version
@@ -321,10 +321,109 @@ func TestHandsoffOpen(t *testing.T) {
 	if err := send(); !errors.Is(err, ErrHandsOff) {
 		t.Fatal("start retry", err)
 	}
-	if err := s.EndScalerAction(ctx, a.ID, now, "failed", "test", false); err != nil {
+	r, err := s.PendingStart(ctx, a.RequestID)
+	if err != nil || r.State != StartSending || r.SentAt != now.Unix() {
+		t.Fatal(r, err)
+	}
+	if err := s.RecordStart(ctx, r, StartFailed, "operation_failed", now, now, false); err != nil {
 		t.Fatal(err)
 	}
 	if v, err := s.ReadHandsOff(ctx); err != nil || v.Status[0].State != "protected_clear" {
 		t.Fatal(v, err)
+	}
+}
+
+func TestHandsoffRepair(t *testing.T) {
+	s, p, set, now := handsoffFixture(t)
+	ctx := t.Context()
+	p.Machines[0].HandsOff, p.Machines[0].Reason = true, "maintenance"
+	publishRules(t, s, &p, now)
+	apply := func(v int64, yes bool) (HandsOffStatus, error) {
+		return s.RepairHandsOff(ctx, v, yes, now.Add(time.Hour))
+	}
+	if _, err := apply(p.Version, true); err == nil {
+		t.Fatal("healthy repair")
+	}
+	corrupt := func() {
+		if _, err := s.DB.Exec("DELETE FROM settings WHERE key=?", handsOffKey); err != nil {
+			t.Fatal(err)
+		}
+	}
+	corrupt()
+	if _, err := apply(p.Version-1, true); !errors.Is(err, ErrHandsOffVersion) {
+		t.Fatal(err)
+	}
+	set.StartEnabled = true
+	if err := s.PutSetting(ctx, SettingScaler, set); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := apply(p.Version, true); err == nil {
+		t.Fatal("start enabled")
+	}
+	set.StartEnabled = false
+	set.Machines = append(set.Machines, api.ScalerMachine{MachineID: "m3", AzureID: "vm-3"})
+	if err := s.PutSetting(ctx, SettingScaler, set); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := apply(p.Version, false)
+	if err != nil || len(preview.Status) != 0 {
+		t.Fatal(preview, err)
+	}
+	out, err := apply(p.Version, true)
+	if err != nil || out.Version != 2 || out.Controller != "owner" || out.Since["m1"] != now.Unix() || !out.Machines[0].HandsOff || out.Machines[1].HandsOff || !out.Machines[2].HandsOff || out.Machines[2].ShutdownProtected {
+		t.Fatal(out, err)
+	}
+	corrupt()
+	if _, err = s.DB.Exec("DELETE FROM settings WHERE key=?", handsOffVersion); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.HandsOff(ctx); !errors.Is(err, ErrHandsOffRead) {
+		t.Fatal(err)
+	}
+	out, err = apply(2, true)
+	if err != nil || out.Version != 3 || slices.ContainsFunc(out.Machines, func(m Restriction) bool { return !m.HandsOff }) {
+		t.Fatal(out, err)
+	}
+	var n int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM audit_log WHERE action='scaler_handsoff'").Scan(&n); err != nil || n != 3 {
+		t.Fatal(n, err)
+	}
+}
+
+func TestHandsoffRetained(t *testing.T) {
+	s, p, now := controlled(t)
+	ctx := t.Context()
+	h, err := s.AskHold(ctx, "m1", []scaler.Listener{{ID: 1}}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set, err := s.ScalerSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set.Machines[0].MachineID = "replacement"
+	if err := s.PutSetting(ctx, SettingScaler, set); err != nil {
+		t.Fatal(err)
+	}
+	p.Machines[0].HandsOff, p.Machines[0].Reason = true, "repair"
+	out := publishRules(t, s, &p, now)
+	if len(out.Status) != 3 || len(out.Status[0].Open) != 1 || out.Status[2].MachineID != "m1" || len(out.Status[2].Open) != 1 || out.Status[2].State != "protected_pending" {
+		t.Fatal(out)
+	}
+	if err := s.ReleaseHold(ctx, h.ID, now, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec("UPDATE settings SET value_json='{}' WHERE key=?", handsOffKey); err != nil {
+		t.Fatal(err)
+	}
+	if out, err = s.ReadHandsOff(ctx); !errors.Is(err, ErrHandsOffRead) || !out.Unreadable || !slices.ContainsFunc(out.Status, func(x Protection) bool { return x.MachineID == "m1" && len(x.Open) > 0 && x.State == "blocked" }) {
+		t.Fatal(out, err)
+	}
+	set.StartEnabled, set.StopEnabled = false, false
+	if err := s.PutSetting(ctx, SettingScaler, set); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RepairHandsOff(ctx, p.Version, true, now); err == nil {
+		t.Fatal("repaired over an open hold")
 	}
 }
