@@ -35,6 +35,7 @@ const (
 type state struct {
 	V    int    `json:"v"`
 	Mark mark   `json:"mark"`           // the newest request taken from the scaler
+	Old  int64  `json:"old,omitempty"`  // Unix time: one that expires by then may be from before this state
 	Last string `json:"last,omitempty"` // the last pause that ended
 	Open *pause `json:"open,omitempty"`
 }
@@ -325,7 +326,7 @@ func (e *engine) act(env envelope) error {
 		if m == e.st.Mark {
 			return e.again(req)
 		}
-		if m.Key == e.st.Mark.Key && !m.after(e.st.Mark) {
+		if req.Expires <= e.st.Old || m.Key == e.st.Mark.Key && !m.after(e.st.Mark) {
 			return refuse(codeOld)
 		}
 		next := e.st
@@ -563,6 +564,9 @@ func (e *engine) salvage(o owner, req request) error {
 	if err := e.note(req, "lost"); err != nil {
 		return err
 	}
+	// The new state does not know which requests were taken. So none counts that
+	// could have been until now.
+	e.st.Old = e.sys.Now().Add(maxValid).Unix()
 	e.st.Open, e.lost = &p, nil
 	return e.end(true)
 }

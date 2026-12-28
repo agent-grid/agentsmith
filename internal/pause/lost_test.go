@@ -73,6 +73,7 @@ func (f *fake) looked(when string) {
 	f.fire()
 	f.runs(when + ", released")
 	f.id = strings.Repeat("9", 32)
+	f.pass(maxValid)
 	f.want(f.ask(doPause), statePaused, "")
 	f.fire()
 	f.runs(when + ", paused again")
@@ -501,6 +502,48 @@ func TestReleaseWithoutAState(t *testing.T) {
 	f = newFake(t)
 	f.boot = ""
 	f.want(f.status(), "", codeSystem)
+}
+
+// The new state does not know which requests were taken before it. So none is
+// taken that could be one of them.
+func TestNoRequestFromBeforeALostState(t *testing.T) {
+	for _, sealed := range []bool{false, true} {
+		f := newFake(t)
+		longest := func(r *request) { r.Expires = f.now.Add(maxValid).Unix() }
+		pause, seal := f.request(doPause, longest), f.request(doSeal, longest)
+		f.engine().serve(pause)
+		if sealed {
+			f.engine().serve(seal)
+		}
+		faults["missing"](f)
+		id := f.id
+		f.id = strings.Repeat("9", 32) // what is lost can't be compared with it
+		f.want(f.ask(doRelease), stateIdle, "")
+		f.fire()
+		for range maxValid / time.Second {
+			if a := f.engine().serve(pause); a.State != stateIdle || a.Code != codeOld && a.Code != codeExpired {
+				t.Fatalf("taken a second time: %+v", a)
+			}
+			f.pass(time.Second)
+		}
+		f.want(f.engine().serve(pause), stateIdle, codeExpired)
+
+		// One that can only be from after it counts at once.
+		f.id = id
+		f.want(f.ask(doPause), statePaused, "")
+		f.want(f.ask(doThaw), stateIdle, "")
+		faults["missing"](f)
+		f.want(f.ask(doRelease), stateIdle, "")
+		f.id = strings.Repeat("8", 32)
+		f.want(f.ask(doPause, longest), stateIdle, codeOld)
+		f.pass(time.Second)
+		pause = f.request(doPause, longest)
+		f.want(f.engine().serve(pause), statePaused, "")
+		f.want(f.engine().serve(pause), statePaused, "") // its answer was lost
+		f.want(f.ask(doRelease), stateIdle, "")
+		f.fire()
+		f.runs("released again")
+	}
 }
 
 // When systemd does not run the timer, nothing thaws. An answer says so half a
