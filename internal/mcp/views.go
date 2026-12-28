@@ -525,6 +525,7 @@ type MachineRow struct {
 	Agent             AgentState  `json:"agent"`
 	Drain             *DrainState `json:"drain,omitempty"`
 	Stopped           *StopMark   `json:"stopped,omitempty"`
+	Idle              Idle        `json:"idle"`
 }
 
 // StopMark: an offline machine marked as stopped on purpose.
@@ -606,6 +607,7 @@ type RunnerView struct {
 	GitHubScope      string   `json:"github_scope,omitempty"`
 	LabelsUnknown    string   `json:"labels_unknown,omitempty"`
 	ProvenLabels     []string `json:"proven_labels,omitempty"`
+	Idle             Idle     `json:"idle"`
 }
 
 // JobRow is one job, compact.
@@ -903,7 +905,8 @@ var MachineRowSchema = Obj(map[string]Schema{
 	"drain": Obj(map[string]Schema{"state": Str(""), "until": Str("")}, "state", "until"),
 	"stopped": Obj(map[string]Schema{"at": timeS("When it was marked."), "by": Enum("", "user", "runners", "scaler")},
 		"at", "by").With("description", "Offline and marked as stopped on purpose: no outage, so it has no machine_offline item and is counted in stopped, not offline."),
-}, "id", "name", "os", "arch", "status", "runners", "agent")
+	"idle": machineIdleSchema,
+}, "id", "name", "os", "arch", "status", "runners", "agent", "idle")
 
 // MachineListSchema is list_machines's outputSchema.
 var MachineListSchema = Obj(map[string]Schema{
@@ -968,7 +971,8 @@ var MachineDetailSchema = Obj(map[string]Schema{
 		"github_scope":       Untrusted("The org GitHub has it registered to, set only when that is not scope: it is matched as an org runner."),
 		"labels_unknown":     Enum(unknownReasonText+" Absent when they are known.", UnknownReasons...),
 		"proven_labels":      Arr(Untrusted(""), "With labels_unknown: labels of the jobs it ran in the last 30 days."),
-	}, "root_hash", "managed", "listener", "busy"), ""),
+		"idle":               runnerIdleSchema,
+	}, "root_hash", "managed", "listener", "busy", "idle"), ""),
 	"recent_jobs":   Arr(JobRowSchema, "The machine's last 5 jobs."),
 	"runners_total": Int("Every runner on the machine; runners is one page of them."),
 	"next_cursor":   Str("More runners: call get_machine again with this cursor."),

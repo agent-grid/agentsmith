@@ -288,8 +288,10 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 			return false, err
 		}
 	}
+	var gone []GoneRunner
 	for root, old := range existing {
 		if !seen[root] {
+			gone = append(gone, GoneRunner{MachineID: machineID, RootHash: root, Name: old.name, Scope: old.scope, ID: old.gid, At: now.UTC()})
 			reports[previousRunnerEvidence(old.runnerState(), windows)] = struct{}{}
 			if err := dropRunners(ctx, tx, machineID, root, now); err != nil {
 				return false, err
@@ -298,6 +300,9 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 				return false, err
 			}
 		}
+	}
+	if err := noteGone(ctx, tx, now, gone); err != nil {
+		return false, err
 	}
 	return changed, retrySnapshotServiceJobs(ctx, tx, now, reports)
 }
