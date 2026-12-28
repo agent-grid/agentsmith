@@ -541,6 +541,9 @@ const (
 	// KindRunUnread: GitHub has not given the jobs of an open run for 15
 	// minutes, and no machine is stopped meanwhile (SPEC.md §3.1 "Queue read").
 	KindRunUnread = "run_unread"
+	// KindQueueIncomplete: every read of the queue left something out for 15
+	// minutes, and no other item says why (SPEC.md §3.1 "Queue read").
+	KindQueueIncomplete = "queue_incomplete"
 	// KindRepoExposed: a repo with runners AgentSmith's orders created is
 	// public, runs fork pull request workflows, or could not be checked
 	// (SPEC.md §3.5).
@@ -580,7 +583,7 @@ const (
 )
 
 // AttentionKinds lists every kind, in the order Checked reports them.
-var AttentionKinds = []string{KindMachineOffline, KindRunnerFailing, KindQueueRising, KindLoadHigh, KindAgentBehind, KindDiskFull, KindGitHubSyncStale, KindQueueReadStale, KindRunUnread, KindRepoExposed, KindMemoryPressure, KindJobsSlow, KindObservedRunnerExposed, KindGitHubTokenSource,
+var AttentionKinds = []string{KindMachineOffline, KindRunnerFailing, KindQueueRising, KindLoadHigh, KindAgentBehind, KindDiskFull, KindGitHubSyncStale, KindQueueReadStale, KindRunUnread, KindQueueIncomplete, KindRepoExposed, KindMemoryPressure, KindJobsSlow, KindObservedRunnerExposed, KindGitHubTokenSource,
 	KindBurstUnknown, KindBurstPaused, KindBurstUnreachable, KindBurstCleanup, KindBurstClock, KindBurstBlind, KindScaler, KindCostLimit}
 
 // ---------------------------------------------------------------------------

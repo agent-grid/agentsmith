@@ -278,6 +278,8 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 	if status.Queue != nil {
 		fresh(mcp.KindQueueReadStale, status.Queue.ReadAt)
 		fresh(mcp.KindRunUnread, status.Queue.ReadAt)
+		fresh(mcp.KindQueueIncomplete, status.Queue.ReadAt)
+		said := false // by run_unread
 		// While the read is stale or paused that item says it, and every run is
 		// unread. While it fails, the runs are named too: GitHub may fail to give
 		// just their jobs, and the item for the read does not say which (#673).
@@ -290,8 +292,12 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 			for _, r := range unread[:min(len(unread), attnRunsUnread)] {
 				if now.Sub(r.Since) >= attnRunUnreadAfter {
 					add(runUnread(r, now))
+					said = true
 				}
 			}
+		}
+		if it := queueIncomplete(status, settings.Burst.Mode, now); it != nil && !said && !s.Cfg.Demo {
+			add(*it)
 		}
 	}
 
@@ -735,6 +741,8 @@ func pauseSentence(source, reason string, until time.Time, remaining *int) strin
 const (
 	attnRunUnreadAfter = 15 * time.Minute
 	attnRunsUnread     = 5
+	// No read of the queue was complete for so long.
+	attnQueueIncompleteAfter = 15 * time.Minute
 )
 
 // runUnread is the run_unread item. No machine is stopped until the run is
@@ -747,6 +755,26 @@ func runUnread(r store.UnreadRun, now time.Time) mcp.AttentionItem {
 			id, mcp.Clean(r.Repo), humanDur(now.Sub(r.Since))),
 		Evidence: mcp.Evidence{},
 		Next:     mcp.Next{Tool: "fleet_summary", Args: map[string]string{}}}
+}
+
+// queueIncomplete is the item for reads that succeed and leave something out
+// each time. nil while github_sync_stale or queue_read_stale says more.
+func queueIncomplete(status api.GitHubStatus, burst string, now time.Time) *mcp.AttentionItem {
+	q := status.Queue
+	if status.Stale || q.IncompleteSince == nil || now.Sub(*q.IncompleteSince) < attnQueueIncompleteAfter || queueReadStale(status, now) != nil {
+		return nil
+	}
+	why := store.QueueHoldsStops(q, now)
+	if why == "" { // a full sync has read what was missing
+		return nil
+	}
+	it := mcp.AttentionItem{ID: mcp.KindQueueIncomplete, Kind: mcp.KindQueueIncomplete, Severity: mcp.SeverityWarning, Since: mcp.TimePtr(q.IncompleteSince),
+		Next: mcp.Next{Tool: "fleet_summary", Args: map[string]string{}}}
+	it.Summary = fmt.Sprintf("No read of the waiting jobs was complete for %s: %s. Jobs may wait that are not known, so no machine is stopped until a read is complete.", humanDur(now.Sub(*q.IncompleteSince)), why)
+	if burst != api.BurstOff {
+		it.Summary += " On-demand VMs are kept for them only until half of a daily limit is used."
+	}
+	return &it
 }
 
 // queueReadStale is the queue_read_stale item: the waiting and running jobs
