@@ -99,23 +99,117 @@ func TestStartReadSignIn(t *testing.T) {
 }
 
 // If the operation itself can be read again, an earlier VM read error
-// must not keep the sign-in alert alive. The power warning still applies.
+// must not keep the sign-in alert alive. The power warning still applies, with
+// the time of its reading, and says that the VM was not read since.
 func TestStartReadPoll(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		power azurePowerState // of the VM when last read; unknown is a refused sign-in
+		now   func(az *fakePower)
+		state string
+	}{
+		{"still running", vmUnknown, func(az *fakePower) {}, store.StartRunning},
+		{"still running, stopped", vmStopped, func(az *fakePower) {}, store.StartRunning},
+		{"succeeded", vmUnknown, func(az *fakePower) { az.state = azureOperationSucceeded }, store.StartSucceeded},
+		{"no answer", vmUnknown, func(az *fakePower) { az.fail["operation"] = &azureError{Code: azureUnavailable} }, store.StartUnknown},
+		{"no answer, stopped", vmStopped, func(az *fakePower) { az.fail["operation"] = &azureError{Code: azureUnavailable} }, store.StartUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := waiting(t)
+			l.inventory()
+			l.az.set(func() {
+				l.az.operation, l.az.state = "private-ref", azureOperationOpen
+				l.az.fail["operation"] = &azureError{Code: azureForbidden}
+			})
+			l.scalerFixture.minute()
+			l.e.srv.Wait()
+			signIn := 0
+			if tc.power == vmUnknown {
+				signIn = 1
+				l.az.set(func() { l.az.fail["read"] = &azureError{Code: azureCredential} })
+			} else {
+				l.az.power(0, tc.power)
+			}
+			since := l.e.now()
+			l.look()
+			l.wantStartAlerts(tc.power, since, signIn)
+
+			l.az.set(func() { clear(l.az.fail); tc.now(l.az) })
+			l.az.power(0, vmRunning) // nobody reads that
+			for range 2 {
+				l.e.advance(time.Minute)
+				if tc.state == store.StartSucceeded { // the next look reads the VM again
+					l.look()
+					break
+				}
+				l.restart()
+			}
+			l.wantStartPolled(tc.power, since)
+			a := l.auto()[0]
+			rows, err := l.e.st.OpenScalerActions(t.Context(), l.e.now())
+			if err != nil || len(rows) != 1 || rows[0].StartState != tc.state || rows[0].StartReadError != nil ||
+				(a.ConfirmedAt != nil) != (tc.state == store.StartSucceeded) || a.EndedAt != nil {
+				t.Errorf("%+v, %v", rows, err)
+			}
+			l.wantStartReserved(l.e.srv)
+		})
+	}
+}
+
+// The follow-up may have read the row before the sender saved Azure's refusal,
+// and get the machine after. The refusal stays, apart from what the VM says.
+func TestStartRefusalOutlivesAnOlderRow(t *testing.T) {
 	l := waiting(t)
 	l.inventory()
+	var old []api.ScalerAction
 	l.az.set(func() {
-		l.az.operation, l.az.state = "private-ref", azureOperationOpen
-		l.az.fail["operation"] = &azureError{Code: azureForbidden}
+		l.az.beforePost = func() (err error) {
+			old, err = l.e.st.OpenScalerActions(t.Context(), l.e.now())
+			return err
+		}
+		l.az.fail["start"] = &azureError{Code: azureForbidden, Definite: true}
 	})
 	l.scalerFixture.minute()
 	l.e.srv.Wait()
-	l.az.set(func() { l.az.fail["read"] = &azureError{Code: azureCredential} })
-	since := l.e.now()
-	l.look()
-	l.wantStartAlerts(vmUnknown, since, 1)
+	if len(old) != 1 || old[0].StartState != store.StartSending || old[0].Error != "" {
+		t.Fatalf("not from before the answer: %+v", old)
+	}
+	row := func() api.ScalerAction {
+		t.Helper()
+		rows, err := l.e.st.ScalerActions(t.Context(), 1)
+		if err != nil || len(rows) != 1 || rows[0].StartState != store.StartFailed || rows[0].Error != azureForbidden {
+			t.Fatalf("lost the refusal: %+v, %v", rows, err)
+		}
+		return rows[0]
+	}
+	for _, c := range []struct {
+		power azurePowerState
+		code  string
+	}{{vmUnknown, azureCredential}, {vmUnknown, ""}, {vmStopped, ""}} {
+		l.az.set(func() {
+			delete(l.az.fail, "read")
+			if c.code != "" {
+				l.az.fail["read"] = &azureError{Code: c.code}
+			}
+		})
+		l.az.power(0, c.power)
+		l.e.srv.followAction(t.Context(), old[0])
+		if a := row(); a.EndedAt != nil || a.StartPower != string(c.power) || a.StartReadError == nil || *a.StartReadError != c.code {
+			t.Errorf("%s %q: %+v", c.power, c.code, a)
+		}
+		l.wantStartReserved(l.e.srv)
+	}
+	l.az.power(0, vmDeallocated)
+	l.e.srv.followAction(t.Context(), old[0])
+	over := row()
+	if over.Ended != "failed" {
+		t.Fatalf("still open: %+v", over)
+	}
+	l.az.power(0, vmRunning)
 	l.e.advance(time.Minute)
-	l.az.set(func() { delete(l.az.fail, "operation") })
-	l.look()
-	l.wantStartAlerts(vmUnknown, since, 0)
-	l.wantStartReserved(l.e.srv)
+	l.e.srv.followAction(t.Context(), old[0])
+	if a := row(); !a.EndedAt.Equal(*over.EndedAt) || a.StartPower != over.StartPower || a.ConfirmedAt != nil {
+		t.Errorf("a late look changed it: %+v", a)
+	}
+	l.wantSent("start 1")
 }

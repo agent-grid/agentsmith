@@ -51,6 +51,7 @@ type StartRequest struct {
 	Power         string `json:"power,omitempty"` // fresh observation when recording a result
 	PowerSince    int64  `json:"power_since,omitempty"`
 	ReadError     string `json:"-"` // fixed code from the fresh VM read only
+	Error         string `json:"-"` // fixed code of the refusal or failure, as saved with State
 	previousPower string // compare with the reading before the Azure call, even within one second
 }
 
@@ -61,11 +62,11 @@ func (r StartRequest) Format(f fmt.State, _ rune) {
 // Neither a runner sighting nor administrative closure resolves VM power.
 const pendingStartPower = `action='start' AND start_request<>'' AND ended_at=0 AND (confirmed_at=0 OR start_power NOT IN ('','running'))`
 
-const pendingStarts = `SELECT start_request,machine_id,azure_id,start_state,sent_at,start_operation,start_power,start_power_since
+const pendingStarts = `SELECT start_request,machine_id,azure_id,start_state,sent_at,start_operation,start_power,start_power_since,error
  FROM scaler_actions WHERE action='start' AND kind='auto' AND start_request<>'' AND ended_at=0 AND confirmed_at=0`
 
 func (s *Store) PendingStart(ctx context.Context, id string) (r StartRequest, err error) {
-	err = s.DB.QueryRowContext(ctx, pendingStarts+" AND start_request=?", id).Scan(&r.RequestID, &r.MachineID, &r.AzureID, &r.State, &r.SentAt, &r.Operation, &r.Power, &r.PowerSince)
+	err = s.DB.QueryRowContext(ctx, pendingStarts+" AND start_request=?", id).Scan(&r.RequestID, &r.MachineID, &r.AzureID, &r.State, &r.SentAt, &r.Operation, &r.Power, &r.PowerSince, &r.Error)
 	r.previousPower = r.Power
 	return
 }
@@ -78,7 +79,7 @@ func openStarts(ctx context.Context, tx *sql.Tx) ([]StartRequest, error) {
 	var out []StartRequest
 	for rows.Next() {
 		var r StartRequest
-		if err := rows.Scan(&r.RequestID, &r.MachineID, &r.AzureID, &r.State, &r.SentAt, &r.Operation, &r.Power, &r.PowerSince); err != nil {
+		if err := rows.Scan(&r.RequestID, &r.MachineID, &r.AzureID, &r.State, &r.SentAt, &r.Operation, &r.Power, &r.PowerSince, &r.Error); err != nil {
 			return nil, err
 		}
 		out = append(out, r)

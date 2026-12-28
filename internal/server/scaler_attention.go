@@ -147,11 +147,22 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 		if a.Action == "start" && a.EndedAt == nil && a.StartPowerSince > 0 {
 			since := store.Time(a.StartPowerSince)
 			took := humanDur(max(0, now.Sub(since)))
+			// Checks of the Azure operation alone say nothing of the VM: the
+			// reading is then older than the last check.
+			polled := a.StartReadError == nil
 			switch a.StartPower {
 			case string(vmStopped):
+				if polled {
+					add("start_unresolved", mcp.SeverityWarning, a.MachineID, &since, "VM stopped when last read (first %s ago), not read since. If still so in Azure, deallocate and settle to stop costs.", took)
+					continue
+				}
 				add("start_unresolved", mcp.SeverityWarning, a.MachineID, &since, "VM stopped but allocated at last check. First seen %s ago. Check for work, then deallocate and settle to stop costs.", took)
 				continue
 			case string(vmUnknown):
+				if polled {
+					add("start_unresolved", mcp.SeverityWarning, a.MachineID, &since, "VM power unknown when last read (first %s ago), not read since. Check it in Azure before settling. It may still cost.", took)
+					continue
+				}
 				add("start_unresolved", mcp.SeverityWarning, a.MachineID, &since, "VM power unknown for %s. Restore read access and check Azure before settling. It still counts toward cost and quota.", took)
 				continue
 			case string(vmStarting), string(vmStopping):

@@ -18,6 +18,17 @@ import (
 // when the reading recovers. Other alerts can coexist with this one.
 func (l *liveFixture) wantStartAlerts(power azurePowerState, since time.Time, wantSignIn int) {
 	l.t.Helper()
+	l.startAlerts(power, since, wantSignIn, false)
+}
+
+// wantStartPolled: only the operation was looked at since power was read.
+func (l *liveFixture) wantStartPolled(power azurePowerState, since time.Time) {
+	l.t.Helper()
+	l.startAlerts(power, since, 0, true)
+}
+
+func (l *liveFixture) startAlerts(power azurePowerState, since time.Time, wantSignIn int, polled bool) {
+	l.t.Helper()
 	overview := decode[api.Overview](l.t, l.e.mustStatus(200, "GET", "/api/ui/overview", nil))
 	att, err := l.e.srv.attention(l.t.Context())
 	if err != nil {
@@ -53,6 +64,12 @@ func (l *liveFixture) wantStartAlerts(power azurePowerState, since time.Time, wa
 				next = "deallocate and settle"
 			case vmUnknown:
 				next = "Restore read access"
+				if polled {
+					next = "Check it in Azure"
+				}
+			}
+			if strings.Contains(a.Text, "when last read") != polled || strings.Contains(a.Text, "not read since") != polled {
+				l.t.Errorf("%s: want an old reading: %v, got %q", where, polled, a.Text)
 			}
 			if power == "" || a.Machine != buildN(0) || a.Severity != mcp.SeverityWarning || a.Since == nil ||
 				a.Since.Unix() != since.Unix() || !strings.Contains(a.Text, string(power)) ||
