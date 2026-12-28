@@ -760,7 +760,7 @@ var AttentionSchema = Obj(map[string]Schema{
 		"summary": Str("Fixed text with ids and numbers only; names are in subject."),
 		"evidence": Obj(noAgentSchema(map[string]Schema{
 			"silence_s": Int(""), "runners_online_24h": Int(""), "queue_p95_s": Int(""), "baseline_p95_s": Int(""),
-			"jobs": Int(""), "wait_s": Int("How long the oldest waiting job has waited; with stale, had waited by as_of."), "stale": Bool("queue_rising: the waiting jobs are last known, at as_of; they may have started since."), "as_of": timeS("queue_rising with stale: the last successful GitHub sync."), "load_pct": Num(""), "peak_hour_utilization_pct": Num(""),
+			"jobs": Int(""), "wait_s": Int("How long the oldest waiting job had waited at the last read of the queue, not now; with stale, by as_of."), "stale": Bool("queue_rising: the waiting jobs are last known, at as_of; they may have started since."), "as_of": timeS("queue_rising with stale: the last successful GitHub sync."), "load_pct": Num(""), "peak_hour_utilization_pct": Num(""),
 			"disk_pct": Num("disk_full: the fullest disk, agent-reported."), "disk_mount": Untrusted("disk_full: its mount, or [path] under a home directory; absent from an older agent."), "agent_version": Str(""),
 			"mem_pct": Num("memory_pressure: agent-reported."), "swap_used": Int("memory_pressure: bytes, agent-reported."),
 			"mem_stall_pct": Num("memory_pressure on Linux: share of the last minute in which tasks waited for memory."), "mem_level": Int("memory_pressure on macOS: 2 high, 4 critical."),

@@ -11,7 +11,7 @@ import { clock } from '../clock.js';
 import * as ui from '../ui.js';
 import * as projects from '../projects.js';
 import * as kit from '../kit/index.js';
-import { unknownRunner, pill, jobState, unconfirmedCell } from '../status.js';
+import { unknownRunner, pill, jobState, unconfirmedCell, WAITING } from '../status.js';
 import { staleSync, staleLine, asOf } from '../stale.js';
 import { osIcon, osOf } from '../icons/platform.js';
 import { lucide, withIcon, setLabel } from '../icons/lucide.js';
@@ -48,7 +48,7 @@ const STATUS_GROUPS = [
 ];
 const STATUS_WORD = Object.fromEntries(STATUS_GROUPS.flatMap(([, opts]) => opts));
 
-const QUEUE_TIP = 'Time from GitHub creating the job to a runner starting it. A job cancelled before a runner took it counts with the time until the cancel.';
+const QUEUE_TIP = 'Time from GitHub creating the job to a runner starting it. A job cancelled before a runner took it counts with the time until the cancel. A job still waiting shows its wait when GitHub was last read for it.';
 
 // More filters: null follows the filters (open when one of them is set);
 // true/false is the user's own choice, kept across the 30 s refresh.
@@ -121,7 +121,7 @@ export async function load(ctx) {
 
 // ---- cells ---------------------------------------------------------------
 
-export const WAITING = new Set(['queued', 'waiting', 'pending', 'requested']);
+export { WAITING };
 const OPEN = new Set([...WAITING, 'in_progress', 'running', 'likely_done']);
 
 function statusWord(job) {
@@ -193,7 +193,7 @@ export function queueTimeCell(job) {
   if (job.unconfirmed && WAITING.has(job.status)) return unconfirmedCell(job);
   if (WAITING.has(job.status)) {
     const s = ui.waitedSoFar(job);
-    if (isNum(s)) return h('span', { class: 'muted nowrap', title: 'Still waiting' }, `Waiting ${fmtDur(s)}`);
+    if (isNum(s)) return h('span', { class: 'muted nowrap', title: ui.waitedTitle(job) }, `Waiting ${fmtDur(s)}`);
   }
   return isNum(job.queue_s) ? fmtDur(job.queue_s) : kit.dash();
 }

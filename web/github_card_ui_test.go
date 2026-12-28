@@ -198,7 +198,7 @@ const app = (await api.settings()).github_app;
 console.log(app.state + "," + app.client_id + "," + (app.candidate ? "candidate" : "none"));`)
 	parts := strings.Split(out, "\n")
 	if len(parts) != 3 || !strings.Contains(parts[0], "One more step: confirm it's you") ||
-		!strings.Contains(parts[0], "Yes, connect as @octo-admin") || !strings.Contains(parts[0], "Not connected until you confirm.") {
+		!strings.Contains(parts[0], "Yes, connect as @octo-admin") || !strings.Contains(parts[0], "Your current connection stays until you confirm.") {
 		t.Fatalf("confirm card: %q", out)
 	}
 	if parts[1] != "Iv23liSxKSwA1fXRMZZ9" {
@@ -206,6 +206,27 @@ console.log(app.state + "," + app.client_id + "," + (app.candidate ? "candidate"
 	}
 	if parts[2] != "connected,Iv23liMOCKAPP001,none" {
 		t.Fatalf("after confirm: %q", parts[2])
+	}
+}
+
+// A flow that ends without a new connection leaves the connected card, never
+// "Reconnect needed": the current connection still works (#754).
+func TestConnectedCardSurvivesAFailedFlow(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ setup, wait, want string }{
+		"no code to show": {`let asked = 0, cancelled = 0;
+api.githubDeviceStatus = async () => { asked++; return { state: "pending" }; };
+api.githubDeviceCancel = async () => { cancelled++; };`, `asked === 2 && cancelled === 1`, ""},
+		"the confirm fails": {`api.githubDeviceStatus = async () => ({ state: "awaiting_confirmation", flow_id: "f" });
+api.githubDeviceConfirm = async () => { throw new Error("GitHub did not answer."); };`, `card.textContent.includes("GitHub did not answer.")`, "GitHub did not answer."},
+	} {
+		out := runCardWithAPI(t, "connected_pending", tc.setup, waitForJS+`
+await waitFor(() => `+tc.wait+`, "the end of the flow");
+await waitFor(() => card.textContent.includes("Disconnect"), "the connected card");
+console.log(card.textContent.replace(/\s+/g, " ").trim());`)
+		if !strings.Contains(out, "@octo-admin") || !strings.Contains(out, tc.want) || strings.Contains(out, "Reconnect needed") || strings.Contains(out, "Connecting…") {
+			t.Errorf("%s: %q", name, out)
+		}
 	}
 }
 

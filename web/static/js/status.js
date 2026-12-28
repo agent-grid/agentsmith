@@ -50,6 +50,9 @@ export function pill(kind, word, title) {
   return h('span', { class: ['pill', kind], title: title || word }, icon(kind), h('span', { class: 'word' }, word));
 }
 
+// The statuses of a job no runner has started.
+export const WAITING = new Set(['queued', 'waiting', 'pending', 'requested']);
+
 // Job status → [kind, word]. Status and conclusion are GitHub's values.
 // Unconfirmed jobs (SPEC.md §3.1): open locally, but GitHub has not
 // confirmed them in its last three syncs, or GitHub is not syncing.
@@ -89,7 +92,7 @@ export function jobState(job) {
   if (job.probably_finished_at && st !== 'completed') return ['neutral', 'probably finished'];
   if (job.unconfirmed && st !== 'completed') return ['warn', st === 'in_progress' ? 'running?' : 'waiting?'];
   if (st === 'in_progress') return ['running', 'running'];
-  if (st === 'queued' || st === 'waiting' || st === 'pending' || st === 'requested') return ['queued', st === 'queued' ? 'queued' : st];
+  if (WAITING.has(st)) return ['queued', st === 'queued' ? 'queued' : st];
   if (st === 'completed') {
     switch (job.conclusion) {
       case 'success': return ['pass', 'success'];

@@ -787,7 +787,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"possible_labels_unknown":  Int("Of possible, those whose labels are not known. Absent when 0."),
 		"possible_busy":            Int("Of possible, busy; the rest are idle. Absent when 0."),
 		"waiting":                  Int("Jobs waiting now that ask for it."),
-		"oldest_wait_s":            Int("How long the oldest of them has waited; to open_jobs.as_of while open_jobs.stale. Absent when none waits."),
+		"oldest_wait_s":            Int("How long the oldest of them that the last read saw had waited at that read; to open_jobs.as_of while open_jobs.stale. Absent when it saw none of them."),
 		"waiting_runners":          Int("Of runners, those that serve a repo whose jobs wait: only they can take a waiting job. 0 with runners above 0: the matching runners serve other repos, so more of them freeing up won't help."),
 		"waiting_possible":         Int("Runners that might take a waiting job: org runners that match, group access to its repo not verified, and runners whose labels are not known. An org runner verified for another repo that asks is in runners too. Absent when 0."),
 		"waiting_labels_unknown":   Int("Of waiting_possible, those whose labels are not known. Absent when 0."),

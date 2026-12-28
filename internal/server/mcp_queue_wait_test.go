@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/github"
 )
 
@@ -52,6 +53,10 @@ func TestMCPQueuedJobWaitSoFar(t *testing.T) {
 	overall := qt["overall"].(map[string]any)
 	if overall["n"] != float64(1) || overall["p50_s"] != float64(45) || qt["queued_now"] != float64(1) {
 		t.Fatalf("queue_times: overall %+v queued_now %v, want only the started job (45 s) and 1 queued", overall, qt["queued_now"])
+	}
+	// Created while the read that brought it ran: it had not waited yet (#765).
+	if q := jobRow(api.Job{Status: "queued", CreatedAt: now.Add(time.Second), ConfirmedAt: &now}); q.QueueS == nil || *q.QueueS != 0 {
+		t.Errorf("job created during the read: queue_s %v, want 0", q.QueueS)
 	}
 	// Two minutes on GitHub was not read again: the job may have started, so
 	// its wait has not grown, although the job still counts as confirmed.
