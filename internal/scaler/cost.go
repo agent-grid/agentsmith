@@ -51,6 +51,13 @@ func (d *decider) spend() {
 			d.spent += float64(seconds) / 3600 * *m.USDPerHour
 		}
 	}
+	// The store charges listed machines only. A charge for any other one
+	// means that the costs and the machines do not belong together.
+	for id, seconds := range in.Spend.StartSeconds {
+		if _, listed := d.machine(id); seconds > 0 && !listed {
+			unknown = append(unknown, id)
+		}
+	}
 	if in.Spend.Failed || len(unknown) > 0 {
 		slices.Sort(unknown)
 		d.noStart = Refusal{Reason: SpendUnknown, Detail: strings.Join(slices.Compact(unknown), ", ")}

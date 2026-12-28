@@ -154,7 +154,8 @@ func TestListedRunnerWithANamesake(t *testing.T) {
 // Lose the registration and make another decision during a start. The
 // send lock now precedes the final local read. Both hooks run before
 // the start row exists, on opposite sides of that read.
-func loseDuringStart(t *testing.T, afterRead bool) *liveFixture {
+// alternative, if set, runs in the second machine's send, before its last check.
+func loseDuringStart(t *testing.T, afterRead bool, alternative func(*liveFixture)) *liveFixture {
 	t.Helper()
 	l := newLiveFixtureN(t, 3)
 	l.prices(.01, .02, .03)
@@ -170,6 +171,9 @@ func loseDuringStart(t *testing.T, afterRead bool) *liveFixture {
 	l.job("queued", "", time.Hour)
 	done := false
 	l.e.srv.scaler.checking = func(inside bool) {
+		if done && !inside && alternative != nil {
+			alternative(l)
+		}
 		if inside != afterRead || done {
 			return
 		}
@@ -193,17 +197,46 @@ func loseDuringStart(t *testing.T, afterRead bool) *liveFixture {
 func TestLostRegistrationBeforeFinalRead(t *testing.T) {
 	// The final read can no longer prove access for machine 1. Only
 	// the alternative selected by the intervening decision may start.
-	l := loseDuringStart(t, false)
-	l.wantSent("start 2")
-	l.on(1)
-	l.minute()
-	l.wantSent("start 2")
+	t.Run("either first", func(t *testing.T) {
+		l := loseDuringStart(t, false, nil)
+		l.wantSent("start 2")
+		l.on(1)
+		l.minute()
+		l.wantSent("start 2")
+	})
+	// Machine 2 waits for the end of machine 1's check. So it is the lost
+	// registration that refuses machine 1, not a job that is already taken.
+	t.Run("lost one first", func(t *testing.T) {
+		var why scaler.Refusal
+		claims := -1
+		l := loseDuringStart(t, false, func(l *liveFixture) {
+			sc := &l.e.srv.scaler
+			for end := time.Now().Add(10 * time.Second); why.Reason == "" && time.Now().Before(end); time.Sleep(time.Millisecond) {
+				sc.actMu.Lock()
+				why = sc.refused[refusedKey{l.id[0], false}].why
+				sc.actMu.Unlock()
+			}
+			if err := l.e.st.DB.QueryRow(`SELECT COUNT(*) FROM scaler_actions WHERE kind = 'auto' AND stage <> ''`).Scan(&claims); err != nil {
+				t.Error(err)
+			}
+		})
+		if why.Reason != scaler.OffersUnknown || claims != 0 {
+			t.Errorf("machine 1: %+v with %d claims", why, claims)
+		}
+		l.wantSent("start 2")
+		if rows := l.auto(); len(rows) != 1 || rows[0].MachineID != l.id[1] || !slices.Equal(rows[0].Takes, []string{"1"}) {
+			t.Errorf("rows %+v", rows)
+		}
+		l.on(1)
+		l.minute()
+		l.wantSent("start 2")
+	})
 }
 
 func TestLostRegistrationWhileSending(t *testing.T) {
 	// Machine 1 passed the last check. Only its in-flight marker can
 	// preserve its route until the row is written.
-	l := loseDuringStart(t, true)
+	l := loseDuringStart(t, true, nil)
 	l.wantSent("start 1")
 	l.up[0], l.down[0] = true, true
 	l.minute()
