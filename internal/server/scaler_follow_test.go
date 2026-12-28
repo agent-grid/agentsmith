@@ -1820,13 +1820,14 @@ func TestSharedListenerEvidence(t *testing.T) {
 // GitHub's list has the machine on.
 func TestScalerOffModeEnd(t *testing.T) {
 	for name, c := range map[string]struct {
-		agent, later bool
-		want         string
+		agent, later, gone bool
+		want               string
 	}{
-		"agent, older list":      {true, false, scaler.EndDone},
-		"only on an older list":  {false, false, scaler.EndDone},
-		"agent, later list":      {true, true, scaler.EndFailed},
-		"only on the later list": {false, true, scaler.EndFailed},
+		"agent, older list":            {true, false, false, scaler.EndDone},
+		"only on an older list":        {false, false, false, scaler.EndDone},
+		"agent, later list":            {true, true, false, scaler.EndFailed},
+		"only on the later list":       {false, true, false, scaler.EndFailed},
+		"agent, not on the later list": {true, true, true, scaler.EndDone},
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := waiting(t)
@@ -1841,6 +1842,9 @@ func TestScalerOffModeEnd(t *testing.T) {
 			l.groups(l.e.now())
 			l.e.advance(time.Minute)
 			if c.later {
+				if c.gone {
+					l.names[0] = ""
+				}
 				l.groups(l.e.now())
 			}
 			l.beat()
