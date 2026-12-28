@@ -362,6 +362,7 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 			return delay, err
 		}
 		s.queueWasRead(ctx, now, nil)
+		s.noteIncomplete(ctx, now, false)
 		at := s.Now().UTC().Truncate(time.Second)
 		if err := s.recordQueueSample(ctx, at); err == nil {
 			s.offerBurstSample(ctx, at)
