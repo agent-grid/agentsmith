@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
-	"github.com/agent-grid/agentsmith/internal/cliutil"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 

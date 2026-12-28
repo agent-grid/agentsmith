@@ -155,8 +155,13 @@ func inventoryFailure(out *json.Encoder, phase string, r store.HandsOffStatus, e
 }
 
 func (c *cli) handsOff(args []string) error {
+	output := json.NewEncoder(c.stdout)
+	var empty store.HandsOffStatus
+	usage := func() error {
+		return printInventory(output, "final", "refused", empty, inventoryUsage, errors.New(handsOffUsage))
+	}
 	if len(args) == 0 {
-		return cliutil.Usagef(handsOffUsage)
+		return usage()
 	}
 	command := args[0]
 	fs := c.flagSet("scaler handsoff " + command)
@@ -180,13 +185,13 @@ func (c *cli) handsOff(args []string) error {
 		fs.BoolVar(&attested, "confirm-failed", false, "I verified in Azure that this request failed")
 	case "show", "release", "break-glass":
 	default:
-		return cliutil.Usagef(handsOffUsage)
+		return usage()
 	}
 	if err := c.parse(fs, args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return err
 		}
-		return cliutil.Usagef(handsOffUsage)
+		return usage()
 	}
 	supplied := false
 	fs.Visit(func(f *flag.Flag) {
@@ -195,10 +200,8 @@ func (c *cli) handsOff(args []string) error {
 		}
 	})
 	stdin := command == "set" || command == "release" || command == "break-glass"
-	output := json.NewEncoder(c.stdout)
-	var empty store.HandsOffStatus
 	if fs.NArg() != 0 || supplied && (wait <= 0 || !apply) || stdin && c.stdinTTY() || command == "repair" && version <= 0 || command == "settle-start" && (!attested || request == "") {
-		return printInventory(output, "final", "refused", empty, inventoryUsage, errors.New(handsOffUsage))
+		return usage()
 	}
 	ctx := context.Background()
 	st, err := openDrainAdmin(*dir)
@@ -223,9 +226,6 @@ func (c *cli) handsOff(args []string) error {
 			return inventoryFailure(output, "final", empty, errors.New("cannot read Azure with the configured sign-in"))
 		}
 		if err := settleStart(ctx, st, power, request, c.clockNow(), apply); err != nil {
-			if apply {
-				return printInventory(output, "final", "unknown", empty, inventoryUnknown, store.ErrUncertain)
-			}
 			return inventoryFailure(output, "final", empty, err)
 		}
 		if err := output.Encode(map[string]any{"format_version": 1, "phase": "final", "request_id": request, "outcome": "failed", "applied": apply}); err != nil {

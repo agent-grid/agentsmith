@@ -155,6 +155,10 @@ func (s *Store) RecordStart(ctx context.Context, r StartRequest, state, code str
 		if err := auditMCPAccess(ctx, tx, now, ActorCLI, "scaler_start_failed", map[string]any{"request_id": r.RequestID, "action_id": id}); err != nil {
 			return err
 		}
+		if err := tx.Commit(); err != nil {
+			return ErrUncertain
+		}
+		return nil
 	}
 	return tx.Commit()
 }

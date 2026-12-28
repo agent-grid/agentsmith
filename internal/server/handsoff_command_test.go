@@ -62,6 +62,7 @@ func TestExclusionCommand(t *testing.T) {
 		return last
 	}
 	run(5, "proof_refused", "set", strings.Replace(raw, digest, "short", 1), "--apply")
+	run(2, "refused", "set", raw, "--apply", "--wait", "invalid")
 	run(2, "refused", "set", strings.Replace(raw, `"version":0`, `"version":0,"version":1`, 1), "--apply")
 	run(6, "version_changed", "set", strings.Replace(raw, `"version":0`, `"version":1`, 1), "--apply")
 	run(1, "refused", "set", strings.Replace(raw, "owner", "scaler", 1), "--apply")
