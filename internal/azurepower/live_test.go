@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -41,8 +42,10 @@ func TestLive(t *testing.T) {
 	c.http.Transport, c.stops.Transport = liveLog{t, c.http.Transport}, liveLog{t, c.stops.Transport}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
+	sent := 0
 	stop := func(vm string) StopAnswer {
-		a := c.DeallocateOnce(ctx, vm, "00000000-0000-4000-8000-0123456789ab", func() bool { return true })
+		sent++
+		a := c.DeallocateOnce(ctx, vm, fmt.Sprintf("00000000-0000-4000-8000-%012d", sent), func() bool { return true })
 		t.Logf("stop: %v, reference usable: %t", a, a.Operation != "")
 		return a
 	}

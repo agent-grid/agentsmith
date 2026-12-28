@@ -95,6 +95,12 @@ func TestStopIsSentOnce(t *testing.T) {
 			w.Header().Set("x-ms-client-request-id", "")
 			reply(403, azureError("AuthorizationFailed"))(w, r)
 		}, open(CodeForbidden)},
+		"our id twice": {func(w http.ResponseWriter, r *http.Request) {
+			id := r.Header.Get("x-ms-client-request-id")
+			w.Header()["X-Ms-Client-Request-Id"] = []string{id, id}
+			reply(409, azureError("OperationNotAllowed"))(w, r)
+		}, open(CodeConflict)},
+		"locked, with another status":         {reply(403, azureError("ScopeLocked")), open(CodeForbidden)},
 		"no role, unreadable":                 {reply(403, `AuthorizationFailed`), open(CodeForbidden)},
 		"no role, for another request":        {another(403, azureError("AuthorizationFailed")), open(CodeForbidden)},
 		"that code with another status":       {reply(409, azureError("AuthorizationFailed")), open(CodeConflict)},
