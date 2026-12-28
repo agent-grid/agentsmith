@@ -48,7 +48,9 @@ const (
 	refusedGitHub   = "github_unreadable"
 	refusedJobGone  = "job_gone" // none of the jobs behind a start still waits for a runner
 	refusedInternal = "server_error"
-	refusedNoHold   = "no_hold" // nobody holds new jobs back from the machine
+	// The jobs that only their labels rule out are too many for one stop.
+	refusedTooMuch = "too_much_to_read"
+	refusedNoHold  = "no_hold" // nobody holds new jobs back from the machine
 )
 
 // refusedFellBack is the error of a start after which Azure turned the machine
@@ -601,7 +603,7 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 			return false, readAt, why, ctx.Err()
 		case errors.Is(err, errRuledOutReads):
 			// Not work_waits, which is tried again at once: the reads cost.
-			return false, readAt, scaler.Refusal{Reason: scaler.OffersUnknown}, nil
+			return false, readAt, scaler.Refusal{Reason: refusedTooMuch}, nil
 		case errors.Is(err, errNewRun):
 			return false, readAt, scaler.Refusal{Reason: scaler.WorkWaits}, nil
 		case timedOut || s.Now().Sub(readAt) > scalerSendAge-1500*time.Millisecond:

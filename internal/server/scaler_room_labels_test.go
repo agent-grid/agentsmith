@@ -24,6 +24,7 @@ type otherRepo struct {
 	pages  bool     // one run per page
 	down   bool
 	slow   time.Duration
+	spent  bool // no request is left after an answer
 	asked  int
 }
 
@@ -42,6 +43,11 @@ func (l *liveFixture) otherJob(labels string) *otherRepo {
 			}
 			o.asked++
 			l.e.advance(o.slow)
+			if o.spent {
+				w.Header().Set("X-RateLimit-Limit", "5000")
+				w.Header().Set("X-RateLimit-Remaining", "0")
+				w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(l.e.now().Add(time.Hour).Unix(), 10))
+			}
 			runs := []any{}
 			switch {
 			case o.down:
@@ -152,20 +158,12 @@ func TestScalerRoomLabelsRecheck(t *testing.T) {
 			})
 		}, scaler.WorkWaits},
 		"slow": {func(l *liveFixture, o *otherRepo) { o.slow = 2 * time.Second }, refusedGitHub},
-		"no budget left": {func(l *liveFixture, _ *otherRepo) {
-			l.hub(func() {
-				web := l.gh.stopRead
-				l.gh.stopRead = func(w http.ResponseWriter, r *http.Request) {
-					w.Header().Set("X-RateLimit-Limit", "5000")
-					w.Header().Set("X-RateLimit-Remaining", "0")
-					w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(l.e.now().Add(time.Hour).Unix(), 10))
-					web(w, r)
-				}
-			})
-		}, refusedGitHub},
-		"too many pages": {func(l *liveFixture, o *otherRepo) { o.runs, o.pages = ruledOutReads, true }, scaler.OffersUnknown},
+		// GitHub says so with the first answer from the other repository, so the
+		// budget must stop the reads there and not at those of acme/web.
+		"no budget left": {func(l *liveFixture, o *otherRepo) { o.spent = true }, refusedGitHub},
+		"too many pages": {func(l *liveFixture, o *otherRepo) { o.runs, o.pages = ruledOutReads, true }, refusedTooMuch},
 		"not readable":   {func(l *liveFixture, o *otherRepo) { o.down = true }, refusedGitHub},
-		"too much":       {func(l *liveFixture, o *otherRepo) { o.runs = ruledOutReads - 1 }, scaler.OffersUnknown},
+		"too much":       {func(l *liveFixture, o *otherRepo) { o.runs = ruledOutReads - 1 }, refusedTooMuch},
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := roomFixture(t)
@@ -178,6 +176,9 @@ func TestScalerRoomLabelsRecheck(t *testing.T) {
 			}
 			if o.asked > ruledOutReads {
 				t.Errorf("%d requests, at most %d are allowed", o.asked, ruledOutReads)
+			}
+			if name == "no budget left" && o.asked != 1 {
+				t.Errorf("%d requests, want none after the budget was gone", o.asked)
 			}
 			if name == "too much" { // the runs alone say so, and the next minute doesn't ask again
 				if l.minute(); o.asked != 2 {
