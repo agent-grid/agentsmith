@@ -299,6 +299,7 @@ type FleetSummary struct {
 type Burst struct {
 	Mode            string       `json:"mode"`
 	Wanted          int          `json:"wanted"`
+	Kept            int          `json:"kept,omitempty"`
 	Unserved        int          `json:"unserved"`
 	Reason          string       `json:"reason,omitempty"`
 	Groups          []BurstGroup `json:"groups"`
@@ -800,6 +801,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 	"burst": Obj(burstNoAgentSchema(map[string]Schema{
 		"mode":     Enum("dry_run: it only shows what it would start; no VM is created.", api.BurstDryRun),
 		"wanted":   Int("Cloud VMs the waiting jobs call for now, within the limits."),
+		"kept":     Int("Of wanted, VMs in no group: the last read of the queue may have missed waiting jobs, so wanted does not fall below the last recorded count, within the limits. Absent when 0."),
 		"unserved": Int("Overdue jobs a VM could take that a limit (reason) leaves waiting."),
 		"reason":   Enum("What holds wanted down for the whole fleet; absent when nothing does.", api.BurstReasonStale, api.BurstReasonHoursCap, api.BurstReasonSpendCap, api.BurstReasonMaxVMs),
 		"groups": Arr(Obj(map[string]Schema{

@@ -128,7 +128,7 @@ func viewRotation(t *testing.T, s *Server) (rotationView, api.Overview) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v := rotationView{Live: ov.Live.Waiting, Picture: ov.Waiting.Jobs, Queued: queued.Jobs, Called: ov.Burst.Wanted + ov.Burst.Unserved}
+	v := rotationView{Live: ov.Live.Waiting, Picture: ov.Waiting.Jobs, Queued: queued.Jobs, Called: ov.Burst.Wanted - ov.Burst.Kept + ov.Burst.Unserved}
 	// #648: no VM is called for a job that the last read did not see. Those
 	// are said beside the demand, and the two together never fall.
 	if e := ov.Burst.EarlierRead; e != nil && ov.Burst.Reason != api.BurstReasonStale {

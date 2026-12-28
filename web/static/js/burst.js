@@ -53,11 +53,13 @@ export function burstReason(g, b, set) {
 // says why). Then the VMs in all may be too many, and those of one row, or the
 // jobs that keep waiting, too many or too few.
 const unsure = b => !!(noAgentUnknownWords(b.no_agent_unknown) || oldListWords(b));
-const atMost = b => (!unsure(b) ? '' : b.wanted === 1 ? 'at most ' : 'up to ');
+const seen = b => b.wanted - (b.kept || 0);
+const atMost = b => (!unsure(b) ? '' : seen(b) === 1 ? 'at most ' : 'up to ');
 
-// startNow: how many VMs would start, for jobs that waited so long.
+// startNow: how many VMs would start, for jobs that waited so long. Those only
+// kept (burstWords) are for no job that was seen.
 const startNow = (b, st, long) => (st || b.reason === 'stale' ? 'How many cloud VMs would start now is not known: the list of waiting jobs is not up to date.'
-  : `If cloud VMs were turned on, ${b.wanted ? `${atMost(b)}${b.wanted} would start now for ${b.wanted === 1 ? 'a job that has' : 'jobs that have'} waited ${long}` : 'none would start now'}.`);
+  : `If cloud VMs were turned on, ${seen(b) ? `${atMost(b)}${seen(b)} would start now for ${seen(b) === 1 ? 'a job that has' : 'jobs that have'} waited ${long}` : 'none would start now'}.`);
 
 // burstWords is the panel in sentences: how many VMs would start, which goes
 // above the table, then what holds the rest back, a rough cost of the last 24
@@ -67,6 +69,7 @@ export function burstWords(b, set, st = null) {
   const held = heldBy(b.reason, b, set);
   if (b.unserved && held.length) out.push(`${unsure(b) ? 'About ' : ''}${plural(b.unserved, b.wanted ? 'more job' : 'job', b.wanted ? 'more jobs' : 'jobs')} would keep waiting, because ${
     b.reason === 'max_vms' ? 'of' : 'the last 24 hours would already have used up'} ${limitsOf(held)}. To change ${held.length > 1 ? 'them' : 'it'}, see ${held.map(x => x[1]).join(' and ')} above.`);
+  if (b.kept && b.reason !== 'stale' && !st) out.push(`The last read of the waiting jobs was not complete, so ${plural(b.kept, 'VM', 'VMs')} from the count before it would be kept until a complete read.`);
   const n = b.existing_no_agent || 0;
   if (n) out.push(`${plural(n, 'online runner', 'online runners')} without an AgentSmith agent ${n === 1 ? 'has' : 'have'} the labels listed under “Jobs that may use them”, so ${n === 1 ? 'it counts' : 'they count'} toward your limit of ${LIMIT.max_vms(set)[0]}.`);
   // A time without a record is unknown, so it is never told as part of the day.

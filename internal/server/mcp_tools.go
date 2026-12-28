@@ -301,7 +301,7 @@ func mcpBurst(b *api.BurstState) *mcp.Burst {
 	if b == nil {
 		return nil
 	}
-	out := &mcp.Burst{Mode: b.Mode, Wanted: b.Wanted, Unserved: b.Unserved, Reason: b.Reason, Groups: []mcp.BurstGroup{},
+	out := &mcp.Burst{Mode: b.Mode, Wanted: b.Wanted, Kept: b.Kept, Unserved: b.Unserved, Reason: b.Reason, Groups: []mcp.BurstGroup{},
 		PeakVMs24h: b.Day.PeakVMs, PeakUnserved24h: b.Day.PeakUnserved, VMHours24h: b.Day.VMHours, HoursCovered24h: b.Day.HoursCovered,
 		USD24h: b.Day.USD, MaxUSDPerDay: b.MaxUSDPerDay, EarlierRead: mcpEarlierRead(b.EarlierRead),
 		ExistingNoAgent: b.ExistingNoAgent, NoAgentRead: mcpNoAgent(b.NoAgentRead)}

@@ -75,6 +75,10 @@ type BurstState struct {
 	Mode   string    `json:"mode"`
 	AsOf   time.Time `json:"as_of"`
 	Wanted int       `json:"wanted"` // VMs the waiting jobs call for now, within the limits
+	// Kept: of Wanted, the VMs in no group. The last read of the queue may have
+	// missed waiting jobs (store.QueueHoldsStops), so Wanted does not fall below
+	// the last recorded decision, within the limits.
+	Kept int `json:"kept,omitempty"`
 	// Unserved: overdue jobs a VM could take that a limit (Reason) leaves waiting.
 	Unserved int    `json:"unserved"`
 	Reason   string `json:"reason,omitempty"` // what holds Wanted down fleet-wide: stale, hours_cap, spend_cap or max_vms

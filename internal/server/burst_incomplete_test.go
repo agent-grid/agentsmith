@@ -1,0 +1,116 @@
+package server
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/store"
+)
+
+// While the last read may have missed waiting jobs, the on-demand decision
+// gives no VM up (#658): it stays at the last recorded count until a read is
+// complete, across reads, and says what it keeps.
+func TestBurstGivesNoVMUpOnAnIncompleteRead(t *testing.T) {
+	// start has three overdue jobs, a VM each, and then two of them started.
+	start := func(t *testing.T) *queueEnv {
+		e := newQueueEnv(t, "acme/web")
+		e.appPace()
+		b := burstDryRun()
+		b.Pools = []api.BurstPool{{Repos: []string{"acme/web"}, Group: "ci", Labels: []string{"self-hosted", "linux", "big"}}}
+		if err := e.s.Store.PutSetting(t.Context(), store.SettingBurst, b); err != nil {
+			t.Fatal(err)
+		}
+		var runs []*hubRun
+		for i := range 3 {
+			runs = append(runs, e.hub.add("acme/web", int64(i+1), e.t0.Add(-20*time.Minute), "queued", b.Pools[0].Labels, "queued"))
+		}
+		e.full()
+		e.read(time.Minute)
+		e.wants(3, 0, "")
+		e.hub.start(runs[0], 0, e.now.Add(time.Second))
+		e.hub.start(runs[1], 0, e.now.Add(time.Second))
+		return e
+	}
+	t.Run("complete", func(t *testing.T) {
+		e := start(t)
+		e.read(2 * time.Minute)
+		e.wants(1, 0, "")
+	})
+	t.Run("a run whose jobs were not read", func(t *testing.T) {
+		e := start(t)
+		for i := range 130 { // more than two reads reach
+			e.hub.add("acme/web", int64(100+i), e.now.Add(time.Second), "queued", selfHosted, "queued")
+		}
+		for at := 2 * time.Minute; at <= 3*time.Minute; at += time.Minute {
+			e.read(at)
+			if q := e.status().Queue; q.RunsUnread == 0 {
+				t.Fatalf("every run was read: %+v", q)
+			}
+			// At first the two that started may be among the runs not read.
+			if b := e.burst(); b.Wanted != 3 || b.Kept == 0 {
+				t.Fatalf("at %s: %+v", at, b)
+			}
+		}
+		for at := 4 * time.Minute; e.holds() != ""; at += time.Minute {
+			if at > 10*time.Minute {
+				t.Fatal("the reads never got to every run")
+			}
+			e.read(at)
+		}
+		e.wants(1, 0, "")
+	})
+	t.Run("a list that was cut", func(t *testing.T) {
+		e := start(t)
+		e.hub.edit(func() { e.hub.morePages = true })
+		e.read(2 * time.Minute)
+		if q := e.status().Queue; !q.ListCapped || q.RunsUnread != 0 {
+			t.Fatalf("the list is whole: %+v", q)
+		}
+		e.wants(3, 2, "")
+	})
+	t.Run("a list that was skipped", func(t *testing.T) {
+		e := start(t)
+		// A second repository is watched, and the lists of the first take over
+		// half of the read's time.
+		if err := e.s.Store.PutSetting(t.Context(), store.SettingWatchedRepos, []string{"acme/web", "acme/zoo"}); err != nil {
+			t.Fatal(err)
+		}
+		e.hub.edit(func() {
+			e.hub.paths = nil
+			e.hub.gate = func(p string) {
+				if p == "/repos/acme/web/actions/runs" {
+					e.pass(7 * time.Second)
+				}
+			}
+		})
+		e.read(2 * time.Minute)
+		if q := e.status().Queue; !q.ListCapped || q.RunsUnread != 0 || slices.ContainsFunc(e.hub.paths, func(p string) bool { return strings.HasPrefix(p, "/repos/acme/zoo/") }) {
+			t.Fatalf("the second list was not skipped: %+v, %q", q, e.hub.paths)
+		}
+		e.wants(3, 2, "")
+	})
+	t.Run("stale", func(t *testing.T) {
+		e := start(t)
+		e.now = e.now.Add(store.QueueStaleAfter + time.Second)
+		e.wants(3, 3, api.BurstReasonStale)
+	})
+}
+
+func (e *queueEnv) burst() *api.BurstState {
+	e.Helper()
+	ov, err := e.s.computeOverview(e.Context(), "1h", time.Hour)
+	if err != nil || ov.Burst == nil {
+		e.Fatalf("no decision: %v", err)
+	}
+	return ov.Burst
+}
+
+func (e *queueEnv) wants(wanted, kept int, reason string) {
+	e.Helper()
+	if b := e.burst(); b.Wanted != wanted || b.Kept != kept || b.Reason != reason {
+		e.Fatalf("burst %+v, want %d with %d kept, reason %q", b, wanted, kept, reason)
+	}
+}
