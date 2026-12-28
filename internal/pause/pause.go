@@ -66,9 +66,8 @@ type answer struct {
 }
 
 type runnerAnswer struct {
-	ID       int64  `json:"id"`
-	State    string `json:"state"`
-	Accepted string `json:"accepted,omitempty"` // log.go; empty when that log was not read
+	ID    int64  `json:"id"`
+	State string `json:"state"`
 }
 
 // Codes, by what they are about.
