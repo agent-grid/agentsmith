@@ -103,6 +103,13 @@ func (s *Store) RecordStart(ctx context.Context, r StartRequest, state, code str
 	if r.State == StartSending {
 		expected = ""
 	}
+	// A poll of the operation alone says nothing about VM power. Keep
+	// the last observation for display and accounting, but only r.Power
+	// can supply fresh VM evidence for the decisions below.
+	lastPower := r.Power
+	if lastPower == "" {
+		lastPower = r.previousPower
+	}
 	err = tx.QueryRowContext(ctx, `UPDATE scaler_actions SET start_state=?,start_operation=?,start_op_end=COALESCE(NULLIF(?,0),start_op_end),error=?,
  start_power_since=CASE WHEN start_power=? THEN start_power_since ELSE ? END, start_power=?,
  stage=CASE WHEN ?='starting' THEN 'starting' ELSE stage END,
@@ -110,7 +117,7 @@ func (s *Store) RecordStart(ctx context.Context, r StartRequest, state, code str
  WHERE action='start' AND kind='auto' AND start_request<>'' AND start_request=? AND start_state=? AND start_operation=?
  AND start_power=? AND start_power_since=?
  AND ended_at=0 AND confirmed_at=0 RETURNING id`, state, r.Operation, operationTime(over), code,
-		r.Power, Unix(now), r.Power, r.Power,
+		lastPower, Unix(now), lastPower, r.Power,
 		state == StartUnknown || state == StartRunning || state == StartFailed && r.Power != "deallocated" && r.Power != "running",
 		Unix(now.Add(-scaler.StartTimeout)), r.RequestID, r.State, expected, r.previousPower, r.PowerSince).Scan(&id)
 	if err != nil {

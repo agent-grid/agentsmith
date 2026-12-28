@@ -334,6 +334,33 @@ func TestHandsoffOpen(t *testing.T) {
 	}
 }
 
+// An earlier off reading cannot settle a later operation failure.
+func TestStartPollNeedsFreshOff(t *testing.T) {
+	s, p, now := controlled(t)
+	ctx := t.Context()
+	a := api.ScalerAction{Action: "start", MachineID: "m1", AzureID: "vm-1", At: now, Takes: []string{"1"}}
+	if err := s.SendScalerAction(ctx, now, &a, ScalerCheck{HandsOffVersion: p.Version}); err != nil {
+		t.Fatal(err)
+	}
+	r := StartRequest{RequestID: a.RequestID, State: StartSending, Power: "deallocated"}
+	if err := s.RecordStart(ctx, r, StartUnknown, "", now, time.Time{}, false); err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.PendingStart(ctx, a.RequestID)
+	if err != nil || r.previousPower != "deallocated" {
+		t.Fatal(r, err)
+	}
+	r.Power = "" // this poll has no new observation
+	later := now.Add(time.Minute)
+	if err := s.RecordStart(ctx, r, StartFailed, "operation_failed", later, later, false); err != nil {
+		t.Fatal(err)
+	}
+	r, err = s.PendingStart(ctx, a.RequestID)
+	if err != nil || r.State != StartFailed || r.Power != "deallocated" || r.PowerSince != now.Unix() {
+		t.Fatal("lost pending failure or earlier observation", r, err)
+	}
+}
+
 func TestHandsoffRepair(t *testing.T) {
 	s, p, set, now := handsoffFixture(t)
 	ctx := t.Context()
