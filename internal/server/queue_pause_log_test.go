@@ -215,6 +215,22 @@ func TestQueuePauseEndsWithItsCredential(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.now = e.t0.Add(3 * time.Minute)
+	exec := func(q string) {
+		t.Helper()
+		if _, err := e.s.Store.DB.ExecContext(t.Context(), q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, key := range []string{"github_queue_lists", "github_queue"} { // a write that fails loses no line
+		exec(`CREATE TRIGGER no_write BEFORE UPDATE ON state WHEN NEW.key = '` + key + `' BEGIN SELECT RAISE(ABORT, 'full'); END`)
+		if _, err := e.s.pollCycle(t.Context()); err == nil {
+			t.Fatalf("the write of %s did not fail", key)
+		}
+		exec(`DROP TRIGGER no_write`)
+		if lines := pauseLines(t, logs); len(lines) != 1 {
+			t.Fatalf("%s: before it is stored: %q", key, lines)
+		}
+	}
 	e.full() // takes it up
 	if q := e.status().Queue; q.PauseReason != "" || q.PausedUntil != nil || q.PausedSince != nil {
 		t.Fatalf("with another credential: %+v", q)
@@ -227,6 +243,23 @@ func TestQueuePauseEndsWithItsCredential(t *testing.T) {
 	lines := pauseLines(t, logs)
 	if len(lines) != 3 || lines[1] != `no longer paused" reason=github_retry paused_s=60` || !strings.HasPrefix(lines[2], `paused" reason=github_retry`) {
 		t.Errorf("%q", lines)
+	}
+}
+
+// Before the first full sync with a credential the summary says so, and also
+// that the fast read is paused.
+func TestQueuePauseBeforeFirstSync(t *testing.T) {
+	now := time.Date(2026, 1, 2, 16, 0, 0, 0, time.UTC)
+	until := now.Add(9 * time.Minute)
+	q := &api.QueueRead{IntervalS: 60, ReadAt: &now, NeverSynced: true, PauseReason: api.GitHubPauseRetry, PausedUntil: &until}
+	it := queueReadStale(api.GitHubStatus{Queue: q}, now)
+	if it == nil || !strings.HasPrefix(it.Summary, "No full GitHub sync has succeeded yet") ||
+		!strings.HasSuffix(it.Summary, " is paused until 16:09 UTC (github_retry).") || it.Evidence.PauseReason != api.GitHubPauseRetry {
+		t.Errorf("paused: %+v", it)
+	}
+	q.PauseReason, q.PausedUntil, q.Failed = "", nil, true
+	if it = queueReadStale(api.GitHubStatus{Queue: q}, now); it == nil || strings.Contains(it.Summary, "paused") || !strings.HasSuffix(it.Summary, "until one does.") {
+		t.Errorf("not paused: %+v", it)
 	}
 }
 
