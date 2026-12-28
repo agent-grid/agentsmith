@@ -34,6 +34,11 @@ type fake struct {
 	hold   bool
 	audit  []string
 	timers map[string]time.Duration // when each is due
+	logs   map[int]string           // of the listeners, by pid
+	out    strings.Builder          // what the command logs
+
+	still   time.Duration // since when anything is stopped or frozen without a seal
+	longest time.Duration // that this has lasted
 
 	gateSum string
 	closed  map[string]bool // ids for which local work is blocked
@@ -66,7 +71,7 @@ func newFake(t *testing.T) *fake {
 			"runner":     {UID: runnerID, Groups: []string{"runner", "systemd-journal"}},
 			"agentsmith": {UID: 998, Groups: []string{"agentsmith"}, Sudo: true},
 		},
-		timers: map[string]time.Duration{}, closed: map[string]bool{}, gateSum: "sum-1",
+		timers: map[string]time.Duration{}, logs: map[int]string{}, closed: map[string]bool{}, gateSum: "sum-1",
 		fail: map[string]error{}, id: strings.Repeat("a", 32), pid: 100,
 	}
 	key := func() ed25519.PrivateKey {
@@ -111,7 +116,7 @@ func (f *fake) run(service string) {
 	}
 	launcher := in(1, "/usr/bin/bash")
 	node := in(launcher.PID, root+"/externals.2.330.0/node20/bin/node")
-	in(node.PID, root+"/bin.2.330.0/Runner.Listener")
+	f.logs[in(node.PID, root+"/bin.2.330.0/Runner.Listener").PID] = logFree
 	f.units[service] = unit{Active: "active", Sub: "running", User: "runner", Main: launcher.PID, Cgroup: cgroup}
 }
 
@@ -136,10 +141,31 @@ func (f *fake) listener(service string) proc {
 	return proc{}
 }
 
-// spawn lets the listener start a child, which it can only do while it runs.
+const (
+	logAt    = "2026-01-02 03:04:05Z"
+	logFree  = "[" + logAt + " INFO Terminal] WRITE LINE: " + logAt + ": Listening for Jobs\n"
+	logTaken = "[" + logAt + " INFO JobDispatcher] Job request 7 for plan 1-2 job 3-4 received.\n"
+	logOver  = "[" + logAt + " INFO BrokerMessageListener] Received job status event. JobState: Online\n"
+)
+
+// awake tells whether the listener can do anything.
+func (f *fake) awake(l proc) bool { return l.PID != 0 && !l.Stopped && !f.ice[l.Cgroup] }
+
+// accept lets the listener take a job whose worker is not there yet.
+func (f *fake) accept(service string) {
+	if l := f.listener(service); f.awake(l) {
+		f.logs[l.PID] += logTaken
+	}
+}
+
+func (f *fake) took(service string) bool {
+	return strings.HasSuffix(f.logs[f.listener(service).PID], logTaken)
+}
+
+// spawn lets the listener start a child.
 func (f *fake) spawn(service, exe string) {
 	l := f.listener(service)
-	if l.PID == 0 || l.Stopped || f.ice[l.Cgroup] {
+	if !f.awake(l) {
 		return
 	}
 	f.add(proc{Parent: l.PID, UIDs: l.UIDs, Groups: l.Groups, Exe: strings.TrimSuffix(l.Exe, "Runner.Listener") + exe, Cgroup: l.Cgroup})
@@ -184,7 +210,32 @@ func (f *fake) crashes(do func()) (crashed bool) {
 }
 
 func (f *fake) engine() *engine {
-	return &engine{sys: f, log: slog.New(slog.DiscardHandler)}
+	return &engine{sys: f, log: slog.New(slog.NewTextHandler(&f.out, nil))}
+}
+
+// pass lets time pass. The timers that are due meanwhile run.
+func (f *fake) pass(d time.Duration) {
+	f.t.Helper()
+	for end := f.up + d; ; {
+		next := ""
+		for id, due := range f.timers {
+			if due <= end && (next == "" || due < f.timers[next]) {
+				next = id
+			}
+		}
+		if next == "" {
+			left := max(0, end-f.up) // a try may have taken longer
+			f.now, f.up = f.now.Add(left), f.up+left
+			return
+		}
+		if due := f.timers[next]; due > f.up {
+			f.now, f.up = f.now.Add(due-f.up), due
+		}
+		f.engine().expire(next)
+		if _, ok := f.timers[next]; ok {
+			f.timers[next] = f.up + retryEvery
+		}
+	}
 }
 
 // fire lets the time pass until no timer is left.
@@ -194,13 +245,7 @@ func (f *fake) fire() {
 		if n > 20 {
 			f.t.Fatalf("a timer never ends: %v", f.timers)
 		}
-		for id, due := range f.timers {
-			if due > f.up {
-				f.now, f.up = f.now.Add(due-f.up), due
-			}
-			f.timers[id] = f.up + retryEvery
-			f.engine().expire(id)
-		}
+		f.pass(pauseFor)
 	}
 }
 
@@ -258,9 +303,13 @@ func (f *fake) want(a answer, state, code string) {
 	}
 }
 
-// works fails the test unless nothing is left of any pause.
+// works fails the test unless nothing is left of any pause, and nothing was
+// still for 5 minutes without a seal.
 func (f *fake) works(when string) {
 	f.t.Helper()
+	if f.longest >= 5*time.Minute {
+		f.t.Fatalf("%s: stopped or frozen for %v without a seal", when, f.longest)
+	}
 	for _, p := range f.procs {
 		if p.Stopped {
 			f.t.Fatalf("%s: a process is still stopped: %+v", when, p)
@@ -284,13 +333,16 @@ func (f *fake) runs(when string) {
 	}
 }
 
-// still fails the test unless both runners are frozen, idle and stopped.
-func (f *fake) still(when string) {
+// frozen fails the test unless both runners are frozen, idle and stopped.
+func (f *fake) frozen(when string) {
 	f.t.Helper()
 	for _, s := range []string{serviceA, serviceB} {
 		l := f.listener(s)
 		if !l.Stopped || !f.ice[l.Cgroup] {
 			f.t.Fatalf("%s: %s is not frozen", when, s)
+		}
+		if f.took(s) {
+			f.t.Fatalf("%s: %s is frozen with a job that it took", when, s)
 		}
 	}
 	for _, p := range f.procs {
@@ -304,13 +356,27 @@ func (f *fake) still(when string) {
 
 func (f *fake) step(call string) error {
 	f.steps = append(f.steps, call)
+	f.note()
 	if f.hook != nil {
 		f.hook(len(f.steps), call)
+		f.note()
 	}
 	if !f.locked && call != "Lock" {
 		f.t.Fatalf("%s without the lock", call)
 	}
 	return f.fail[call]
+}
+
+// note keeps the longest time that anything was still without a seal.
+func (f *fake) note() {
+	still := len(f.ice) > 0
+	for _, p := range f.procs {
+		still = still || p.Stopped
+	}
+	if !still || strings.Contains(string(f.state), `"state":"sealed"`) {
+		f.still = f.up
+	}
+	f.longest = max(f.longest, f.up-f.still)
 }
 
 func (f *fake) Boot() string                   { return f.boot }
@@ -380,9 +446,23 @@ func (f *fake) Account(name string, gids []int) (account, error) {
 	return a, err
 }
 
+func (f *fake) Log(listener proc) ([]byte, error) {
+	if err := f.step("Log"); err != nil {
+		return nil, err
+	}
+	log, ok := f.logs[listener.PID]
+	if !ok {
+		return nil, errors.New("no log")
+	}
+	return []byte(log), nil
+}
+
 func (f *fake) Freeze(service string) error {
 	if err := f.step("Freeze"); err != nil {
 		return err
+	}
+	if f.took(service) {
+		f.t.Fatal("a listener is frozen that has just taken a job")
 	}
 	u := f.units[service]
 	if u.Active != "active" {

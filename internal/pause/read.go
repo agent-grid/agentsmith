@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -237,6 +238,45 @@ func unitObject(name string) string {
 		}
 	}
 	return b.String()
+}
+
+// What a listener writes when it takes a job or is about to, and when it has
+// none any more: at its start, once the end of a job was reported, and when
+// GitHub did not give it the job after all. This is from the runner's source, in
+// six versions from 2.320.0 to 2.339.1. What follows these words can be
+// anybody's text, such as the name of a job, so they count at their place only.
+const stamp = `[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}Z`
+
+var (
+	takenRE = regexp.MustCompile(`^\[` + stamp + ` [A-Z ]{4} (?:` +
+		`(?:Broker)?MessageListener\] (?:Acknowledging runner request '|Received job status event\. JobState: Busy$)|` +
+		`Runner\] Received job message of length |` +
+		`JobDispatcher\] Job request [0-9]+ for plan |` +
+		`Terminal\] WRITE LINE: ` + stamp + `: Running job: )`)
+	freeRE = regexp.MustCompile(`^\[` + stamp + ` [A-Z ]{4} (?:` +
+		`(?:Broker)?MessageListener\] Received job status event\. JobState: Online$|` +
+		`Runner\] (?:Skipping message Job\. |Caught exception from acquiring job message: )|` +
+		`Terminal\] WRITE LINE: ` + stamp + `: Listening for Jobs$)`)
+)
+
+// lastEntry tells from the last of these lines whether a listener has a job.
+// A line that is not finished may be one of them, so it leaves that open.
+func lastEntry(log []byte) string {
+	if !bytes.HasSuffix(log, []byte("\n")) {
+		return acceptedUnknown
+	}
+	for len(log) > 0 {
+		log = log[:len(log)-1]
+		start := bytes.LastIndexByte(log, '\n') + 1
+		switch line := log[start:]; {
+		case takenRE.Match(line):
+			return acceptedYes
+		case freeRE.Match(line):
+			return acceptedNo
+		}
+		log = log[:start]
+	}
+	return acceptedUnknown
 }
 
 // parseSudo reads `sudo -l -U`. Only a clear no counts as one.

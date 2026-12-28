@@ -7,7 +7,7 @@ import "time"
 type system interface {
 	Boot() string // runner.BootHash; the boot id itself stays on the machine
 	Now() time.Time
-	Uptime() (time.Duration, error)
+	Uptime() (time.Duration, error) // since boot, with the time asleep; no change of the date moves it
 	Sleep(time.Duration)
 
 	Owner() (owner, error)           // the owner's file as it is now; any doubt is an error
@@ -16,6 +16,7 @@ type system interface {
 	Frozen(cgroup string) (bool, error)
 	Condition(service string) error // nil if systemd starts the service only without the hold
 	Account(name string, gids []int) (account, error)
+	Log(listener proc) ([]byte, error) // the end of the log that it writes, in whole lines
 
 	Pin(pid int) (pinned, error)
 	Freeze(service string) error

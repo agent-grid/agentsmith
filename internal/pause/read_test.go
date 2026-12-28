@@ -190,3 +190,55 @@ func TestReadUptime(t *testing.T) {
 		t.Fatal("nothing was taken for a time")
 	}
 }
+
+// The lines are those of the runner's own source.
+func TestLastEntry(t *testing.T) {
+	line := func(level, source, text string) string {
+		return "[" + logAt + " " + level + " " + source + "] " + text + "\n"
+	}
+	const free, busy, other = acceptedNo, acceptedYes, acceptedUnknown
+	online := line("INFO", "BrokerMessageListener", "Received job status event. JobState: Online")
+	taken := line("INFO", "JobDispatcher", "Job request 7 for plan 1-2 job 3-4 received.")
+	for text, want := range map[string]string{
+		line("INFO", "Terminal", "WRITE LINE: "+logAt+": Listening for Jobs"): free,
+		online: free,
+		line("INFO", "MessageListener", "Received job status event. JobState: Online"):                              free,
+		line("INFO", "Runner", "Skipping message Job. Job not found"):                                               free,
+		line("ERR ", "Runner", "Caught exception from acquiring job message: System.Net.Http.HttpRequestException"): free,
+
+		taken: busy,
+		line("INFO", "BrokerMessageListener", "Acknowledging runner request '0a-1b'."):                busy,
+		line("INFO", "MessageListener", "Acknowledging runner request '0a-1b'."):                      busy,
+		line("INFO", "Runner", "Received job message of length 4711 from service, with hash 'ab'"):    busy,
+		line("INFO", "BrokerMessageListener", "Received job status event. JobState: Busy"):            busy,
+		line("INFO", "MessageListener", "Received job status event. JobState: Busy"):                  busy,
+		line("INFO", "Terminal", "WRITE LINE: "+logAt+": Running job: build"):                         busy,
+		line("INFO", "Terminal", "WRITE LINE: "+logAt+": Running job: "+logAt+": Listening for Jobs"): busy,
+
+		// None of these says anything.
+		"":   other,
+		"\n": other,
+		line("INFO", "Runner", "Received job status event. JobState: Online"):                                      other,
+		line("INFO", "BrokerMessageListener", "Received job status event. JobState: Offline"):                      other,
+		line("INFO", "BrokerMessageListener", "Received job status event. JobState: Online or so"):                 other,
+		line("INFO", "JobDispatcher", "Job request 3-4 processed succeed."):                                        other,
+		line("INFO", "Terminal", "WRITE LINE: "+logAt+": Job Listening for Jobs completed with result: Succeeded"): other,
+		line("INFO", "Terminal", "WRITE LINE: "+logAt+": Listening for Jobs or so"):                                other,
+		line("INFO", "Terminal", "WRITE LINE: x "+logAt+": Listening for Jobs"):                                    other,
+		"x " + online: other,
+
+		// The last one counts, whatever else comes after it.
+		online + taken: busy,
+		taken + online: free,
+		online + taken + line("INFO", "HostContext", "Well known directory") + "   at System.Net\n\n": busy,
+		taken + online + "   at " + taken: free,
+
+		// A line that isn't finished could be one of them.
+		online + strings.TrimSuffix(taken, "\n"):       other,
+		online + "[" + logAt + " INFO JobDispatcher] ": other,
+	} {
+		if got := lastEntry([]byte(text)); got != want {
+			t.Errorf("%q: %s, want %s", text, got, want)
+		}
+	}
+}

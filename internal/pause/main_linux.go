@@ -2,6 +2,7 @@ package pause
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -41,7 +42,8 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case os.Geteuid() != 0:
 		a = e.finish("", answer{}, refuse(codeNotRoot))
 	case len(args) == 0:
-		a = e.serve(readInput(stdin))
+		input, _ := within(inputTime, func() ([]byte, error) { return io.ReadAll(io.LimitReader(stdin, maxInput+1)) })
+		a = e.serve(input) // the lock is taken only now
 	default:
 		a = e.expire(args[1])
 	}
@@ -51,18 +53,21 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return cliutil.OK
 }
 
-// readInput waits for a request only so long, and before the lock is taken.
-func readInput(stdin io.Reader) []byte {
-	read := make(chan []byte, 1)
+// within reads something that may never come. What still waits after that time
+// is left behind, and ends with the program.
+func within(limit time.Duration, read func() ([]byte, error)) ([]byte, error) {
+	var data []byte
+	var err error
+	done := make(chan struct{})
 	go func() {
-		data, _ := io.ReadAll(io.LimitReader(stdin, maxInput+1))
-		read <- data
+		defer close(done)
+		data, err = read()
 	}()
 	select {
-	case data := <-read:
-		return data
-	case <-time.After(inputTime):
-		return nil
+	case <-done:
+		return data, err
+	case <-time.After(limit):
+		return nil, errors.New("no answer in time")
 	}
 }
 

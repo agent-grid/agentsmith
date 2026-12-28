@@ -12,11 +12,14 @@ import (
 	"time"
 )
 
+// GitHub gives a job up 10 minutes after a runner accepted it, if the runner
+// is frozen since. After about 5 it no longer shows that runner as busy. So
+// before a seal, nothing stays frozen for 5 minutes.
 const (
-	pauseFor   = 4 * time.Minute  // then the timer ends a pause that is not sealed
-	sealMargin = time.Minute      // a seal needs this much of it left
-	retryEvery = 15 * time.Second // between two tries of the timer
-	settleTime = 5 * time.Second  // for a stop, a freeze or a thaw to show
+	pauseFor   = 4 * time.Minute                // then the timer ends a pause that is not sealed
+	sealWithin = 3*time.Minute + 30*time.Second // of the first stop
+	retryEvery = 5 * time.Second                // between two tries of the timer
+	settleTime = 5 * time.Second                // for a stop, a freeze or a thaw to show
 	pollEvery  = 100 * time.Millisecond
 )
 
@@ -44,6 +47,7 @@ type pause struct {
 	GateSum string   `json:"gate_sum"` // of the owner's program, SHA-256
 	Runners []record `json:"runners"`
 	Until   int64    `json:"until"`            // when the timer ends it, in seconds since boot
+	Since   int64    `json:"since,omitempty"`  // when the first listener was stopped, in the same seconds; 0 if none is
 	Code    string   `json:"code,omitempty"`   // why the last try to end it failed
 	Runner  int64    `json:"runner,omitempty"` // which one that was about
 }
@@ -114,12 +118,24 @@ func (e *engine) locked(what string, do func() error) answer {
 		if a.Runners = runners; err == nil {
 			err = wrong
 		}
-		if up, upErr := e.sys.Uptime(); upErr == nil && p.State == statePaused && p.Boot == e.boot {
-			a.ThawIn = max(0, p.Until-int64(up.Seconds()))
+		up, noTime := e.sys.Uptime()
+		if noTime != nil && err == nil {
+			err = refuse(codeSystem).because(noTime)
+		}
+		if noTime == nil && p.Boot == e.boot {
+			if p.Since != 0 {
+				a.FrozenFor = int64(p.age(up).Seconds()) + 1
+			}
+			if p.State == statePaused {
+				a.ThawIn = max(0, p.Until-int64(up.Seconds()))
+			}
 		}
 	}
 	return e.finish(what, a, err)
 }
+
+// age is how long ago the first listener was stopped, or up to a second more.
+func (p pause) age(up time.Duration) time.Duration { return up - time.Duration(p.Since)*time.Second }
 
 func (e *engine) finish(what string, a answer, err error) answer {
 	a.V, a.At = 1, e.sys.Now().UTC().Truncate(time.Second)
@@ -127,10 +143,18 @@ func (e *engine) finish(what string, a answer, err error) answer {
 	if err != nil && !errors.As(err, &r) {
 		r = refuse(codeSystem).because(err)
 	}
+	line := []any{"do", what, "id", a.ID, "state", a.State}
+	if a.FrozenFor != 0 {
+		line = append(line, "frozen_for", a.FrozenFor)
+	}
 	if r != nil {
 		a.Code, a.Runner = r.code, r.runner
+		line = append(line, "code", r.code, "runner", r.runner)
+		if r.cause != nil {
+			line = append(line, "cause", r.cause.Error())
+		}
 	}
-	e.log.Info("pause", "do", what, "id", a.ID, "state", a.State, "code", a.Code, "runner", a.Runner)
+	e.log.Info("pause", line...)
 	return a
 }
 
@@ -296,6 +320,11 @@ func (e *engine) pause(o owner, id string) error {
 	if seen.stray != nil {
 		return seen.stray
 	}
+	for i, r := range p.Runners {
+		if _, err := e.accepted(seen.runners[i], r); err != nil {
+			return err.of(r.ID)
+		}
+	}
 	if p.GateSum, err = e.sys.GateSum(o.Gate); err != nil {
 		return refuse(codeGate).because(err)
 	}
@@ -321,10 +350,21 @@ func (e *engine) pause(o owner, id string) error {
 }
 
 // apply blocks new local work, stops every listener and freezes its service.
-// A stopped listener starts no job, so what is seen after the stop is still
-// so when the freeze takes effect, and after the freeze it is looked at again.
+// A stopped listener takes and starts no job, so what is seen after the stop
+// is still so when the freeze takes effect, and after the freeze it is looked
+// at again.
 func (e *engine) apply(p pause) error {
 	if err := e.ask(p, "close"); err != nil {
+		return err
+	}
+	// The time comes before the first stop: whatever happens from here on, the
+	// state never says that a runner has been frozen for less than it was.
+	up, err := e.sys.Uptime()
+	if err != nil {
+		return refuse(codeSystem).because(err)
+	}
+	p.Since = int64(up.Seconds())
+	if err := e.put(p); err != nil {
 		return err
 	}
 	for _, r := range p.Runners {
@@ -387,7 +427,7 @@ func (e *engine) confirm(p pause) error {
 	if err != nil {
 		return refuse(codeSystem).because(err)
 	}
-	if p.Until-int64(up.Seconds()) < int64(sealMargin.Seconds()) {
+	if p.age(up) > sealWithin {
 		return refuse(codeTooLate)
 	}
 	// The hold comes first. If all stops here, no runner starts after a
@@ -480,7 +520,11 @@ func (e *engine) end(byOperator bool) error {
 		try(refuse(codeState).because(unhold))
 	}
 	if p.Boot == e.boot { // the recorded processes are of that boot
-		try(e.unfreeze(p))
+		if no := e.unfreeze(p); no != nil {
+			try(no)
+		} else {
+			p.Since = 0
+		}
 	}
 	if unhold == nil { // with it, systemd would only keep them back again
 		try(e.startKept(p))
@@ -620,6 +664,8 @@ func (e *engine) await(p pause, frozen bool) error {
 			}
 			if !procs[2].Stopped || seen.runners[i].frozen != frozen {
 				late = r.ID
+			} else if _, err := e.accepted(seen.runners[i], r); err != nil {
+				return err.of(r.ID)
 			}
 		}
 		if late == 0 {

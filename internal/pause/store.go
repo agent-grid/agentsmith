@@ -10,6 +10,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -170,4 +172,52 @@ func readOwned(trust config.Trust, name string, max int64) ([]byte, error) {
 	}
 	defer f.Close()
 	return io.ReadAll(f)
+}
+
+// maxLog is how much of a listener's log is read. The runner begins a new file
+// after 8 MB.
+const maxLog = 8 << 20
+
+var logRE = regexp.MustCompile(`^(/.+)/_diag/Runner_[0-9]{8}-[0-9]{6}-utc\.log$`)
+
+// readLog reads the end of the log that a listener has open. The runner's
+// account owns the file and the folders above it. So the file is found and
+// opened through the process itself, in /proc: no name and no link that this
+// account can change leads anywhere, and it must be a plain file.
+func readLog(procfs string, listener proc) ([]byte, error) {
+	exe := listenerRE.FindStringSubmatch(listener.Exe)
+	dir := filepath.Join(procfs, strconv.Itoa(listener.PID), "fd")
+	open, err := os.ReadDir(dir)
+	if exe == nil || err != nil {
+		return nil, errors.New("the listener's open files can't be read")
+	}
+	var logs []string
+	for _, o := range open {
+		file := filepath.Join(dir, o.Name())
+		to, _ := os.Readlink(file)
+		if m := logRE.FindStringSubmatch(to); m != nil && m[1] == exe[1] {
+			logs = append(logs, file)
+		}
+	}
+	if len(logs) != 1 {
+		return nil, fmt.Errorf("the listener has %d logs open", len(logs))
+	}
+	f, err := os.OpenFile(logs[0], os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOCTTY, 0)
+	if err != nil {
+		return nil, errors.New("the listener's log can't be opened")
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, errors.New("the listener's log is not a file")
+	}
+	from := max(0, info.Size()-maxLog)
+	data, err := io.ReadAll(io.NewSectionReader(f, from, maxLog))
+	if err != nil {
+		return nil, errors.New("the listener's log can't be read")
+	}
+	if from > 0 { // that is in the middle of a line
+		_, data, _ = bytes.Cut(data, []byte("\n"))
+	}
+	return data, nil
 }

@@ -47,6 +47,15 @@ const (
 	runnerOther   = "other"
 )
 
+// Whether the log of a listener shows a job that it has taken and not
+// finished. The runner's account can write to that log, so a yes and an
+// unknown refuse, and a no allows nothing.
+const (
+	acceptedYes     = "yes"
+	acceptedNo      = "no"
+	acceptedUnknown = "unknown"
+)
+
 // answer is what goes out. The exit code is 0 only without a Code.
 type answer struct {
 	V         int            `json:"v"`
@@ -56,14 +65,16 @@ type answer struct {
 	ID        string         `json:"id,omitempty"`         // the pause State is about; with idle the last one
 	Boot      string         `json:"boot,omitempty"`       // this boot
 	PauseBoot string         `json:"pause_boot,omitempty"` // the boot in which the pause began
+	FrozenFor int64          `json:"frozen_for,omitempty"` // seconds since the first listener was stopped, rounded up
 	ThawIn    int64          `json:"thaw_in,omitempty"`    // seconds until the timer ends the pause
 	Runners   []runnerAnswer `json:"runners,omitempty"`
 	At        time.Time      `json:"at"`
 }
 
 type runnerAnswer struct {
-	ID    int64  `json:"id"`
-	State string `json:"state"`
+	ID       int64  `json:"id"`
+	State    string `json:"state"`
+	Accepted string `json:"accepted,omitempty"` // empty when the listener from the pause is gone
 }
 
 // Codes, by what they are about.
@@ -79,13 +90,14 @@ const (
 	codeOpen      = "pause_open" // another pause is on
 	codeOver      = "over"       // the pause with this id has ended
 	codeNotPaused = "not_paused"
-	codeSealed    = "sealed"  // a sealed pause ends only with an outcome
-	codeNotOff    = "not_off" // "off" is said of a machine that has not restarted
-	codeTooLate   = "too_late"
+	codeSealed    = "sealed"   // a sealed pause ends only with an outcome
+	codeNotOff    = "not_off"  // "off" is said of a machine that has not restarted
+	codeTooLate   = "too_late" // the runners have been frozen for too long to seal that
 	codeUndoing   = "undoing"
 
 	// The machine.
-	codeRunnerBusy     = "runner_busy" // a job runs
+	codeRunnerBusy     = "runner_busy"      // a job runs, or the log says that one was taken
+	codeAccepted       = "accepted_unknown" // the log does not say
 	codeRunnerInactive = "runner_inactive"
 	codeRunnerUnknown  = "runner_unknown"  // one that is not in the owner's file
 	codeRunnerNotIdle  = "runner_not_idle" // something else is in its service: an update, or what a job left
