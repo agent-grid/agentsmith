@@ -190,7 +190,7 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 	secs := func(d time.Duration) *int64 { v := int64(d / time.Second); return &v }
 	newRow := func(a scaler.Action) api.ScalerAction {
 		row := api.ScalerAction{At: now, MachineID: a.Machine, Action: action[a.Stop], Kind: kind(a.Stop), Refused: a.Refused,
-			Requires: a.Requires, Demand: a.Demand, Takes: a.Takes, USDPerHour: a.USDPerHour, Steps: a.Steps}
+			Requires: a.Requires, Demand: a.Demand, Takes: a.Takes, USDPerHour: a.USDPerHour, Steps: a.Steps, Detail: a.Room}
 		if a.Stop {
 			since := now.Add(-a.Idled)
 			due := since.Add(in.Settings.Idle)
@@ -205,7 +205,7 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 		if live(a.Stop) {
 			act = append(act, row) // written when it is sent
 		} else {
-			row.Detail = detail
+			row.Detail = cmp.Or(row.Detail, detail)
 			rows = append(rows, row)
 		}
 	}
@@ -401,12 +401,18 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 	}
 	ready := readySince(last, now, in.Stale, p.queued)
 	said := s.jobsSaid()
+	roomUncertain := p.read == nil || p.readDown()
 	var oldest time.Time
 	for _, j := range p.queued {
 		a, asked := said[j.ID]
 		asked = asked && a.state != jobReady && !j.ReadAt.After(a.at)
 		if routing.Hosted(j.Labels) || asked && a.state != jobHeld {
 			continue
+		}
+		// A remembered approval wait cannot stand in for a current queue
+		// read or supply evidence for a cap stop after it goes stale.
+		if j.EarlierRead || asked && !recent(now, a.at) {
+			roomUncertain = true
 		}
 		w := scaler.Demand{ID: strconv.FormatInt(j.ID, 10), Since: ready[strconv.FormatInt(j.ID, 10)], Requires: add(newNeed(j.Repo, j.Labels)),
 			// Without labels every runner fits, but it may be meant for a group of others.
@@ -484,6 +490,9 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 	for _, rm := range p.machines {
 		m, pending := f.machine(rm, listed[rm.row.ID]).After(in.Known[rm.row.ID])
 		m.WakeLabels = wake[m.ID]
+		if m.Listed && in.Settings.Starts && len(in.Demand) > 0 {
+			m.RoomUnknown = roomUncertain || !roomRoutes(now, rm, in.Demand, needs, ambiguous)
+		}
 		if m.WakeLabels != nil {
 			if rm.current && rm.row.LastSeenAt != nil {
 				m.Heartbeat = rm.row.LastSeenAt.Truncate(time.Second)
@@ -848,7 +857,7 @@ func (s *Server) scalerStatus(ctx context.Context) (api.ScalerStatus, error) {
 	}
 	out.Mode, out.MaxOn, out.StopEnabled, out.StartEnabled = set.Mode, set.MaxOn, set.StopEnabled, set.StartEnabled
 	out.TagChecked = scalerLive(set)
-	if out.Alerts, err = s.scalerAlerts(ctx, s.Now()); err != nil {
+	if out.Alerts, err = s.scalerMessages(ctx, s.Now()); err != nil {
 		return out, err
 	}
 	if out.Alerts == nil {

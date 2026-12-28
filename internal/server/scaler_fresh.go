@@ -159,8 +159,14 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 		return
 	}
 	proven, lost := map[string]bool{}, map[string]notDone{}
+	triggers := func(a scaler.Action) []string {
+		if a.Room != "" {
+			return a.Demand
+		}
+		return a.Takes
+	}
 	isProven := func(a scaler.Action) bool {
-		return a.Stop || slices.ContainsFunc(a.Takes, func(id string) bool { return proven[id] })
+		return a.Stop && a.Room == "" || slices.ContainsFunc(triggers(a), func(id string) bool { return proven[id] })
 	}
 	// Each start needs its own job. A waiting job may also be the only
 	// reason an ordinary stop was withheld, even with no wake available.
@@ -192,7 +198,7 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 			if isProven(a) {
 				continue
 			}
-			ids := a.Takes
+			ids := triggers(a)
 			for _, id := range ids {
 				if ask(id) { // one that waits is enough
 					break
@@ -227,7 +233,7 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 		}
 	}
 	d.Actions = slices.DeleteFunc(d.Actions, func(a scaler.Action) bool {
-		if client != nil && !isProven(a) {
+		if (client != nil || a.Room != "") && !isProven(a) {
 			if lost[a.Machine].Machine == "" {
 				lost[a.Machine] = notDone{a, refusedNotAsked}
 			}
@@ -240,7 +246,7 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 		return slices.ContainsFunc(d.Actions, func(a scaler.Action) bool { return a.Machine == m && a.Stop == stop })
 	}
 	for _, id := range slices.Sorted(maps.Keys(lost)) {
-		if !decided(id, false) {
+		if !decided(id, lost[id].Stop) {
 			not = append(not, lost[id])
 		}
 	}

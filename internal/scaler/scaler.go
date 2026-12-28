@@ -147,6 +147,9 @@ type Machine struct {
 	CantStart, CantStop string
 	// OffersUnknown: Slots leave out something that could not be read.
 	OffersUnknown bool
+	// RoomUnknown prevents a negative routing inference from incomplete
+	// evidence. Lack of a proven match alone does not prove incompatibility.
+	RoomUnknown bool
 	// WakeLabels nil leaves starts unrestricted. Otherwise Wake lists the
 	// requirements authorized by those labels, in addition to normal fit.
 	WakeLabels      []string
@@ -369,6 +372,7 @@ func (in Input) LongWait(w Demand) bool {
 type Action struct {
 	Machine    string
 	Stop       bool
+	Room       string // stop making room: binding limit, with the waiting job in Demand
 	Refused    string
 	Requires   string        // start: what the demand that waited longest requires
 	Demand     []string      // start: all that waited over the limit for it
@@ -438,6 +442,7 @@ func Decide(in Input) Decision {
 	} else {
 		d.start()
 		d.stop()
+		d.makeRoom()
 	}
 	d.states()
 	return d.out
@@ -520,6 +525,7 @@ type decider struct {
 	held       map[string]bool // machines kept for work that waits
 	claims     map[string]bool // assignments still pending or settled successfully now
 	noStart    Refusal         // why nothing at all is started; Reason "" when that is not so
+	blocked    []blockedWake   // otherwise eligible starts refused solely for a cap
 }
 
 func (d *decider) machine(id string) (Machine, bool) {
@@ -823,6 +829,9 @@ func (d *decider) trigger(need []Demand, remaining int) []Demand {
 	chosen := cands[:min(room, remaining)]
 	if len(chosen) == 0 {
 		d.refuse(Refusal{Reason: limit, Requires: req})
+		if set.Starts && (limit == MaxOn || limit == MaxUSD) && d.in.LongWait(need[0]) && !cands[0].RoomUnknown {
+			d.blocked = append(d.blocked, blockedWake{need[0], limit, *cands[0].USDPerHour})
+		}
 		return others
 	}
 	var mine []Demand
@@ -1197,9 +1206,14 @@ func (d *decider) hold() {
 
 // keep is why m, idle and free to stop, stays on, and for which requirement.
 func (d *decider) keep(m Machine) (why, req, detail string) {
-	switch {
-	case d.held[m.ID]:
+	if d.held[m.ID] {
 		return WorkWaits, "", ""
+	}
+	return d.stopGuard(m)
+}
+
+func (d *decider) stopGuard(m Machine) (why, req, detail string) {
+	switch {
 	case d.stopFailed[m.ID]:
 		return StopFailed, "", ""
 	case d.in.StopsHeld != "":
