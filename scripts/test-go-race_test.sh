@@ -8,13 +8,24 @@ unset AGENTSMITH_RACE_SQLITE
 here=$(cd "$(dirname "$0")" && pwd)
 go test -race "$here/server-race-shards.go" "$here/server-race-shards_test.go"
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+script= # a lane in the background
+# shellcheck disable=SC2329 # the trap calls it
+clean() {
+	if [ -n "$script" ]; then
+		kill -s TERM "$script" 2>/dev/null || :
+		wait "$script" || :
+	fi
+	rm -rf "$tmp"
+}
+trap clean EXIT
 cd "$tmp"
 mkdir -p internal/server/child scripts
 cp "$here/test-go-race.sh" "$here/server-race-shards.go" "$here/race-test-timings.go" scripts/
-# The fixture has allowances and weights of its own, so new real ones change
-# nothing here. The eight big tests fill one process each, in lane order. Their
-# totals then leave Example to the second process of the fourth lane.
+# The fixture has allowances and weights of its own, so correcting the real ones
+# never moves a test here. The eight big tests fill one process each, in lane
+# order, and Example then goes to the lightest, the fourth lane's second. A new
+# fixture weight or allowance must keep these totals well apart: a few seconds
+# can be enough to move a test.
 sed -i.bak 's/^var allowancesMS = .*/var allowancesMS = []int{10_000, 20_000, 30_000, 40_000}/' scripts/server-race-shards.go
 grep -q '{10_000, 20_000, 30_000, 40_000}' scripts/server-race-shards.go
 cat >scripts/server-race-weights.json <<'EOF'
@@ -184,6 +195,24 @@ for failing in 1 2 '1 2'; do
 	rm -f internal/server/TestFailure*_test.go
 done
 
+# A test binary that is killed ends no test. The log still shows what the test
+# it was running had said, and nothing of the tests that passed.
+for process in 1 2; do
+	name=TestFailureOutput
+	[ "$process" = 1 ] || name=TestFailureSecond
+	plant "$name" "t.Log(\"last words $process\"); syscall.Kill(os.Getpid(), syscall.SIGKILL); time.Sleep(time.Minute)"
+	if timed first died; then
+		fail "a killed test binary in process $process was concealed"
+	fi
+	[ "$(outcome "died-$process.json") $(outcome "died-$((3 - process)).json")" = "fail pass" ] ||
+		fail "wrong outcomes for a killed test binary in process $process"
+	grep -q "last words $process" died-log || fail "the log lacks the killed test's output, process $process"
+	if grep -q 'passing fixture marker' died-log; then
+		fail "the log of a killed test binary replayed a passing test"
+	fi
+	rm "internal/server/${name}_test.go"
+done
+
 # A killed Go fails the lane, and no test binary outlives the script: not that
 # one, and neither of the two when the script itself is stopped.
 gone() {
@@ -220,6 +249,7 @@ done
 kill -s TERM "$script"
 result=0
 wait "$script" || result=$?
+script=
 [ "$result" = 143 ] || fail "a stopped lane ended with $result"
 gone
 rm internal/server/TestFailure*_test.go

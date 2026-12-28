@@ -38,8 +38,11 @@ other)
 	packages=$(go list -race ./...)
 	# Go starts packages in this order. web takes longest by far, so it goes first
 	# and the others run beside it.
-	others=$(printf '%s\n' "$packages" | grep -Fvx "$server" |
-		awk '/\/web$/ {print; next} {rest = rest $0 "\n"} END {printf "%s", rest}')
+	others=$(printf '%s\n' "$packages" | awk -v server="$server" '
+		$0 == server {next}
+		/\/web$/ {print; next}
+		{rest = rest $0 "\n"}
+		END {printf "%s", rest}')
 	if [ -z "$others" ]; then
 		echo "no packages outside internal/server found" >&2
 		exit 1
@@ -67,8 +70,8 @@ listed=$(go test -race $race_scope -list '^(Test|Fuzz|Example)' ./internal/serve
 patterns=$(printf '%s\n' "$listed" |
 	go run "$here/server-race-shards.go" "$here/server-race-weights.json" "$lane")
 
-# The server tests run one after another in a process and use little more than
-# one core, so a lane runs its share in two processes side by side. Each has its
+# The server tests run mostly one after another in a process and use little more
+# than one core, so a lane runs its share in two processes side by side. Each has its
 # own raw output and its own timing report: Go may take one from its cache.
 timings=${AGENTSMITH_RACE_TIMINGS:-}
 json=${timings:+-json}
@@ -100,8 +103,8 @@ for process in 1 2; do
 		echo "no test filter for process $process of lane $lane" >&2
 		exit 1
 	fi
-	# Two threads each: the tests rarely use the second, so both processes
-	# together stay near the three cores a job may use.
+	# Each may run Go code on two cores at once. The tests rarely use the
+	# second, so both together stay near the three cores a job may use.
 	# shellcheck disable=SC2086 # The race flags are separate words.
 	GOMAXPROCS=2 python3 -c "$own_group" go test $json -race $race_scope -timeout 25m \
 		-run "$pattern" ./internal/server >"$raw/$process" &
@@ -114,14 +117,15 @@ for pid in $pids; do
 	process=$((process + 1))
 	result=0
 	wait "$pid" || result=$?
-	# If Go itself was killed, its test binary may still run.
-	kill -s KILL -- "-$pid" 2>/dev/null || :
+	# If a signal ended Go itself, its test binary may still run.
+	[ "$result" -le 128 ] || kill -s KILL -- "-$pid" 2>/dev/null || :
 	pids=${pids#" $pid"}
 	echo "Server race tests, lane $lane, process $process of 2"
 	if [ -z "$timings" ]; then
 		cat "$raw/$process"
 	else
-		# Only the timing report is uploaded, never the raw output.
+		# The log gets a summary, and the output of failed tests only. The
+		# timing report is uploaded, never the raw output.
 		report=$timings
 		[ "$report" = /dev/null ] || report=${timings%.json}-$process.json
 		if ! go run "$here/race-test-timings.go" "$report" "$result" <"$raw/$process"; then

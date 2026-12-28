@@ -508,7 +508,7 @@ jobs:
       # the planner knows its users.
       - name: race lane planner tests
         if: steps.changes.outputs.run == 'false'
-        run: go test scripts/server-race-shards.go scripts/server-race-shards_test.go
+        run: go test -race scripts/server-race-shards.go scripts/server-race-shards_test.go
       - run: sh scripts/test-go-race.sh third
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup_go.outcome == 'success' }}
         env:
