@@ -268,14 +268,10 @@ func TestRepliesAreNotOlderThanTheirCompleteAsOf(t *testing.T) {
 		}{{"before", 70 * time.Second, 80 * time.Second}, {"since", 90 * time.Second, time.Minute}} {
 			t.Run(name+", a job created "+tc.when, func(t *testing.T) {
 				t.Parallel()
-				fixtureStart := time.Now()
 				newProbe := replyQueueFixture(t, tc.created, tc.began)
 				created, seen, missed := tc.created, 0, 0
-				setup := time.Since(fixtureStart)
-				var calls time.Duration
-				var points, unknown int
+				points, unknown := 0, 0
 				for point := 1; ; point++ {
-					start := time.Now()
 					e := newProbe()
 					asked := 0
 					e.s.Now = func() time.Time {
@@ -284,10 +280,7 @@ func TestRepliesAreNotOlderThanTheirCompleteAsOf(t *testing.T) {
 						}
 						return e.now
 					}
-					setup += time.Since(start)
-					start = time.Now()
 					open, jobs, err := call(e)
-					calls += time.Since(start)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -308,7 +301,7 @@ func TestRepliesAreNotOlderThanTheirCompleteAsOf(t *testing.T) {
 						missed++
 					}
 				}
-				t.Logf("counts: points=%d seen=%d missed=%d unknown=%d setup=%s calls=%s", points, seen, missed, unknown, setup, calls)
+				t.Logf("counts: points=%d seen=%d missed=%d unknown=%d", points, seen, missed, unknown)
 				if seen == 0 || missed == 0 && tc.when == "since" && name != "queue_times" { // which counts up to the end of the reply
 					t.Fatalf("the job was in %d replies and too new for %d: one case is not tested", seen, missed)
 				}

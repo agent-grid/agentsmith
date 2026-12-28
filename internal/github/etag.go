@@ -73,13 +73,13 @@ func (c *ETagCache) remove(key string) {
 func (c *ETagCache) Clone() *ETagCache {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	copy := NewETagCache(c.maxBytes)
+	clone := NewETagCache(c.maxBytes)
 	for el := c.order.Back(); el != nil; el = el.Prev() {
 		entry := *el.Value.(*etagEntry)
 		entry.body = bytes.Clone(entry.body)
-		copy.put(entry)
+		clone.put(entry)
 	}
-	return copy
+	return clone
 }
 
 // Clear drops every cached response.
