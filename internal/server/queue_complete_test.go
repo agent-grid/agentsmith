@@ -62,6 +62,7 @@ func TestQueueCompleteAsOf(t *testing.T) {
 	t.Run("a list read by the read before", func(t *testing.T) {
 		e := newQueueEnv(t, "acme/web", "acme/zoo")
 		e.appPace()
+		e.hub.add("acme/web", 1, e.t0, "queued", selfHosted, "queued") // read by both
 		e.full()
 		e.read(time.Minute)
 		at(e, time.Minute, time.Minute, "after a read")
@@ -194,7 +195,8 @@ func TestQueueCompleteInReplies(t *testing.T) {
 
 // A read that begins and ends while a reply is built: complete_as_of may not be
 // newer than the jobs of the reply. The read is put at each point where the
-// reply asks for the time, and sees a job created since the reply began.
+// reply asks for the time, and sees a job created just before the reply began
+// (the state must be read before the jobs) or since (the reply leaves it out).
 func TestRepliesAreNotOlderThanTheirCompleteAsOf(t *testing.T) {
 	for name, call := range map[string]func(*queueEnv) (mcp.OpenJobs, int, error){
 		"list_jobs": func(e *queueEnv) (mcp.OpenJobs, int, error) {
@@ -219,42 +221,47 @@ func TestRepliesAreNotOlderThanTheirCompleteAsOf(t *testing.T) {
 			return out.(*mcp.FleetSummary).OpenJobs, out.(*mcp.FleetSummary).Live.Waiting, nil
 		},
 	} {
-		t.Run(name, func(t *testing.T) {
-			created, seen, missed := 90*time.Second, 0, 0
-			for point := 1; ; point++ {
-				e := queueTest(t, "acme/web")
-				e.read(time.Minute)
-				e.hub.add("acme/web", 1, e.t0.Add(created), "queued", selfHosted, "queued")
-				asked := 0
-				e.s.Now = func() time.Time {
-					if asked++; asked == point {
-						e.read(2 * time.Minute) // asks too: asked is past point by then
+		for _, tc := range []struct {
+			when           string
+			created, began time.Duration
+		}{{"before", 70 * time.Second, 80 * time.Second}, {"since", 90 * time.Second, time.Minute}} {
+			t.Run(name+", a job created "+tc.when, func(t *testing.T) {
+				created, seen, missed := tc.created, 0, 0
+				for point := 1; ; point++ {
+					e := queueTest(t, "acme/web")
+					e.read(time.Minute)
+					e.hub.add("acme/web", 1, e.t0.Add(created), "queued", selfHosted, "queued")
+					e.now = e.t0.Add(tc.began)
+					asked := 0
+					e.s.Now = func() time.Time {
+						if asked++; asked == point {
+							e.read(2 * time.Minute) // asks too: asked is past point by then
+						}
+						return e.now
 					}
-					return e.now
+					open, jobs, err := call(e)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if asked < point { // the reply was done before
+						break
+					}
+					if open.CompleteAsOf == nil {
+						continue // a read while the state itself is read: not known
+					}
+					switch at := time.Time(*open.CompleteAsOf).Sub(e.t0); {
+					case jobs == 1:
+						seen++
+					case at >= created:
+						t.Errorf("read at point %d: complete as of %s without the job created at %s", point, at, created)
+					default:
+						missed++
+					}
 				}
-				open, jobs, err := call(e)
-				if err != nil {
-					t.Fatal(err)
+				if seen == 0 || missed == 0 && tc.when == "since" && name != "queue_times" { // which counts up to the end of the reply
+					t.Fatalf("the job was in %d replies and too new for %d: one case is not tested", seen, missed)
 				}
-				if asked < point { // the reply was done before
-					break
-				}
-				if open.CompleteAsOf == nil {
-					continue // a read while the state itself is read: not known
-				}
-				switch at := time.Time(*open.CompleteAsOf).Sub(e.t0); {
-				case jobs == 1:
-					seen++
-				case at >= created:
-					t.Errorf("read at point %d: complete as of %s without the job created at %s", point, at, created)
-				default:
-					missed++
-				}
-			}
-			// queue_times counts what waits up to the end of the reply.
-			if seen == 0 || (missed == 0) != (name == "queue_times") {
-				t.Fatalf("the job was in %d replies and too new for %d: one case is not tested", seen, missed)
-			}
-		})
+			})
+		}
 	}
 }
