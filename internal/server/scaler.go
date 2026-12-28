@@ -55,6 +55,7 @@ type scalerState struct {
 	said      map[int64]jobSaid      // under actMu, by job id
 	asks      []time.Time            // under actMu: when decisions asked for a job (mayAsk)
 	wake      chan struct{}          // the queue was read
+	guard     guardState
 }
 
 func (s *Server) initScaler() {

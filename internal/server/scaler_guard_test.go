@@ -1,0 +1,255 @@
+//go:build !windows
+
+package server
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+)
+
+// What a row of reads says about the loop that should renew the time.
+func TestGuardSeen(t *testing.T) {
+	day := time.Date(2030, 1, 2, 0, 0, 0, 0, time.UTC)
+	type read struct {
+		at    int // minutes after 00:00
+		clock string
+	}
+	const lead = time.Hour
+	for name, c := range map[string]struct {
+		reads []read
+		at    int
+		want  string
+	}{
+		"first read":                          {[]read{{600, "1140"}}, 600, guardWaiting},
+		"renewed":                             {[]read{{600, "1140"}, {605, "1145"}}, 605, ""},
+		"renewed once, 40 minutes ago":        {[]read{{600, "1300"}, {605, "1315"}, {640, "1315"}}, 640, ""},
+		"not since then":                      {[]read{{600, "1300"}, {605, "1315"}, {641, "1315"}}, 641, guardStale},
+		"one renewal missed":                  {[]read{{600, "1300"}, {605, "1315"}, {620, "1315"}, {635, "1315"}}, 636, ""},
+		"never renewed":                       {[]read{{600, "1500"}, {620, "1500"}, {641, "1500"}}, 641, guardStale},
+		"too little left":                     {[]read{{600, "1050"}, {605, "1100"}}, 605, guardShort},
+		"just enough left":                    {[]read{{600, "1050"}, {605, "1105"}}, 605, ""},
+		"passes during the checks":            {[]read{{600, "1050"}, {605, "1105"}}, 606, guardShort},
+		"over midnight":                       {[]read{{1430, "0130"}, {1435, "0145"}}, 1435, ""},
+		"passed, and is due again tomorrow":   {[]read{{600, "1030"}, {605, "1035"}, {636, "1035"}}, 636, guardStale},
+		"passed, then renewed":                {[]read{{600, "1030"}, {605, "1035"}, {636, "1035"}, {641, "1300"}}, 641, guardWaiting},
+		"moved back":                          {[]read{{600, "1300"}, {605, "1315"}, {610, "1200"}}, 610, guardWaiting},
+		"moved back, then renewed":            {[]read{{600, "1300"}, {605, "1315"}, {610, "1200"}, {625, "1215"}}, 625, ""},
+		"clock set back":                      {[]read{{600, "1300"}, {605, "1315"}, {500, "1330"}}, 500, guardWaiting},
+		"nobody looked for 41 minutes":        {[]read{{600, "1300"}, {605, "1315"}, {646, "1400"}}, 646, guardWaiting},
+		"clock set back after the last read":  {[]read{{600, "1300"}, {605, "1315"}}, 500, ""},
+		"read again at once, nothing changed": {[]read{{600, "1300"}, {605, "1315"}, {605, "1315"}}, 605, ""},
+	} {
+		var g guardSeen
+		for _, r := range c.reads {
+			g = g.next(r.clock, day.Add(time.Duration(r.at)*time.Minute))
+		}
+		got := g.why(day.Add(time.Duration(c.at)*time.Minute), lead)
+		if got != c.want {
+			t.Errorf("%s: %q, want %q (%+v)", name, got, c.want, g)
+		}
+	}
+}
+
+// guarded is waiting with the guard on, and a loop that renewed both machines'
+// times a moment ago.
+func guarded(t *testing.T) *liveFixture {
+	l := waiting(t)
+	l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.GuardLeadS = 3600 })
+	l.renew(100)
+	l.e.srv.readGuards(t.Context())
+	l.e.advance(5 * time.Minute)
+	l.renew(100)
+	return l
+}
+
+// renew is one round of the loop: both times are so many minutes ahead.
+func (l *liveFixture) renew(minutes int) {
+	at := azureSchedule{Enabled: true, Clock: l.e.now().UTC().Add(time.Duration(minutes) * time.Minute).Format("1504")}
+	l.az.set(func() { l.az.clock = map[string]azureSchedule{testVM(0): at, testVM(1): at} })
+}
+
+func (l *liveFixture) schedule(i int, f func(*azureSchedule)) {
+	l.az.set(func() { x := l.az.clock[testVM(i)]; f(&x); l.az.clock[testVM(i)] = x })
+}
+
+func TestGuardedStart(t *testing.T) {
+	l := guarded(t)
+	l.minute()
+	l.wantSent("start 1")
+	if l.refusal(0, "start") != "" {
+		t.Error("refused")
+	}
+}
+
+// Whatever is wrong is the reason, on the machine it is about; the other one
+// gets its turn.
+func TestGuardRefusesAStart(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(*liveFixture)
+		want   string
+	}{
+		"no right": {func(l *liveFixture) {
+			l.az.set(func() { l.az.fail["schedule"] = &azureError{Code: "forbidden", Definite: true} })
+		}, "guard_unreadable forbidden"},
+		"throttled": {func(l *liveFixture) {
+			l.az.set(func() { l.az.fail["schedule"] = &azureError{Code: "rate_limited", Definite: true} })
+		}, "guard_unreadable rate_limited"},
+		"no schedule": {func(l *liveFixture) {
+			l.az.set(func() { l.az.fail["schedule"] = &azureError{Code: "not_found", Definite: true} })
+		}, "guard_off"},
+		"turned off":    {func(l *liveFixture) { l.schedule(0, func(s *azureSchedule) { s.Enabled = false }) }, "guard_off"},
+		"of another VM": {func(l *liveFixture) { l.schedule(0, func(s *azureSchedule) { s.Clock = "" }) }, "guard_wrong"},
+		"little left":   {func(l *liveFixture) { l.renew(200); l.e.srv.readGuards(l.t.Context()); l.e.advance(141 * time.Minute) }, "guard_short"},
+		"moved back":    {func(l *liveFixture) { l.renew(70) }, "guard_waiting"},
+		"never seen":    {func(l *liveFixture) { l.e.srv.scaler.guard = guardState{loaded: true, seen: map[string]guardSeen{}} }, "guard_waiting"},
+		"loop is dead": {func(l *liveFixture) {
+			l.renew(300)
+			for range 9 {
+				l.e.srv.readGuards(l.t.Context())
+				l.e.advance(5 * time.Minute)
+			}
+		}, "guard_stale"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			l := guarded(t)
+			l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.GuardLeadS, s.Machines = 3600, s.Machines[:1] })
+			c.change(l)
+			l.e.srv.renewAppToken(t.Context())
+			l.minute()
+			l.wantSent()
+			why := l.e.srv.scaler.refused[refusedKey{l.id[0], false}].why
+			if got := why.Reason + " " + why.Detail; got != c.want && got != c.want+" " {
+				t.Errorf("refused %q, want %q", got, c.want)
+			}
+		})
+	}
+	l := guarded(t)
+	l.schedule(0, func(s *azureSchedule) { s.Enabled = false })
+	l.minute()
+	l.minute()
+	l.wantSent("start 2")
+}
+
+// The time can run out, or Azure change, while the other checks run.
+func TestGuardDuringTheChecks(t *testing.T) {
+	l := guarded(t)
+	l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.GuardLeadS, s.Machines = 3600, s.Machines[:1] })
+	written := 0
+	// An hour and 2 seconds are left at the last look; writing the row takes 3.
+	// The next minute() passes first.
+	l.renew(80)
+	l.e.srv.readGuards(t.Context())
+	l.e.advance(5 * time.Minute)
+	l.renew(80)
+	l.e.srv.readGuards(t.Context())
+	due := l.e.now().UTC().Add(80 * time.Minute).Truncate(time.Minute)
+	l.e.advance(due.Sub(l.e.now()) - time.Hour - 61*time.Second - 2*time.Second)
+	l.e.srv.renewAppToken(t.Context())
+	l.e.srv.scaler.written = func() { written++; l.e.advance(3 * time.Second) }
+	l.minute()
+	if written != 1 {
+		t.Fatalf("the row was written %d times", written)
+	}
+	l.wantSent()
+	if got := l.e.srv.scaler.refused[refusedKey{l.id[0], false}].why.Reason; got != guardShort {
+		t.Errorf("refused %q", got)
+	}
+}
+
+// Every retry looks again. One that can't read is no answer; one that finds the
+// guard gone gives the start up.
+func TestGuardOnRetry(t *testing.T) {
+	l := guarded(t)
+	l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.GuardLeadS, s.Machines = 3600, s.Machines[:1] })
+	l.az.set(func() { l.az.quiet = true })
+	l.minute()
+	l.wantSent("start 1")
+	l.az.set(func() { l.az.fail["schedule"] = &azureError{Code: "unavailable", Definite: true} })
+	l.minute()
+	l.minute()
+	l.wantSent("start 1")
+	if a := l.auto(); len(a) != 1 || a[0].EndedAt != nil {
+		t.Fatalf("rows %+v", a)
+	}
+	l.az.set(func() { delete(l.az.fail, "schedule") })
+	l.schedule(0, func(s *azureSchedule) { s.Enabled = false })
+	l.minute()
+	l.wantSent("start 1")
+	if a := l.auto(); a[0].Ended != "dropped" || a[0].Error != guardOff {
+		t.Fatalf("rows %+v", a)
+	}
+}
+
+// What was seen outlives the server, but not for longer than it proves.
+func TestGuardAfterARestart(t *testing.T) {
+	for minutes, want := range map[int]string{10: "", 50: guardWaiting} {
+		l := guarded(t)
+		l.e.srv.readGuards(t.Context())
+		srv := l.restart()
+		l.e.advance(time.Duration(minutes) * time.Minute)
+		if why, _ := srv.newStartGuard(l.az, testVM(0), api.ScalerSettings{GuardLeadS: 2700}).check(t.Context()); why != want {
+			t.Errorf("after %d minutes: %q, want %q", minutes, why, want)
+		}
+	}
+}
+
+// A machine that left the list is forgotten, and without the setting or with
+// mode off nothing is read.
+func TestGuardReads(t *testing.T) {
+	l := guarded(t)
+	l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.GuardLeadS, s.Machines = 3600, s.Machines[:1] })
+	l.e.srv.readGuards(t.Context())
+	if n := len(l.e.srv.scaler.guard.seen); n != 1 {
+		t.Errorf("%d machines are remembered", n)
+	}
+	read := l.e.srv.scaler.guard.seen[strings.ToLower(testVM(0))].Read
+	l.e.advance(time.Minute)
+	for _, f := range []func(*api.ScalerSettings){
+		func(s *api.ScalerSettings) { s.GuardLeadS = 0 },
+		func(s *api.ScalerSettings) {
+			s.GuardLeadS, s.Mode, s.StartEnabled, s.StopEnabled = 3600, "off", false, false
+		},
+	} {
+		l.set(func(s *api.ScalerSettings) { l.liveSet(s); f(s) })
+		l.e.srv.readGuards(t.Context())
+		if got := l.e.srv.scaler.guard.seen[strings.ToLower(testVM(0))].Read; !got.Equal(read) {
+			t.Error("asked Azure")
+		}
+	}
+}
+
+func TestGuardGate(t *testing.T) {
+	l := guarded(t)
+	l.set(func(s *api.ScalerSettings) { l.setUp(s); s.GuardLeadS = 3600 })
+	patch := func(want int, scaler, password string) string {
+		t.Helper()
+		return string(l.e.mustStatus(want, "PATCH", "/api/ui/settings", `{"scaler":`+scaler+`,"password":"`+password+`"}`))
+	}
+	for _, c := range []struct {
+		f    func()
+		want string
+	}{
+		{func() { l.schedule(1, func(s *azureSchedule) { s.Enabled = false }) }, "turned off"},
+		{func() { l.renew(100) }, "waiting to see"},
+		{func() { l.az.set(func() { l.az.fail["schedule"] = &azureError{Code: "forbidden", Definite: true} }) }, "(forbidden)"},
+	} {
+		c.f()
+		if got := patch(409, `{"start_enabled":true}`, testPassword); !strings.Contains(got, `"scaler_guard"`) || !strings.Contains(got, c.want) {
+			t.Errorf("%s, want %q", got, c.want)
+		}
+	}
+	patch(200, `{"stop_enabled":true}`, testPassword) // a stop needs no guard
+	l.az.set(func() { delete(l.az.fail, "schedule") })
+	l.e.advance(5 * time.Minute)
+	l.renew(100)
+	patch(200, `{"start_enabled":true}`, testPassword)
+	// Less of a guard needs the password, more does not.
+	patch(200, `{"guard_lead_s":4000}`, "")
+	patch(401, `{"guard_lead_s":3600}`, "")
+	patch(401, `{"guard_lead_s":0}`, "")
+	patch(200, `{"guard_lead_s":0}`, testPassword)
+}

@@ -307,6 +307,11 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 			continue
 		}
 		why, ok := cantRead[r.Reason]
+		text := "%s can't be read, so it is never %s: %s."
+		if !ok && r.Reason != guardWaiting { // that one ends by itself, or becomes guard_stale
+			why, ok = guardWords[r.Reason]
+			text = "%s can't be %s: %s."
+		}
 		if !ok || r.MachineID == "" || odd[r.MachineID] || signIn && r.Reason == refusedAzure {
 			continue
 		}
@@ -320,7 +325,7 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 			}
 		}
 		odd[r.MachineID] = true
-		add("cant_read", mcp.SeverityWarning, r.MachineID, since, "%s can't be read, so it is never %s: %s.", name(r.MachineID), map[string]string{"start": "started", "stop": "stopped"}[r.Action], why)
+		add("cant_read", mcp.SeverityWarning, r.MachineID, since, text, name(r.MachineID), map[string]string{"start": "started", "stop": "stopped"}[r.Action], why)
 	}
 	for _, m := range last.Machines {
 		if since, ok := last.Unsent[m.MachineID]; ok && !odd[m.MachineID] && last.At.Sub(since) >= scalerUnsent {

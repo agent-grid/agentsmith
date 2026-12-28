@@ -36,7 +36,7 @@ func TestScalerSettings(t *testing.T) {
 	}
 	for _, bad := range []string{`{}`, `[]`, `{"mode":"yes"}`, `{"max_onn":3}`, `{"wait_s":29}`, `{"idle_s":60}`, `{"max_on":201}`, `{"step":0}`, `{"step":"2"}`,
 		`{"machines":[{"machine_id":"m_nope"}]}`, `{"machines":[{"machine_id":"` + id + `"},{"machine_id":"` + id + `"}]}`, `{"machines":[{"machine_id":"` + id + `","os":"beos"}]}`,
-		`{"hold_labels":["a b"]}`, `{"min_on":[{"labels":[],"on":1}]}`, `{"min_on":[{"labels":["a"],"on":0}]}`, `{"assumed_start_s":-1}`} {
+		`{"hold_labels":["a b"]}`, `{"min_on":[{"labels":[],"on":1}]}`, `{"min_on":[{"labels":["a"],"on":0}]}`, `{"assumed_start_s":-1}`, `{"guard_lead_s":2699}`, `{"guard_lead_s":72001}`, `{"guard_lead_s":-1}`} {
 		patch(400, bad)
 	}
 	// "on" is no mode, and mode off starts and stops nothing.

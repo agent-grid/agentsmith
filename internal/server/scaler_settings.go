@@ -80,6 +80,9 @@ func scalerWidens(cur, next api.ScalerSettings) bool {
 	if next.StopEnabled && !cur.StopEnabled || next.StartEnabled && !cur.StartEnabled {
 		return true
 	}
+	if next.StartEnabled && next.GuardLeadS < cur.GuardLeadS {
+		return true
+	}
 	return scalerLive(next) && (next.Azure != cur.Azure || next.Tag != cur.Tag || next.MaxOn > cur.MaxOn ||
 		slices.ContainsFunc(next.Machines, func(m api.ScalerMachine) bool { return otherVM(cur, m) || moreWakeLabels(cur, m) }) ||
 		slices.ContainsFunc(cur.HoldLabels, func(l string) bool {
@@ -116,6 +119,7 @@ func cleanScalerSettings(in api.ScalerSettings) (api.ScalerSettings, error) {
 		{"max_on", float64(in.MaxOn), 0, 200},
 		{"step", float64(in.Step), 1, 20},
 		{"assumed_start_s", float64(in.AssumedStart), 0, 3600},
+		{"guard_lead_s", float64(in.GuardLeadS), 0, 72000},
 		{"machines (their number)", float64(len(in.Machines)), 0, 200},
 		{"hold_labels (their number)", float64(len(in.HoldLabels)), 0, 20},
 		{"min_on (its number of entries)", float64(len(in.MinOn)), 0, 50},
@@ -123,6 +127,9 @@ func cleanScalerSettings(in api.ScalerSettings) (api.ScalerSettings, error) {
 		if !(f.v >= f.lo && f.v <= f.hi) {
 			return in, inputErrorf("scaler %s must be %g–%g", f.name, f.lo, f.hi)
 		}
+	}
+	if in.GuardLeadS != 0 && in.GuardLeadS < 2700 {
+		return in, inputErrorf("scaler guard_lead_s must be 0 (not checked) or 2700–72000")
 	}
 	word := func(what, v string) (string, error) {
 		v = strings.TrimSpace(v)

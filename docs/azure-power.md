@@ -2,7 +2,7 @@
 
 The dashboard can read, start and deallocate Azure VMs that already exist, so that runner machines cost nothing while no job needs them. It signs in to Azure as an app registration with a certificate. This page is for the operator who sets that up: the certificate, and the rights the app needs.
 
-It can never create, delete, resize or reconfigure a VM: the dashboard has no code for it, and the role below gives no right to it.
+It can never create, delete, resize or reconfigure a VM, nor change its shutdown time: the dashboard has no code for it, and the role below gives no right to it.
 
 Every name and id on this page is a placeholder.
 
@@ -16,6 +16,7 @@ These requests, each for one VM named by its full resource id, and one sign-in:
 | `POST …/start` | start it |
 | `POST …/deallocate` | stop it and give up its hardware, which ends the compute bill |
 | `GET` the operation that a `deallocate` began | whether Azure still works on it |
+| `GET` the VM's shutdown schedule, only with `guard_lead_s` set | whether Azure would turn it off by itself |
 
 It never sends `powerOff`: a VM stopped that way keeps its hardware and keeps costing. Disks and a static public address are billed while a VM is deallocated.
 
@@ -105,6 +106,35 @@ Checked against Azure with a read-only run: the certificate sign-in is accepted,
 `TestLive` in `internal/azurepower` asks these questions again. It is skipped unless its settings are given; use a throwaway VM only.
 
 Don't use `Virtual Machine Contributor`: it can also delete and reconfigure. A machine without the assignment can be listed in the settings, but the dashboard can't read it and so never stops or starts it.
+
+## Start only machines that Azure turns off by itself
+
+When the dashboard is down, nothing stops a machine that is on. Each VM can have a daily shutdown time in Azure ("auto-shutdown") that turns it off without any computer of yours. For that to be a guard and not a nuisance, a loop **outside the dashboard** has to keep moving the time on, for example every 15 minutes to 6 hours ahead. If the loop stops, Azure turns the machine off at the last time that was set, with any job on it.
+
+The dashboard never writes that time. With `guard_lead_s` in the scaler's settings it checks it before every start: the schedule is enabled, for this VM, daily and in UTC, at least `guard_lead_s` seconds are left, and the time was seen to move forward in the last 40 minutes. Set it to the loop's lead less twice its interval, such as `19800` (5½ hours) for 6 hours. The least is 2700.
+
+The loop must also renew machines that are off, since those are the ones to be started.
+
+It needs one more right, on each VM's **schedule** and read-only: `Microsoft.DevTestLab/schedules/read`. Not yet tried with a role that holds only this right. Until it is there, every start is refused with "its shutdown time in Azure can't be read: Azure does not allow it".
+
+```json
+{
+  "Name": "AgentSmith shutdown time reader",
+  "Description": "Read the shutdown schedule of a VM. Nothing else.",
+  "Actions": ["Microsoft.DevTestLab/schedules/read"],
+  "NotActions": [],
+  "AssignableScopes": ["/subscriptions/<subscription-id>"]
+}
+```
+
+```sh
+az role assignment create --assignee <client-id> --role "AgentSmith shutdown time reader" \
+  --scope /subscriptions/<subscription-id>/resourceGroups/<group>/providers/Microsoft.DevTestLab/schedules/shutdown-computevm-build-1
+```
+
+To undo it: set `guard_lead_s` to 0 first, or no machine is started any more, then run `az role assignment delete` with the same three arguments.
+
+**After you first set it, starts are refused for up to about 20 minutes** with "waiting to see its shutdown time in Azure renewed once". That is no fault: one look can't tell a time that is renewed from one that is left over. Turning starts on is refused until then as well. A restart of the dashboard does not begin the wait again.
 
 ## Limit starts on a shared Linux machine
 

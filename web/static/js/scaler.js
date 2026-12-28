@@ -72,6 +72,7 @@ const TO_DO = {
   scaler_history: 'The server\'s log says why. Try again later.',
   scaler_azure: `Fix that Azure setting ${SET}. The certificate and key are described in docs/azure-power.md.`,
   scaler_azure_id: `Give it its Azure resource id ${SET}.`,
+  scaler_guard: 'Whoever keeps the shutdown times moving on has to repair that. When it is waiting for a renewal, try again in about 20 minutes. See docs/azure-power.md.',
   scaler_azure_read: 'Check in Azure that the role is assigned on that machine and that the certificate is still valid, then try again.',
 };
 // refusalWords is the server's reason for a refusal with what to do about it.
@@ -119,6 +120,13 @@ const REASON = {
   azure_unreadable: 'Azure can\'t be read',
   tag_missing: 'the machine lacks the tag in Azure',
   power_changed: 'its power state changed meanwhile',
+  // The machine's own shutdown time in Azure (internal/server/scaler_guard.go).
+  guard_unreadable: 'its shutdown time in Azure can\'t be read',
+  guard_off: 'it has no shutdown time in Azure, or that is turned off',
+  guard_wrong: 'its shutdown time in Azure is not a daily one in UTC for this machine',
+  guard_short: 'too little time is left until Azure shuts it down',
+  guard_waiting: 'waiting to see its shutdown time in Azure renewed once, which takes up to about 20 minutes',
+  guard_stale: 'its shutdown time in Azure was not renewed in the last 40 minutes',
   github_login: 'GitHub is read with a personal login',
   github_unreadable: 'GitHub can\'t be read',
   job_gone: 'the job no longer waits',
@@ -127,7 +135,9 @@ const REASON = {
 };
 export const reasonWords = code => REASON[code] || code;
 // The detail of queue_not_read is the server's words for why, made for the end of a sentence.
-const reasonWith = (code, detail) => reasonWords(code) + (code === 'queue_not_read' && detail ? `: ${detail}` : '');
+// That of guard_unreadable is Azure's code.
+const DETAIL = { queue_not_read: detail => detail, guard_unreadable: detail => ERROR[detail] || detail };
+const reasonWith = (code, detail) => reasonWords(code) + (DETAIL[code] && detail ? `: ${DETAIL[code](detail)}` : '');
 
 // How a row ended, when that says it all.
 const ENDED = { on: 'Came on', done: 'Done', off: 'Went off', gone: 'The VM no longer exists' };

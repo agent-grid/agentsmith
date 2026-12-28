@@ -75,6 +75,7 @@ func (s *Server) startScaler(ctx context.Context) {
 		s.Log.Warn("could not take back the permits of unsent stops", "err", err)
 	}
 	s.goBackground(func() { s.decideLoop(ctx) })
+	s.goBackground(func() { s.guardLoop(ctx) })
 	s.goBackground(func() {
 		tick := time.NewTicker(scalerTick)
 		defer tick.Stop()
@@ -328,7 +329,7 @@ func (s *Server) followAction(ctx context.Context, row api.ScalerAction) {
 	default:
 		why := s.sendAction(ctx, &row, now)
 		switch why.Reason {
-		case "", refusedPower, refusedAzure, refusedGitHub, refusedInternal: // sent, or not known: looked at again
+		case "", refusedPower, refusedAzure, guardUnreadable, refusedGitHub, refusedInternal: // sent, or not known: looked at again
 		default:
 			end("dropped", why.Reason)
 		}
@@ -407,6 +408,14 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 		return no(refusedPower, string(vm.Power))
 	}
 
+	var guard *startGuard
+	if !stop {
+		guard = s.newStartGuard(power, vmID, set)
+		if why, detail := guard.check(ctx); why != "" {
+			return no(why, detail)
+		}
+	}
+
 	restricted := stop && (set.Machines[i].LinuxWakeLabels != nil || roomStop(row))
 	cred, ok, err := s.scalerCredential(ctx)
 	switch {
@@ -466,6 +475,9 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 			}
 			return why
 		}
+		if why, detail := guard.check(ctx); why != "" { // GitHub may have taken long
+			return no(why, detail)
+		}
 		sent, readAt, why, err := look()
 		if err != nil {
 			return broken(err)
@@ -480,7 +492,7 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 		if s.scaler.written != nil {
 			s.scaler.written()
 		}
-		if age := s.Now().Sub(readAt); age < 0 || age > scalerSendAge { // writing the row took too long
+		if age := s.Now().Sub(readAt); age < 0 || age > scalerSendAge || guard.expired() { // writing the row took too long
 			skipped = true
 			row.Tries-- // that was none: Azure was not asked
 			continue
