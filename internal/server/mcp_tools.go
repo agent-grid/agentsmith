@@ -388,6 +388,9 @@ func mcpSync(g api.GitHubStatus, now time.Time) mcp.SyncState {
 	out := mcp.SyncState{Configured: g.Configured, LastSuccessAt: mcp.TimePtr(g.LastSuccessAt), NextRetryAt: mcp.TimePtr(g.NextRetryAt),
 		PollIntervalS: g.PollIntervalS, RequestsPerHour: g.RequestsPerHour,
 		SlowedBy: g.SlowedBy, NextSyncAt: mcp.TimePtr(g.NextSyncAt), Note: slowedNote(g)}
+	if u := g.RequestsUsed; u != nil {
+		out.RequestsUsed = &mcp.RequestsUsed{Sync: u.Sync, SyncCap: u.SyncCap, Queue: u.Queue, QueueCap: u.QueueCap}
+	}
 	if g.LastError != "" {
 		out.Error = syncErrorCode(g.LastError)
 	}

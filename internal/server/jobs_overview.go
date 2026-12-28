@@ -180,6 +180,9 @@ func (s *Server) githubStatus(ctx context.Context) (api.GitHubStatus, error) {
 	if status.TokenSource, err = s.tokenSourceView(ctx); err != nil {
 		return status, err
 	}
+	if status.RequestsUsed, err = s.requestsUsed(ctx, cred); err != nil {
+		return status, err
+	}
 	status.WatchedRepos = len(store.CanonicalJobRepos(settings.WatchedRepos))
 	status.ConfirmPending = !s.Cfg.Demo && s.confirmPending()
 	return status, nil

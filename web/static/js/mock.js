@@ -936,8 +936,13 @@ function githubStatus(now) {
   return {
     configured: true, source: token.in_use ? 'app_token' : token.fallback, watched_repos: state.cur.watched_repos.length,
     last_success_at: iso(now - 23 * S), queue: { interval_s: token.in_use ? 60 : 120, read_at: iso(now - 23 * S) }, rate_remaining: token.in_use ? 4310 : 4812, token_source: token, retry_pending: !!gh.retrying,
-    poll_interval_s: syncLimits().poll_interval_s, requests_per_hour: syncLimits().requests_per_hour,
+    poll_interval_s: syncLimits().poll_interval_s, requests_per_hour: syncLimits().requests_per_hour, requests_used: requestsUsed(),
   };
+}
+
+function requestsUsed() {
+  const cap = syncLimits().requests_per_hour;
+  return { sync: 212, sync_cap: cap, queue: 96, queue_cap: appTokenInUse() ? Math.min(cap, 3000) : cap };
 }
 
 function loginStatus(now) {
@@ -965,6 +970,7 @@ function loginStatus(now) {
     ...(SCENARIO === 'slowed' ? { last_success_at: iso(now - 90 * S), rate_remaining: 1810, slowed_by: 'github_reserve', next_sync_at: iso(now + 3.5 * MIN), current_until: iso(now + 5.5 * MIN) } : {}),
     poll_interval_s: syncLimits().poll_interval_s,
     requests_per_hour: syncLimits().requests_per_hour,
+    requests_used: requestsUsed(),
   };
 }
 
