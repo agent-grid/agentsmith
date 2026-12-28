@@ -36,15 +36,17 @@ type scalerFixture struct {
 
 func newScalerFixture(t *testing.T) *scalerFixture {
 	t.Helper()
-	return newScalerFixtureOn(t, newTestEnv(t), 2)
+	e := newTestEnv(t)
+	e.freezeAtNoon()
+	return newScalerFixtureOn(t, e, 2)
 }
 
 // buildN is the host name of machine i.
 func buildN(i int) string { return fmt.Sprintf("build-%d", i+1) }
 
+// newScalerFixtureOn needs the clock of e stopped (freezeAtNoon).
 func newScalerFixtureOn(t *testing.T, e *testEnv, n int) *scalerFixture {
 	t.Helper()
-	e.freeze()
 	e.watch("acme/web")
 	e.login()
 	f := &scalerFixture{t: t, e: e, cred: budgetKey("asa_TESTPOLL"), id: make([]string, n), token: make([]string, n), up: make([]bool, n),
