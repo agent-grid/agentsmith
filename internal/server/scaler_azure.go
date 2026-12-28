@@ -9,6 +9,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/azurepower"
+	"github.com/agent-grid/agentsmith/internal/store"
 )
 
 // What the scaler needs of Azure, and the gates before it may act (SPEC.md
@@ -54,6 +55,7 @@ type machinePower interface {
 	Read(ctx context.Context, vmID string) (azureVM, error)
 	Schedule(ctx context.Context, vmID string) (azureSchedule, error)
 	Start(ctx context.Context, vmID string, dispatched func()) error
+	StartOnce(ctx context.Context, vmID, requestID string, look func() bool) azureStop
 	DeallocateOnce(ctx context.Context, vmID, requestID string, look func() bool) azureStop
 	Operation(ctx context.Context, vmID, ref string) (azureOperation, time.Time, error)
 	CertExpires() time.Time
@@ -171,6 +173,17 @@ func (s *Server) scalerGates(ctx context.Context, next api.ScalerSettings) error
 	for _, r := range rows {
 		names[r.ID] = r.DisplayName
 	}
+	// One that the owner set aside is never started, and nobody has to renew its
+	// shutdown time meanwhile. Once it is given back, its start checks it.
+	aside := map[string]bool{}
+	if owner, err := s.Store.HandsOff(ctx); err == nil {
+		for _, m := range next.Machines {
+			rule, _ := owner.Rule(m.MachineID, m.AzureID, true)
+			aside[m.MachineID] = rule.HandsOff
+		}
+	} else if !errors.Is(err, store.ErrHandsOffRead) {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	type answer struct {
@@ -193,7 +206,7 @@ func (s *Server) scalerGates(ctx context.Context, next api.ScalerSettings) error
 				answers <- answer{i, no("azure_read", "Azure can't read %s: %s.", names[m.MachineID], powerCode(err))}
 			case vm.Power == vmUnknown:
 				answers <- answer{i, no("azure_read", "Azure does not say whether %s is on.", names[m.MachineID])}
-			case next.StartEnabled && next.GuardLeadS > 0:
+			case next.StartEnabled && next.GuardLeadS > 0 && !aside[m.MachineID]:
 				if why, detail := s.newStartGuard(power, m.AzureID, next).check(ctx); why != "" {
 					words := guardWords[why]
 					if detail != "" {

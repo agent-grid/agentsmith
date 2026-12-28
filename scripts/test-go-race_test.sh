@@ -28,6 +28,10 @@ cp "$here/test-go-race.sh" "$here/server-race-shards.go" "$here/race-test-timing
 # can be enough to move a test.
 sed -i.bak 's/^var allowancesMS = .*/var allowancesMS = []int{10_000, 20_000, 30_000, 40_000}/' scripts/server-race-shards.go
 grep -q '{10_000, 20_000, 30_000, 40_000}' scripts/server-race-shards.go
+# Tests without a weight go by their hash alone here. The planner's own tests
+# check what they count for.
+sed -i.bak 's/^const unmeasuredMS = .*/const unmeasuredMS = 0/' scripts/server-race-shards.go
+grep -q '^const unmeasuredMS = 0$' scripts/server-race-shards.go
 cat >scripts/server-race-weights.json <<'EOF'
 {"weights_ms":{"TestListed":900000,"FuzzNew":800000,"TestSecond":700000,"TestHeavy":600000,
 "TestThird":500000,"TestThirdToo":400000,"TestFourth":300000,"TestFourthToo":200000,"Example":5000}}
@@ -299,7 +303,7 @@ case "$*" in
 "env GOFLAGS") echo "${GOFLAGS:-}" ;;
 "list -race ./internal/server") echo server ;;
 list*) printf 'server\nstore\nx/web\n' ;;
-*/race-test-timings.go*) cat >/dev/null; echo report >"$3" ;;
+*/race-test-timings.go*) cat >/dev/null; echo report >"$3"; echo "timings ${5##*/}" >>"$STUB_LOG" ;;
 run*) cat >/dev/null; printf '^(TestX)$\n^(TestY)$\n' ;;
 *) echo "$*" >>"$STUB_LOG" ;;
 esac
@@ -320,6 +324,14 @@ check_arguments() {
 			echo "test $4-race $2 -timeout 25m -run ^(TestY)\$ ./internal/server"
 		done
 		echo "test -race $2 -count=1 -exec true ./..."
+		# Each of the eight summaries gets the weights, except in the daily run.
+		if [ -n "$4" ]; then
+			weights=server-race-weights.json
+			[ "$1" = false ] || weights=
+			for process in 1 2 3 4 5 6 7 8; do
+				echo "timings $weights"
+			done
+		fi
 	} | sort >"$tmp/wanted-arguments"
 	# The two processes of a lane start in any order.
 	sort "$tmp/arguments" | diff -u "$tmp/wanted-arguments" -
@@ -405,6 +417,37 @@ if grep -q 'Skipped tests' parallel-log; then
 	echo "the log lists skipped tests where none was skipped" >&2
 	exit 1
 fi
+# With the weights file, a notice names the passed tests that have no weight and
+# take longer than the planner assumes, and nothing else.
+echo '{"weights_ms":{"TestMeasured":1}}' >notice-weights.json
+cat >notice-events.json <<'EOF'
+{"Action":"pass","Package":"example.com/server","Test":"TestSlowNew/case","Elapsed":46}
+{"Action":"pass","Package":"example.com/server","Test":"TestSlowNew","Elapsed":46}
+{"Action":"pass","Package":"example.com/server","Test":"TestSlowToo","Elapsed":3.6}
+{"Action":"pass","Package":"example.com/server","Test":"TestQuickNew","Elapsed":3}
+{"Action":"pass","Package":"example.com/server","Test":"TestMeasured","Elapsed":90}
+{"Action":"skip","Package":"example.com/server","Test":"TestSkippedNew","Elapsed":8}
+{"Action":"pass","Package":"example.com/server","Elapsed":151}
+EOF
+go run "$here/race-test-timings.go" "$tmp/notice.json" 0 notice-weights.json <notice-events.json >notice-log
+grep '^::' notice-log >notice
+grep -q '^::notice title=[^:]*::TestSlowNew (46.0 s), TestSlowToo (3.6 s)\. The race lanes count each as 3 s\. ' notice
+[ "$(wc -l <notice)" -eq 1 ] || fail "want one notice"
+go run "$here/race-test-timings.go" "$tmp/notice.json" 0 <notice-events.json >notice-log
+if grep -q '^::' notice-log; then
+	fail "a notice without a weights file"
+fi
+# A weights file that can't be read costs the notice, not the report.
+rm "$tmp/notice.json"
+echo '{' >broken-weights.json
+for weights in broken-weights.json no-weights.json; do
+	go run "$here/race-test-timings.go" "$tmp/notice.json" 0 "$weights" <notice-events.json >notice-log 2>&1
+	grep -q 'could not look for tests without a weight' notice-log
+	grep -q 'TestSkippedNew: ' notice-log
+	grep -q '"test": "TestSlowNew"' "$tmp/notice.json"
+	rm "$tmp/notice.json"
+done
+
 # The log names each skipped case and its reason. The daily run's report goes to
 # /dev/null.
 go run "$here/race-test-timings.go" /dev/null 0 >skipped-log <<'EOF'

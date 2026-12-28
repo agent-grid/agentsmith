@@ -87,6 +87,28 @@ func (p *fakePower) Start(_ context.Context, id string, dispatched func()) error
 	return p.act("start", id, vmRunning, dispatched)
 }
 
+func (p *fakePower) StartOnce(ctx context.Context, id, request string, look func() bool) azureStop {
+	p.mu.Lock()
+	signIn := p.beforePost
+	p.mu.Unlock()
+	if signIn != nil {
+		if err := signIn(); err != nil {
+			return azureStop{Code: powerCode(err)}
+		}
+	}
+	if request == "" || !look() {
+		return azureStop{}
+	}
+	err := p.act("start", id, vmRunning, nil)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err == nil {
+		return azureStop{Sent: true, Operation: p.operation}
+	}
+	var e *azureError
+	return azureStop{Sent: true, Refused: errors.As(err, &e) && e.Definite, Code: powerCode(err)}
+}
+
 // DeallocateOnce: a definite failure is a refusal of this request, any other a
 // lost answer.
 func (p *fakePower) DeallocateOnce(_ context.Context, id, _ string, look func() bool) azureStop {
