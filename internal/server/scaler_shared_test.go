@@ -211,10 +211,11 @@ func TestSharedPolicyChange(t *testing.T) {
 func TestSharedIncomplete(t *testing.T) {
 	for _, scope := range []string{"acme/web", "acme"} {
 		for name, payload := range map[string]string{
-			"missing busy":  `{"total_count":1,"runners":[{"id":1,"name":"build-1","status":"online","labels":[{"name":"docs"}]}]}`,
-			"null busy":     `{"total_count":1,"runners":[{"id":1,"name":"build-1","status":"online","busy":null,"labels":[{"name":"docs"}]}]}`,
-			"missing count": `{"runners":[{"id":1,"name":"build-1","status":"online","busy":false,"labels":[{"name":"docs"}]}]}`,
-			"complete":      `{"total_count":1,"runners":[{"id":1,"name":"build-1","status":"online","busy":false,"labels":[{"name":"docs"}]}]}`,
+			"missing busy":   `{"total_count":1,"runners":[{"id":1,"name":"build-1","status":"online","labels":[{"name":"docs"}]}]}`,
+			"null busy":      `{"total_count":1,"runners":[{"id":1,"name":"build-1","status":"online","busy":null,"labels":[{"name":"docs"}]}]}`,
+			"missing count":  `{"runners":[{"id":1,"name":"build-1","status":"online","busy":false,"labels":[{"name":"docs"}]}]}`,
+			"unknown status": `{"total_count":2,"runners":[{"id":1,"name":"build-1","status":"online","busy":false,"labels":[{"name":"docs"}]},{"id":2,"name":"build-2","status":"unknown","busy":false,"labels":[{"name":"docs"}]}]}`,
+			"complete":       `{"total_count":1,"runners":[{"id":1,"name":"build-1","status":"online","busy":false,"labels":[{"name":"docs"}]}]}`,
 		} {
 			t.Run(scope+"/"+name, func(t *testing.T) {
 				fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(payload)) }))
@@ -230,8 +231,8 @@ func TestSharedIncomplete(t *testing.T) {
 					}
 					return
 				}
-				if err == nil && len(rs) == 1 && rs[0].online && !rs[0].busy {
-					t.Error("incomplete response reported idle")
+				if err == nil || len(rs) != 0 {
+					t.Errorf("incomplete response must reject the entire list, got %v, %v", rs, err)
 				}
 			})
 		}

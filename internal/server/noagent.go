@@ -32,9 +32,10 @@ type fleetListing struct {
 // listRead is one stored runner list: when GitHub gave it, and whether that is
 // still current.
 type listRead struct {
-	at    time.Time
-	fresh bool
-	old   bool // too old for the scaler (newestLists)
+	checked bool // complete registration fields and pagination verified
+	at      time.Time
+	fresh   bool
+	old     bool // too old for the scaler (newestLists)
 	// noAccess: read by the scaler since (useList), and which repos the
 	// organization's groups allow is not current.
 	noAccess bool

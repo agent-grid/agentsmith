@@ -139,6 +139,15 @@ func (s *Store) RecordScaler(ctx context.Context, at time.Time, prev string, sta
 				return err
 			}
 		}
+		// Save the reason with the failed action, atomically with releasing
+		// its demand. The VM is still running and remains billable.
+		if how == "listener_missing" {
+			if _, err := tx.ExecContext(ctx, `UPDATE scaler_actions SET ended_at=?, ended='failed', error=?
+				WHERE id=? AND ended_at=0 AND action='start' AND stage='confirmed'`, Unix(at), how, id); err != nil {
+				return err
+			}
+			continue
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE scaler_actions SET ended_at = ?, ended = ? WHERE id = ? AND ended_at = 0`, Unix(at), how, id); err != nil {
 			return err
 		}

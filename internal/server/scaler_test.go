@@ -746,7 +746,7 @@ func TestScalerListLagsBehindTheAgent(t *testing.T) {
 	for range 3 { // too late
 		f.minute()
 	}
-	f.wantRows("start 1 on") // the same job neither wakes a second machine nor allows a stop
+	f.wantRows("start 1 failed", "start 2") // no runner came back before the deadline
 
 	// Turned on by hand long after its row, and its runner does not come up.
 	f = newScalerFixture(t)
@@ -766,7 +766,7 @@ func TestScalerListLagsBehindTheAgent(t *testing.T) {
 	for range 2 {
 		f.minute()
 	}
-	f.wantRows("start 1 on", "stop 1 busy_unknown no_listener")
+	f.wantRows("start 1 failed", "start 2", "stop 1 busy_unknown no_listener")
 
 	f = newScalerFixture(t)
 	f.off(0)

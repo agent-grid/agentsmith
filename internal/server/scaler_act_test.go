@@ -1057,6 +1057,24 @@ func TestScalerLongWait(t *testing.T) {
 		l.wantSent()
 		l.wantRows()
 	})
+	t.Run("one failed job check holds stops without spending the remaining allowance", func(t *testing.T) {
+		l := idling(t)
+		l.hub(func() { l.labels[1], l.gh.noJobs = sizeS, true })
+		for range 5 {
+			l.job("queued", "", time.Hour)
+		}
+		for range 3 {
+			before, lists := l.asked(), l.reads()
+			l.minute()
+			if got := (l.asked() - before) - (l.reads() - lists); got > 1 {
+				t.Fatalf("%d job checks despite the first failure", got)
+			} else if got == 1 {
+				l.wantSent()
+				return
+			}
+		}
+		t.Fatal("no check for an idle stop")
+	})
 	t.Run("incomplete read cannot release stops", func(t *testing.T) {
 		l := idling(t)
 		l.hub(func() { l.labels[1] = sizeS })

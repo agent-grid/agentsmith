@@ -35,10 +35,11 @@ const (
 // routeRunner is one runner a machine reports, with its labels as GitHub
 // matches them.
 type routeRunner struct {
-	rootHash string
-	name     string
-	githubID int64  // 0 when the agent could not read it
-	scope    string // where GitHub has it registered, as far as we know
+	snapshotAt int64 // receipt time of a complete current inventory
+	rootHash   string
+	name       string
+	githubID   int64  // 0 when the agent could not read it
+	scope      string // where GitHub has it registered, as far as we know
 	// reported: the repo the agent reports instead, when GitHub's record
 	// says scope (registrations); "" when they agree.
 	reported string
@@ -247,7 +248,7 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 					return nil, listing, err
 				}
 			}
-			rm.runners = append(rm.runners, routeRunner{rootHash: r.RootHash, name: r.Name, scope: r.Scope, reported: reg.reported[i], managed: r.Managed,
+			rm.runners = append(rm.runners, routeRunner{snapshotAt: r.SnapshotAt, rootHash: r.RootHash, name: r.Name, scope: r.Scope, reported: reg.reported[i], managed: r.Managed,
 				listener: r.Listener, busy: r.Busy, stopped: r.Stopped, labels: labels, unknown: unknown, repos: repos, hinted: hinted[i], githubID: ids[i].id, ghLabels: ghLabels,
 				listed: listed, ghOnline: online, ghBusy: busy})
 		}

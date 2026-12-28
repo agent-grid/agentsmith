@@ -607,6 +607,7 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 		}
 	}
 	if row.Action == "start" {
+		check.ReleasedStarts = in.ReleasedStarts()
 		id := strconv.FormatInt(jobID, 10)
 		if in.Woken[id] || !slices.ContainsFunc(in.Demand, func(w scaler.Demand) bool {
 			return w.ID == id && w.Requires == requires && in.CanStart(w)
@@ -818,7 +819,7 @@ func listRunners(ctx context.Context, client *github.Client, scope string) ([]ru
 	}
 	rs, err := read(ctx, scope)
 	for _, r := range rs {
-		if r.Status == nil || r.Busy == nil || repo && *r.Status != "online" && *r.Status != "offline" {
+		if r.Status == nil || r.Busy == nil || *r.Status != "online" && *r.Status != "offline" {
 			return nil, errors.New("GitHub did not say whether a runner is online or busy")
 		}
 		n := runnerNow{id: r.ID, name: r.Name, online: *r.Status == "online", busy: *r.Busy}

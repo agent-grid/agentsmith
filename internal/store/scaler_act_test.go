@@ -158,3 +158,46 @@ func TestSharedDisabledRegistration(t *testing.T) {
 		t.Fatal("missing registration", err)
 	}
 }
+
+// A competing send and a later failed replacement both spend the one
+// alternative. A different job remains independent, including after restart.
+func TestMissingListenerReplacementAtSend(t *testing.T) {
+	s := openTokens(t)
+	ctx, now := t.Context(), time.Unix(1750000000, 0)
+	set := api.DefaultScalerSettings()
+	set.Mode, set.StartEnabled = api.ScalerDryRun, true
+	set.Machines = []api.ScalerMachine{{MachineID: "a"}, {MachineID: "b"}, {MachineID: "c"}}
+	if err := s.PutSetting(ctx, SettingScaler, set); err != nil {
+		t.Fatal(err)
+	}
+	start := func(machine, job string, want error) api.ScalerAction {
+		t.Helper()
+		a := api.ScalerAction{At: now, MachineID: machine, Action: "start", Takes: []string{job}}
+		if err := s.SendScalerAction(ctx, now, &a, ScalerCheck{}); !errors.Is(err, want) {
+			t.Fatalf("start %s: %v, want %v", machine, err, want)
+		}
+		return a
+	}
+	a := start("a", "1", nil)
+	if _, _, err := s.ConfirmScalerAction(ctx, a, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordScaler(ctx, now, "", struct{}{}, nil, map[int64]string{a.ID: scaler.EndMissing}); err != nil {
+		t.Fatal(err)
+	}
+	start("a", "1", ErrScalerClaimed)
+	b := start("b", "1", nil)
+	start("c", "1", ErrScalerClaimed)
+	if err := s.SendScalerAction(ctx, now, &b, ScalerCheck{}); err != nil {
+		t.Fatal("retry of the same row", err)
+	}
+	if err := s.EndScalerAction(ctx, b.ID, now, "failed", "no_effect", false); err != nil {
+		t.Fatal(err)
+	}
+	start("c", "1", ErrScalerClaimed)
+	woken, err := s.ScalerWoken(ctx, now, true)
+	if err != nil || !woken["1"] || len(woken) != 1 {
+		t.Fatal(woken, err)
+	}
+	start("c", "2", nil)
+}

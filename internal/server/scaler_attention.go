@@ -103,6 +103,10 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 		switch {
 		case ended && a.Ended == scaler.EndFailed:
 			why := ""
+			if a.Error == scaler.EndMissing {
+				add("no_effect", mcp.SeverityWarning, a.MachineID, a.EndedAt, "%s started, but two checks at least a minute apart found no runner for the waiting job. One other machine may start for it.", name(a.MachineID))
+				continue
+			}
 			if a.Error == refusedFellBack {
 				add("no_effect", mcp.SeverityWarning, a.MachineID, a.EndedAt, "%s was started, and Azure turned it off again. It may have no room for it. It is left alone for an hour.", name(a.MachineID))
 				continue

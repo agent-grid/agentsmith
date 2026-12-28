@@ -20,6 +20,32 @@ func (l *liveFixture) one() {
 	l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.Step = 1 })
 }
 
+// Azure reports a running machine that never calls. It stays in the
+// power and cost accounting, but its job can try a healthy alternative.
+func TestScalerSilentStartFallback(t *testing.T) {
+	l := waiting(t)
+	l.one()
+	l.minute()
+	l.wantSent("start 1")
+	one := l.auto()[0]
+	if one.ConfirmedAt == nil || len(one.Takes) != 1 {
+		t.Fatalf("first assignment %+v", one)
+	}
+	for range 9 {
+		l.minute()
+	}
+	l.wantSent("start 1")
+	l.minute()
+	l.wantSent("start 1", "start 2")
+	rows := l.auto()
+	if len(rows) != 2 || rows[0].EndedAt != nil || l.read().On != 2 || !slices.Equal(rows[1].Takes, one.Takes) {
+		t.Fatalf("expected both machines counted for the same job, got %+v", rows)
+	}
+	l.on(1)
+	l.minute()
+	l.wantSent("start 1", "start 2")
+}
+
 // The server is down for longer than a start may take, and Azure can't be read
 // when it is back: the row stays open until Azure says what became of it.
 func TestScalerStartAfterADowntime(t *testing.T) {
@@ -1513,5 +1539,123 @@ func TestScalerLowerPriceNeedsThePassword(t *testing.T) {
 	st := l.read()
 	if !slices.Contains(st.NoPrice, l.id[0]) || !slices.ContainsFunc(st.Refusals, func(r api.ScalerRefusal) bool { return r.Action == "start" && r.Reason == "spend_unknown" }) {
 		t.Errorf("no price %q, refusals %+v", st.NoPrice, st.Refusals)
+	}
+}
+
+// The first observation must survive in the stored decision.
+func firstListenerMiss(t *testing.T) *liveFixture {
+	t.Helper()
+	l := newLiveFixtureN(t, 3)
+	l.prices(.01, .02, .03)
+	l.live(false, false)
+	for i := range 3 {
+		l.off(i)
+	}
+	l.minute()
+	l.set(func(s *api.ScalerSettings) {
+		l.liveSet(s)
+		s.Machines[0].LinuxWakeLabels = []string{"size-s"}
+	})
+	l.job("queued", "", time.Hour)
+	l.minute()
+	l.wantSent("start 1")
+	l.up[0], l.down[0] = true, true
+	l.minute()
+	l.wantSent("start 1")
+	var last scalerLast
+	if _, err := l.e.st.ScalerState(t.Context(), &last); err != nil || len(last.Misses) != 1 {
+		t.Fatalf("first observation %v, %v, rows %+v", last.Misses, err, l.auto())
+	}
+	return l
+}
+
+// A failure interrupts the proof, even while the first list is still
+// recent. An ordinary sync cannot bypass the retry pause.
+func TestSharedListenerReadInterrupted(t *testing.T) {
+	l := firstListenerMiss(t)
+	l.hub(func() { l.gh.down = true })
+	l.pass(true)
+	l.wantSent("start 1")
+	var last scalerLast
+	if _, err := l.e.st.ScalerState(t.Context(), &last); err != nil || len(last.Misses) != 0 {
+		t.Fatalf("failed read carried a miss %v, %v", last.Misses, err)
+	}
+	l.hub(func() { l.gh.down = false })
+	before := l.reads()
+	l.minute()
+	if l.reads() != before {
+		t.Fatal("retried inside the failure backoff")
+	}
+	l.minute()
+	l.wantSent("start 1") // first new observation
+	l.minute()
+	l.wantSent("start 1", "start 2")
+}
+
+func TestSharedListenerReadSpacing(t *testing.T) {
+	l := firstListenerMiss(t)
+	before := l.reads()
+	l.quiet(20 * time.Second)
+	l.sync()
+	l.decideNow()
+	if l.reads() != before {
+		t.Fatal("a new sync spent another checked read within the minute")
+	}
+	l.wantSent("start 1")
+}
+
+// Use three eligible machines so a third wake would be visible.
+func TestSharedListenerReplacement(t *testing.T) {
+	l := firstListenerMiss(t)
+	l.minute()
+	l.wantSent("start 1", "start 2")
+	rows := l.auto()
+	if len(rows) != 2 || rows[0].Ended != scaler.EndFailed || rows[0].Error != scaler.EndMissing || !slices.Equal(rows[0].Takes, rows[1].Takes) {
+		t.Fatalf("replacement %+v", rows)
+	}
+	if !slices.ContainsFunc(l.read().Alerts, func(a api.ScalerAlert) bool { return strings.Contains(a.Text, "two checks at least a minute apart") }) {
+		t.Errorf("missing reason in %+v", l.read().Alerts)
+	}
+	l.down[0] = false
+	l.on(0)
+	for range 11 { // even if the second agent never calls
+		l.minute()
+	}
+	l.wantSent("start 1", "start 2")
+}
+
+func TestSharedListenerEvidence(t *testing.T) {
+	route := newNeed("acme/web", sizeS)
+	now := time.Unix(1750000000, 0)
+	for _, change := range []string{"complete", "stale list", "partial list", "stale access", "incomplete inventory", "no heartbeat", "busy", "still listening", "offline registration gone"} {
+		t.Run(change, func(t *testing.T) {
+			r := routeRunner{scope: "acme", rootHash: "one", githubID: 7, repos: []string{"acme/web"}, labels: sizeS, listed: true, snapshotAt: now.Unix()}
+			read := listRead{at: now, checked: true, fresh: true}
+			m := scaler.Machine{Power: scaler.On, Heartbeat: now, Wake: map[string]bool{}, Slots: []scaler.Slot{{Offline: true}}}
+			switch change {
+			case "stale list":
+				read.at = now.Add(-2 * time.Minute)
+			case "partial list":
+				read.checked = false
+			case "stale access":
+				read.noAccess = true
+			case "incomplete inventory":
+				r.snapshotAt = 0
+			case "no heartbeat":
+				m.Heartbeat = time.Time{}
+			case "busy":
+				r.busy = true
+			case "still listening":
+				r.listener = true
+			case "offline registration gone":
+				r.listed = false
+				m.Slots[0].Gone = true
+			}
+			f := scalerFacts{now: now, lists: map[string]listRead{"acme": read}}
+			got := f.listenerMiss(routeMachine{runners: []routeRunner{r}}, m, route)
+			if (len(got.Listeners) > 0) != (change == "complete" || change == "offline registration gone") {
+				t.Errorf("got %+v", got)
+			}
+		})
 	}
 }

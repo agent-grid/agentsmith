@@ -26,13 +26,24 @@ const (
 // list or got another azure_id, or another start or stop of it is under way.
 var ErrScalerSwitchedOff = errors.New("the scaler may not do this now")
 
-// ScalerWoken returns jobs already assigned to successful starts. Look
+// Spent replacements count even on failure. Compare action IDs, not
+// timestamps: a decision may release and reassign a job in the same second.
+const missingListeners = `WITH missing AS (
+	SELECT j.value AS job, MIN(a.id) AS first_id
+	FROM scaler_actions a, json_each(a.takes_json) j
+	WHERE a.kind='auto' AND a.action='start' AND a.ended='failed' AND a.error='listener_missing'
+	GROUP BY j.value
+) `
+
+// ScalerWoken returns jobs with a successful start or a spent replacement. Look
 // back to job creation, even if the queue lost track of the wait for a
 // while. A dry run never spends a real wake.
 func (s *Store) ScalerWoken(ctx context.Context, since time.Time, live bool) (map[string]bool, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT j.value FROM scaler_actions a, json_each(a.takes_json) j
-		WHERE a.ended_at >= ? AND a.action='start' AND a.refused=''
-		AND ((a.kind='auto' AND a.ended IN ('on','done')) OR (? AND a.kind='dry_run' AND a.ended='on'))`, Unix(since), !live)
+	rows, err := s.DB.QueryContext(ctx, missingListeners+`SELECT j.value FROM scaler_actions a, json_each(a.takes_json) j
+		LEFT JOIN missing m ON m.job=j.value
+		WHERE (a.ended_at >= ? OR (a.ended_at=0 AND a.stage='confirmed')) AND a.action='start' AND a.refused=''
+		AND ((a.kind='auto' AND (a.ended IN ('on','done') OR (a.stage<>'' AND a.id>m.first_id)))
+			OR (? AND a.kind='dry_run' AND a.ended='on'))`, Unix(since), !live)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +94,8 @@ func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.Scal
 		}
 	}
 	// Different machines can reach this transaction with overlapping
-	// decisions. Only a retry of the same row may reuse a job.
+	// decisions. Ignore the same row on retry and the exact confirmed
+	// late rows released by the final check. A success always wins.
 	if a.Action == "start" {
 		if len(a.Takes) == 0 {
 			return ErrScalerClaimed
@@ -92,12 +104,20 @@ func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.Scal
 		if err != nil {
 			return err
 		}
+		released, err := json.Marshal(check.ReleasedStarts)
+		if err != nil {
+			return err
+		}
 		var claimed bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+		if err := tx.QueryRowContext(ctx, missingListeners+`SELECT EXISTS (
 			SELECT 1 FROM scaler_actions a, json_each(a.takes_json) j
+			LEFT JOIN missing m ON m.job=j.value
 			WHERE a.kind='auto' AND a.stage<>'' AND a.action='start' AND a.id<>?
-			AND (a.ended_at=0 OR a.ended IN ('on','done'))
-			AND j.value IN (SELECT value FROM json_each(?)))`, a.ID, string(ids)).Scan(&claimed); err != nil {
+			AND j.value IN (SELECT value FROM json_each(?))
+			AND (a.ended IN ('on','done') OR a.id>m.first_id
+				OR (a.id=m.first_id AND a.machine_id=?)
+				OR (a.ended_at=0 AND (a.stage<>'confirmed' OR NOT EXISTS (
+					SELECT 1 FROM json_each(?) WHERE value=a.id)))))`, a.ID, string(ids), a.MachineID, string(released)).Scan(&claimed); err != nil {
 			return err
 		}
 		if claimed {

@@ -122,11 +122,11 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 		return
 	}
 	// What is over is said by recent lists only.
-	sure, ended := in, d.Ended
+	sure, ended, misses := in, d.Ended, d.Misses
 	if err = again(loose); err != nil {
 		return
 	}
-	d.Ended = ended
+	d.Ended, d.Misses = ended, misses
 	if in.Stale { // what it would do, for the record only
 		would := in
 		would.Stale = false
@@ -152,7 +152,7 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 	readCtx, cancel := context.WithTimeout(ctx, s.scaler.readTime)
 	defer cancel()
 	if client != nil {
-		s.readOldLists(readCtx, client, now, p, settings.Scaler)
+		s.readOldLists(readCtx, client, now, p, settings.Scaler, sure.AwaitingListeners())
 	}
 	s.newestLists(now, &p, true)
 	if err = again(p); err != nil {
@@ -204,15 +204,16 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 		}
 		// With all machines on there can be no start to prompt a job
 		// read. A run waiting for approval should not pin the whole pool.
-		if !changed && len(may) != 0 {
+		if !changed && len(may) != 0 && !slices.ContainsFunc(in.Demand, func(w scaler.Demand) bool {
+			return w.StopOnly && in.LongWait(w)
+		}) {
 			for _, w := range in.Demand {
-				if !in.CanStart(w) || !in.LongWait(w) {
+				if !in.LongWait(w) {
 					continue
 				}
-				if !proven[w.ID] {
-					ask(w.ID)
-				}
-				if proven[w.ID] || !changed {
+				// One unverified wait already holds the stop. A failed
+				// read or exhausted allowance cannot release it.
+				if !in.CanStart(w) || !ask(w.ID) || failed[w.ID] || proven[w.ID] {
 					break
 				}
 			}
@@ -320,8 +321,11 @@ func (s *Server) newestLists(now time.Time, p *waitPicture, strict bool) {
 		select {
 		case <-l.done:
 			// One stored before the clock was set back is not newer.
-			if at := p.listing.lists[scope].at; l.err == nil && recent(now, l.at) && (l.at.After(at) || store.Ahead(at, now)) {
+			if at := p.listing.lists[scope].at; l.err == nil && recent(now, l.at) && (l.at.After(at) || l.checked && l.at.Equal(at) || store.Ahead(at, now)) {
 				p.useList(scope, l.runners, l.at)
+				read := p.listing.lists[scope]
+				read.checked = l.checked
+				p.listing.lists[scope] = read
 			}
 		default:
 		}
@@ -385,10 +389,21 @@ func oldLists(p waitPicture, id string) bool {
 	})
 }
 
-// readOldLists reads GitHub's lists of the listed machines' runners that are
-// too old, at the same time, each at most once in scalerListAge, also when that
-// failed. One that can't be read stays old.
-func (s *Server) readOldLists(ctx context.Context, client *github.Client, now time.Time, p waitPicture, set api.ScalerSettings) {
+// readOldLists refreshes old lists together. Only a confirmed shared
+// start awaiting its listener can need an earlier checked read. Failed
+// requests retain the full scalerListAge backoff.
+func (s *Server) readOldLists(ctx context.Context, client *github.Client, now time.Time, p waitPicture, set api.ScalerSettings, awaiting map[string]bool) {
+	// An early release needs stricter evidence than a routine sync.
+	// Share one checked read per scope while a confirmed shared start
+	// has a current agent but lacks its route.
+	checked := map[string]bool{}
+	for _, m := range p.machines {
+		if awaiting[m.row.ID] {
+			for _, r := range m.runners {
+				checked[strings.ToLower(r.scope)] = true
+			}
+		}
+	}
 	reads := map[string]*sharedList{}
 	for _, m := range p.machines {
 		if !slices.ContainsFunc(set.Machines, func(c api.ScalerMachine) bool { return c.MachineID == m.row.ID }) {
@@ -396,8 +411,16 @@ func (s *Server) readOldLists(ctx context.Context, client *github.Client, now ti
 		}
 		for _, r := range m.runners {
 			scope := strings.ToLower(r.scope)
-			if scope != "" && reads[scope] == nil && !recent(now, p.listing.lists[scope].at) && !s.triedList(scope, now) {
-				reads[scope] = s.sharedList(client, scope, now, false)
+			list := p.listing.lists[scope]
+			due := checked[scope] && (!list.checked || now.Sub(list.at) >= time.Minute)
+			if scope != "" && reads[scope] == nil && (due || !recent(now, list.at)) && !s.triedList(scope, now) {
+				// A failed or incomplete refresh breaks the sequence even if
+				// the previous read would still count for ordinary planning.
+				if list.checked {
+					list.checked = false
+					p.listing.lists[scope] = list
+				}
+				reads[scope] = s.sharedList(client, scope, now, checked[scope])
 			}
 		}
 	}
@@ -413,7 +436,8 @@ func (s *Server) readOldLists(ctx context.Context, client *github.Client, now ti
 	}
 }
 
-// triedList: a read of scope that is over failed not long ago.
+// triedList also guards against rapid decisions after an ordinary sync
+// superseded a checked list. The two readings must be a minute apart.
 func (s *Server) triedList(scope string, now time.Time) bool {
 	s.scaler.listsMu.Lock()
 	defer s.scaler.listsMu.Unlock()
@@ -423,7 +447,10 @@ func (s *Server) triedList(scope string, now time.Time) bool {
 	}
 	select {
 	case <-l.done:
-		return l.err != nil && recent(now, l.at)
+		if l.err != nil {
+			return recent(now, l.at)
+		}
+		return l.checked && !store.Ahead(l.at, now) && now.Sub(l.at) < time.Minute
 	default:
 		return false
 	}

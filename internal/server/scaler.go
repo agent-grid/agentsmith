@@ -70,18 +70,19 @@ func (s *Server) initScaler() {
 
 // scalerLast is the last decision, as it is stored.
 type scalerLast struct {
-	At          time.Time                 `json:"at"`
-	Stale       bool                      `json:"stale"`
-	On          int                       `json:"on"`
-	USDToday    float64                   `json:"usd_today"`
-	DryRunUSD   float64                   `json:"dry_run_usd_today"`
-	USDLimit    float64                   `json:"usd_limit"`
-	ClockBackAt *time.Time                `json:"clock_set_back_at,omitempty"`
-	NoPrice     []string                  `json:"no_price"`
-	NotRecorded []string                  `json:"not_recorded"`
-	Machines    []api.ScalerMachineStatus `json:"machines"`
-	Refusals    []api.ScalerRefusal       `json:"refusals"`
-	LastOnRules string                    `json:"last_on_rules,omitempty"`
+	Misses      map[int64]scaler.ListenerMiss `json:"listener_misses,omitempty"`
+	At          time.Time                     `json:"at"`
+	Stale       bool                          `json:"stale"`
+	On          int                           `json:"on"`
+	USDToday    float64                       `json:"usd_today"`
+	DryRunUSD   float64                       `json:"dry_run_usd_today"`
+	USDLimit    float64                       `json:"usd_limit"`
+	ClockBackAt *time.Time                    `json:"clock_set_back_at,omitempty"`
+	NoPrice     []string                      `json:"no_price"`
+	NotRecorded []string                      `json:"not_recorded"`
+	Machines    []api.ScalerMachineStatus     `json:"machines"`
+	Refusals    []api.ScalerRefusal           `json:"refusals"`
+	LastOnRules string                        `json:"last_on_rules,omitempty"`
 	// OnSince is since when the listed machines that are on are seen on.
 	OnSince map[string]time.Time `json:"on_since"`
 	// Ready is since when each queued job is ready for a runner, by job id.
@@ -171,8 +172,8 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 	}
 
 	next := scalerLast{At: now.UTC(), Stale: d.Stale, On: d.On, USDToday: in.Spend.USD, DryRunUSD: in.DryRunUSD, ClockBackAt: last.ClockBackAt, USDLimit: settings.VMLimit.USDPerDay,
-		LastOnRules: lastOnRules(settings.Scaler),
-		NoPrice:     nonNil(in.Spend.NoPrice), NotRecorded: nonNil(in.Spend.NotRecorded),
+		Misses: d.Misses, LastOnRules: lastOnRules(settings.Scaler),
+		NoPrice: nonNil(in.Spend.NoPrice), NotRecorded: nonNil(in.Spend.NotRecorded),
 		Machines: []api.ScalerMachineStatus{}, Refusals: []api.ScalerRefusal{}, OnSince: onSince,
 		Ready: readySince(last, now, in.Stale, p.queued), WrongPool: []api.ScalerWrongPool{}}
 	for _, m := range d.Mismatch {
@@ -385,6 +386,7 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 	in = scaler.Input{Now: now, Stale: p.queue.Stale, StopsHeld: p.stopsHeld(now), Settings: scaler.Settings{
 		Starts: set.StartEnabled, Stops: set.StopEnabled, Wait: second(set.WaitS), Idle: second(set.IdleS), StartTime: second(set.AssumedStart),
 		MaxOn: set.MaxOn, Step: set.Step, MaxUSDPerDay: settings.VMLimit.USDPerDay, MinOn: map[string]int{}}}
+	in.Misses = last.Misses
 	needs := map[string]need{}
 	ambiguous := map[string]bool{}
 	add := func(n need) string {
@@ -488,6 +490,11 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 			}
 			if rm.row.Host.OS == "linux" {
 				m.Wake = map[string]bool{}
+			}
+			for i, o := range in.Open {
+				if o.Machine == m.ID && !o.Failed && !o.Stop && !o.Confirmed.IsZero() {
+					in.Open[i].Miss = f.listenerMiss(rm, m, needs[o.Requires])
+				}
 			}
 			m.MissingListener = m.Wake == nil || len(m.Slots) == 0
 			for j, r := range rm.runners {
@@ -638,6 +645,43 @@ type scalerFacts struct {
 	lists map[string]listRead
 	idle  map[[2]string]time.Time
 	work  []store.RunnerWork
+}
+
+// listenerMiss requires the inventory from this very heartbeat, verified
+// access and complete lists. A different busy listener cannot prove that
+// the route came back. A partial read cannot prove that it did not.
+func (f scalerFacts) listenerMiss(rm routeMachine, m scaler.Machine, route need) scaler.ListenerMiss {
+	var none scaler.ListenerMiss
+	if m.Power != scaler.On || m.Heartbeat.IsZero() || route.repo == "" || m.Wake == nil {
+		return none
+	}
+	miss := scaler.ListenerMiss{Report: m.Heartbeat}
+	for i, r := range rm.runners {
+		scope := strings.ToLower(r.scope)
+		list := f.lists[scope]
+		if r.snapshotAt != m.Heartbeat.Unix() || !list.checked || !list.fresh || list.old || list.noAccess ||
+			!recent(f.now, list.at) || r.unknown != "" || r.githubID == 0 || (!strings.Contains(scope, "/") && len(r.repos) == 0) {
+			return none
+		}
+		if !route.meets(r.routing(m.ID)) {
+			continue
+		}
+		// A listed listener still starting, an assignment, or conflicting
+		// signals do not establish absence. Gone covers a lost registration.
+		if r.busy || r.listed && (r.listener || r.ghOnline || r.ghBusy) || !r.listed && !m.Slots[i].Gone {
+			return none
+		}
+		miss.Listeners = append(miss.Listeners, scope+"#"+strconv.FormatInt(r.githubID, 10)+"/"+r.rootHash)
+		at := list.at.Truncate(time.Second)
+		if miss.Oldest.IsZero() || at.Before(miss.Oldest) {
+			miss.Oldest = at
+		}
+		if at.After(miss.Newest) {
+			miss.Newest = at
+		}
+	}
+	slices.Sort(miss.Listeners)
+	return miss
 }
 
 // Why it is not known whether a machine works (ScalerRefusal.detail).
