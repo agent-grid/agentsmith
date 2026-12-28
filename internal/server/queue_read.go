@@ -242,7 +242,8 @@ func (s *Server) logPause(ctx context.Context, last, q api.QueueRead, now time.T
 		s.Log.Info("the fast queue read is paused", args...)
 	default:
 		args := []any{"reason", last.PauseReason}
-		if last.PausedSince != nil { // the clock may have been set back
+		if last.PausedSince != nil {
+			// The clock may have been set back.
 			args = append(args, "paused_s", max(0, int(now.Sub(*last.PausedSince).Seconds())))
 		}
 		s.Log.Info("the fast queue read is no longer paused", args...)
