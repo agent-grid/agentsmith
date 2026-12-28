@@ -194,8 +194,9 @@ function explain(r, g) {
   return { reason: 'other_repo', missing };
 }
 
-// The server's machinePressure: fullest disk ≥ 90%; memory ≥ 90% with ≥ 1 GiB of
-// swap; 5-minute load above 100% of the cores (a null load never is).
+// The server's machinePressure: fullest disk ≥ 90%; short of memory by the stalls
+// (Linux) or the level (macOS), without both memory ≥ 90% with ≥ 1 GiB of swap;
+// 5-minute load above 100% of the cores (a null load never is).
 export function machinePressure(host, l) {
   const out = { pressure: [] };
   if (!l) return out;
@@ -203,8 +204,9 @@ export function machinePressure(host, l) {
   if (disk) { out.disk_pct = disk.pct; if (disk.mount) out.disk_mount = disk.mount; if (out.disk_pct >= 90) out.pressure.push('disk_full'); }
   if (host.mem_total) {
     out.mem_pct = Math.min(100, (l.mem_used / host.mem_total) * 100); out.swap_used = l.swap_used || 0;
-    if (out.mem_pct >= 90 && out.swap_used >= GiB) out.pressure.push('memory_swap');
   }
+  const { mem_some_pct: stall, mem_level: level } = l.pressure || {};
+  if (typeof stall === 'number' ? stall >= 10 : typeof level === 'number' ? level >= 2 : out.mem_pct >= 90 && out.swap_used >= GiB) out.pressure.push('memory_swap');
   // No load average (Windows: null) is never load_high, and has no load_pct.
   if (host.cores && typeof l.load5 === 'number') { out.load_pct = (l.load5 / host.cores) * 100; if (out.load_pct > 100) out.pressure.push('load_high'); }
   return out;
@@ -487,12 +489,13 @@ const earlierRead = (name, jobs) => {
   const at = jobs.map(j => j.confirmed_at).filter(Boolean).sort();
   return at.length ? { [name]: { jobs: at.length, read_at: at[0] } } : {};
 };
-export function openTotals(jobs) {
+// serving: whether a job's runner is up, on a machine online and not draining.
+export function openTotals(jobs, serving = () => true) {
   const finished = jobs.filter(j => j.probably_finished_at).length;
   const running = jobs.filter(j => j.status === 'in_progress' && !j.probably_finished_at), waiting = jobs.filter(j => j.status !== 'in_progress' && j.status !== 'pending');
   return { total: jobs.length, waiting: waiting.length, queued: waiting.filter(j => j.status === 'queued').length, pending: jobs.filter(j => j.status === 'pending').length,
     oldest_created_at: waiting.length ? waiting.map(j => j.created_at).sort()[0] : null,
-    running: running.length, running_fleet: running.filter(j => j.ran_on === 'fleet').length,
+    running: running.length, running_fleet: running.filter(j => j.ran_on === 'fleet').length, running_serving: running.filter(j => j.ran_on === 'fleet' && serving(j)).length,
     running_own_no_agent: running.filter(j => j.provider === 'own-no-agent').length, unconfirmed: 0, probably_finished: finished,
     ...earlierRead('waiting_earlier_read', waiting), ...earlierRead('running_earlier_read', running) };
 }

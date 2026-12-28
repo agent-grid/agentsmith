@@ -606,7 +606,8 @@ type JobRow struct {
 	// were chosen by someone outside the repo.
 	ForkPR bool `json:"fork_pr,omitempty"`
 	// Unconfirmed: an open job whose state GitHub has not confirmed within
-	// the last three syncs (SPEC.md §3.1 "Unconfirmed jobs").
+	// the last three syncs, or whose run has finished since it was read
+	// (SPEC.md §3.1 "Unconfirmed jobs").
 	Unconfirmed bool  `json:"unconfirmed,omitempty"`
 	ConfirmedAt *Time `json:"confirmed_at,omitempty"`
 	// LastKnown: unconfirmed because no sync is current, but open at the last one.
@@ -786,7 +787,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"possible_labels_unknown":  Int("Of possible, those whose labels are not known. Absent when 0."),
 		"possible_busy":            Int("Of possible, busy; the rest are idle. Absent when 0."),
 		"waiting":                  Int("Jobs waiting now that ask for it."),
-		"oldest_wait_s":            Int("How long the oldest of them has waited; to open_jobs.as_of while open_jobs.stale. Absent when none waits."),
+		"oldest_wait_s":            Int("How long the oldest of them that the last read saw had waited at that read; to open_jobs.as_of while open_jobs.stale. Absent when it saw none of them."),
 		"waiting_runners":          Int("Of runners, those that serve a repo whose jobs wait: only they can take a waiting job. 0 with runners above 0: the matching runners serve other repos, so more of them freeing up won't help."),
 		"waiting_possible":         Int("Runners that might take a waiting job: org runners that match, group access to its repo not verified, and runners whose labels are not known. An org runner verified for another repo that asks is in runners too. Absent when 0."),
 		"waiting_labels_unknown":   Int("Of waiting_possible, those whose labels are not known. Absent when 0."),
@@ -889,13 +890,13 @@ var JobRowSchema = Obj(map[string]Schema{
 	"id": Int("GitHub job id."), "repo": Untrusted("owner/repo."), "workflow": Untrusted(""),
 	"name": Untrusted("Job name."), "branch": Untrusted(""), "status": Str(""), "conclusion": Str(""),
 	"created_at": timeS(""), "started_at": timeS("Absent when no runner has started the job, also on a finished job that never got one."), "completed_at": timeS(""),
-	"queue_s":    Int("Wait for a runner: until it started, or so far. A job cancelled while it waited: until the cancel. Absent on any other finished job that never got a runner."),
+	"queue_s":    Int("Wait for a runner: until it started. On a job still waiting: until confirmed_at, when GitHub was last read for it, not now; it may have started since. A job cancelled while it waited: until the cancel. Absent on any other finished job that never got a runner."),
 	"duration_s": Int("Absent on a job that never started."), "ran_on": Enum(RanOnText, RanOnValues...),
 	"provider": Untrusted("Who supplied the runner: fleet, own-no-agent, github, github-larger, blacksmith, depot, namespace, warpbuild, buildjet, ubicloud, custom:<name> (a rule in Settings) or other (can't be identified)."),
 	"machine":  machineRefSchema, "runner_name": Untrusted(""),
 	"url":     Str("GitHub job page, built from ids."),
 	"fork_pr": Bool("From a fork's pull request: its text was written outside the repo."),
-	"unconfirmed": Bool("An open job GitHub has not confirmed within the last three syncs (or GitHub is not syncing): " +
+	"unconfirmed": Bool("An open job GitHub has not confirmed within the last three syncs (or GitHub is not syncing), or whose run has finished since it was read: " +
 		"its status may be out of date and it may have finished. Never counted as running or queued now."),
 	"last_known": Bool("An unconfirmed job that was open at the last successful sync, while no sync is current: counted in the numbers marked stale."),
 	"probably_finished_at": timeS("Probably finished, waiting for GitHub to confirm: when the job's runner went idle after the job started, as its agent reported, while status still says in_progress. " +

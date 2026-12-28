@@ -1133,7 +1133,9 @@ function overview(q, mode, now, period) {
   // Live: active jobs from the last 72 h, independent of the window; the list stops at 200, the counts don't.
   const live = data.jobs.map(j => (j.created <= now && j.created >= now - 3 * DAY ? jobAt(j, now) : null)).filter(j => j && j.status !== 'completed' && inFilter(only, j.repo));
   live.sort((a, b) => (a.status === b.status ? b.created_at.localeCompare(a.created_at) : a.status === 'in_progress' ? -1 : 1));
-  const totals = openTotals(live);
+  const serving = new Set(machinesList(new URLSearchParams(), mode).items.filter(isServing).map(m => m.id));
+  const down = r => r.stoppedAt && now >= r.stoppedAt;
+  const totals = openTotals(live, j => serving.has(j.machine_id) && !RUNNERS.some(r => r.github_runner_id === j.runner_id && down(r)));
   live.splice(LIVE_CAP);
   const allOldest = data.jobs.length ? Math.min(...data.jobs.map(j => j.created)) : null;
   const out = {
@@ -1581,22 +1583,27 @@ function runnerLabels(q, mode, waiting = false) {
   return { options: [...options].sort(), matching, by_machine, ...(matching.membership_last_known ? { membership_as_of: waitingGroupsAsOf() } : {}), group_options, groups_status: waiting ? waitingGroupsStatus() : 'available' };
 }
 
+const drains = m => m.drain && m.drain.state !== 'overridden', isServing = m => m.status !== 'offline' && !drains(m);
+
 // Overview.live_runners, by the server's rules (live_runners.go). inPage: the
 // machines a runner filter leaves on the page, null without one.
 function liveRunners(q, mode, waiting) {
   const now = Date.now(), only = repoFilter(q), filter = runnerFilter(q);
   const inPage = filter.labels.length || filter.groups.size ? runnerLabels(q, mode, waiting).by_machine : null;
-  const groups = waiting ? waitingRunnerGroups() : RUNNER_GROUPS, out = { busy: 0, idle_machines: 0 };
+  const groups = waiting ? waitingRunnerGroups() : RUNNER_GROUPS, out = { busy: 0, busy_draining: 0, idle_machines: 0 };
   for (const m of (waiting ? waitingMachines(now) : machinesList(new URLSearchParams(), mode)).items) {
-    if (m.status === 'offline' || m.drain && m.drain.state !== 'overridden') continue;
+    if (m.status === 'offline') continue;
     const list = (waiting ? waitingMachineDetail(m.id, now) : machineDetail(m.id, new URLSearchParams(), mode)).runner_list || [];
-    if ((!inPage || inPage[m.id]?.total) && list.some(r => r.listener) && !list.some(r => r.busy)) out.idle_machines++;
+    if (!drains(m) && (!inPage || inPage[m.id]?.total) && list.some(r => r.listener) && !list.some(r => r.busy)) out.idle_machines++;
     for (const r of list) {
       if (!r.listener || !r.busy) continue;
       const scope = (r.github_scope || r.scope || '').toLowerCase(), group = groups.find(g => g.owner === scope && g.members.includes(r.github_runner_id));
       const repos = scope.includes('/') ? [scope] : group && (!waiting || waitingGroupsStatus() === 'available') ? group.repos : null;
-      if (!only || scope.includes('/') && only.has(scope)) out.busy++;
-      else if (!repos || repos.some(x => only.has(x))) out.busy_maybe = (out.busy_maybe || 0) + 1;
+      const sure = !only || scope.includes('/') && only.has(scope);
+      if (!sure && repos && !repos.some(x => only.has(x))) continue;
+      if (drains(m)) out.busy_draining++;
+      else if (sure) out.busy++;
+      else out.busy_maybe = (out.busy_maybe || 0) + 1;
     }
   }
   return out;

@@ -10,6 +10,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/mcp"
+	"github.com/agent-grid/agentsmith/internal/store"
 )
 
 // #187: seven jobs on acme/web wait 49 minutes for [self-hosted, macOS,
@@ -71,6 +72,19 @@ func newSaturatedFixture(t *testing.T) *saturatedFixture {
 		t.Fatal(err)
 	}
 	return f
+}
+
+// End to end: the machine of the saturated fixture has old swap in use, but
+// says it is not short of memory (#657).
+func TestWaitingWhyOldSwapIsNoShortage(t *testing.T) {
+	f := newSaturatedFixture(t)
+	if _, err := f.e.st.DB.Exec(`UPDATE samples SET mem_level = 1 WHERE machine_id = ?`, f.mac.MachineID); err != nil {
+		t.Fatal(err)
+	}
+	ov := decode[api.Overview](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h", nil))
+	if m := ov.Waiting.Groups[0].Matching[0]; !slices.Equal(m.Pressure, []string{api.PressureDisk}) || m.SwapUsed == nil || *m.SwapUsed != 35<<30 {
+		t.Errorf("matching machine: %+v", m)
+	}
 }
 
 func TestWaitingWhySaturated(t *testing.T) {
@@ -182,8 +196,42 @@ func join(l []string) string {
 	return out
 }
 
+// utilOf is samples as store.UtilSamples reads them, 10 s apart.
+func utilOf(samples ...api.Sample) (out []store.UtilSample) {
+	for i, s := range samples {
+		u := store.UtilSample{T: int64(1_800_000_000 + i*10), MemUsed: s.MemUsed, SwapUsed: s.SwapUsed}
+		if s.Pressure != nil {
+			u.MemStallPct, u.MemLevel = s.Pressure.MemSomePct, s.Pressure.MemLevel
+		}
+		out = append(out, u)
+	}
+	return out
+}
+
+// A waiting job's machine is judged like the alert's samples: over the last
+// minute, and past a sample that says nothing (#657).
+func TestWaitingMemoryUsesTheAlertsEvidence(t *testing.T) {
+	stall := func(pct float64) api.Sample { return api.Sample{Pressure: &api.Pressure{MemSomePct: &pct}} }
+	blank := api.Sample{MemUsed: 95 << 30, SwapUsed: 35 << 30}
+	for name, c := range map[string]struct {
+		samples []api.Sample
+		want    bool
+	}{
+		"one quiet sample in a bad minute": {[]api.Sample{stall(40), stall(40), stall(0)}, true},
+		"one spike in a calm minute":       {[]api.Sample{stall(0), stall(0), stall(0), stall(0), stall(20)}, false},
+		"blank after calm":                 {[]api.Sample{stall(0), blank}, false},
+		"blank after stalls":               {[]api.Sample{stall(40), blank}, true},
+		"never any evidence":               {[]api.Sample{blank, blank}, true},
+		"no samples":                       {nil, false},
+	} {
+		if got := memShort(100<<30, utilOf(c.samples...)); got != c.want {
+			t.Errorf("%s: %v, want %v", name, got, c.want)
+		}
+	}
+}
+
 // Pressure at its boundaries (SPEC.md §7 "Waiting jobs"): disk at 90%,
-// memory at 90% with 1 GiB of swap, 5-minute load above 100% of the cores
+// memory by its evidence (#657), 5-minute load above 100% of the cores
 // (a busy machine at 70–100% is not saturated; the 1-minute load is not read).
 func TestMachinePressureBoundaries(t *testing.T) {
 	h := api.Host{Cores: 10, MemTotal: 100 << 30}
@@ -198,6 +246,11 @@ func TestMachinePressureBoundaries(t *testing.T) {
 		{"disk at 90%", api.Sample{DiskTotal: 100, DiskUsed: 90}, []string{api.PressureDisk}},
 		{"memory full, little swap", api.Sample{MemUsed: 95 << 30, SwapUsed: 1<<30 - 1}, []string{}},
 		{"memory full and swapping", api.Sample{MemUsed: 90 << 30, SwapUsed: 1 << 30}, []string{api.PressureMemory}},
+		// Better evidence wins over swap in use, which stays after a shortage.
+		{"stalls at 10%, no swap", api.Sample{MemUsed: 50 << 30, Pressure: &api.Pressure{MemSomePct: new(10.0)}}, []string{api.PressureMemory}},
+		{"old swap, no stalls", api.Sample{MemUsed: 95 << 30, SwapUsed: 35 << 30, Pressure: &api.Pressure{MemSomePct: new(9.9)}}, []string{}},
+		{"high pressure level", api.Sample{MemUsed: 50 << 30, Pressure: &api.Pressure{MemLevel: new(api.MemLevelWarn)}}, []string{api.PressureMemory}},
+		{"old swap, normal level", api.Sample{MemUsed: 95 << 30, SwapUsed: 35 << 30, Pressure: &api.Pressure{MemLevel: new(1)}}, []string{}},
 		{"5-minute load above the cores", api.Sample{Load5: new(float64(10.1))}, []string{api.PressureLoad}},
 		// Windows has no load average: null is never read as overloaded,
 		// even with a 1-minute value beside it.
@@ -205,15 +258,15 @@ func TestMachinePressureBoundaries(t *testing.T) {
 		{"no 5-minute load", api.Sample{Load1: new(float64(99))}, []string{}},
 	}
 	for _, c := range cases {
-		if got := machinePressure(h, &c.s).codes; !slices.Equal(got, c.want) {
+		if got := machinePressure(h, &c.s, utilOf(c.s)).codes; !slices.Equal(got, c.want) {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
 	}
-	if got := machinePressure(h, nil).codes; len(got) != 0 {
+	if got := machinePressure(h, nil, nil).codes; len(got) != 0 {
 		t.Errorf("no sample: %v", got)
 	}
 	// Its load_pct stays null, never 0.
-	if p := machinePressure(h, &api.Sample{MemUsed: 1 << 30, DiskTotal: 100, DiskUsed: 1}); p.load != nil || p.mem == nil || p.disk == nil {
+	if p := machinePressure(h, &api.Sample{MemUsed: 1 << 30, DiskTotal: 100, DiskUsed: 1}, nil); p.load != nil || p.mem == nil || p.disk == nil {
 		t.Errorf("no load average: load %v, mem %v, disk %v", p.load, p.mem, p.disk)
 	}
 }

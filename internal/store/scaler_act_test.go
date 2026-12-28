@@ -153,6 +153,22 @@ func TestSharedDisabledRegistration(t *testing.T) {
 		}
 		exec("UPDATE runners SET service_state='disabled',listener=0,managed=0,busy=0,github_runner_id=11 WHERE root_hash='b'")
 	}
+	// A job last seen waiting for this machine holds the stop, but not once its
+	// run has finished: only its end is not read yet.
+	exec(`INSERT INTO runs (id,repo,status,run_attempt,created_at,updated_at) VALUES (1,'acme/web','in_progress',1,900,900)`)
+	exec(`INSERT INTO jobs (id,run_id,repo,name,status,runner_id,labels_json,created_at) VALUES (1,1,'acme/web','test','queued',11,'[]',900)`)
+	if err := check(); !errors.Is(err, ErrScalerWork) {
+		t.Fatal("a waiting job", err)
+	}
+	exec("UPDATE runs SET status='completed'")
+	if err := check(); err != nil {
+		t.Fatal("a job of a finished run", err)
+	}
+	exec("UPDATE jobs SET status='in_progress'")
+	if err := check(); !errors.Is(err, ErrScalerWork) {
+		t.Fatal("one last seen running", err)
+	}
+	exec("DELETE FROM jobs")
 	exec("DELETE FROM runners WHERE root_hash='b'")
 	if err := check(); !errors.Is(err, ErrScalerWork) {
 		t.Fatal("missing registration", err)

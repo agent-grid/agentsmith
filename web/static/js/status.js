@@ -50,6 +50,9 @@ export function pill(kind, word, title) {
   return h('span', { class: ['pill', kind], title: title || word }, icon(kind), h('span', { class: 'word' }, word));
 }
 
+// The statuses of a job no runner has started.
+export const WAITING = new Set(['queued', 'waiting', 'pending', 'requested']);
+
 // Job status → [kind, word]. Status and conclusion are GitHub's values.
 // Unconfirmed jobs (SPEC.md §3.1): open locally, but GitHub has not
 // confirmed them in its last three syncs, or GitHub is not syncing.
@@ -80,7 +83,7 @@ export function unconfirmedCell(job) {
       `Had ${running ? 'run' : 'waited'} ${fmtDur(s)}`, h('span', { class: 'vh' }, `, ${when}`));
   }
   const word = running ? 'Running?' : 'Waiting?';
-  return h('span', { class: 'muted unconfirmed', title: `${word.slice(0, -1)} as last seen, ${unconfirmedSince(job)}: GitHub has not confirmed this job in its last three syncs, so it may have finished.` },
+  return h('span', { class: 'muted unconfirmed', title: `${word.slice(0, -1)} as last seen, ${unconfirmedSince(job)}: GitHub has not confirmed this job in its last three syncs, or its workflow run has finished since, so it may be over.` },
     `${word} · ${job.confirmed_at ? `as of ${confirmedWhen(job)}` : 'never confirmed'}`);
 }
 
@@ -89,7 +92,7 @@ export function jobState(job) {
   if (job.probably_finished_at && st !== 'completed') return ['neutral', 'probably finished'];
   if (job.unconfirmed && st !== 'completed') return ['warn', st === 'in_progress' ? 'running?' : 'waiting?'];
   if (st === 'in_progress') return ['running', 'running'];
-  if (st === 'queued' || st === 'waiting' || st === 'pending' || st === 'requested') return ['queued', st === 'queued' ? 'queued' : st];
+  if (WAITING.has(st)) return ['queued', st === 'queued' ? 'queued' : st];
   if (st === 'completed') {
     switch (job.conclusion) {
       case 'success': return ['pass', 'success'];

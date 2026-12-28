@@ -86,6 +86,17 @@ func (e memEvidence) underPressure(memTotal, memUsed, swap uint64) bool {
 	return memTotal > 0 && float64(memUsed)/float64(memTotal)*100 >= pressureMemPct && swap >= pressureSwapBytes
 }
 
+// memShort says whether the last sample that can be judged is short of memory:
+// the alert's evidence, but now, not for how long (SPEC.md §7 "Waiting jobs").
+func memShort(memTotal uint64, samples []store.UtilSample) bool {
+	for i := len(samples) - 1; i >= 0; i-- {
+		if e, known := memEvidenceAt(samples, i); known {
+			return e.underPressure(memTotal, samples[i].MemUsed, samples[i].SwapUsed)
+		}
+	}
+	return false
+}
+
 // memPressureRun is the trailing run of samples under memory pressure: when it
 // began, the index of the sample it ends with, and whether it is sustained.
 // Unknown samples neither end nor extend it.

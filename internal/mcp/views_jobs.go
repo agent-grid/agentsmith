@@ -637,7 +637,7 @@ var QueueTimesSchema = Obj(map[string]Schema{
 		"p50_s": secs(""), "p95_s": secs(""), "p99_s": secs(""), "max_s": secs(""), "cancelled_waiting": cancelledWaitingSchema,
 		"over_5m": Int("Of n, those that waited over 5 minutes."), "over_5m_pct": Num("over_5m as a share of n; absent when n is 0."),
 	}, "key", "n", "cancelled_waiting", "over_5m"), ""),
-	"queued_now": Int("Jobs waiting for a runner, now or when last synced: see open_jobs."), "queued_earlier_read": earlierReadSchema("queued_now"), "open_jobs": openJobsSchema, "longest_wait_s": secs("To open_jobs.as_of while open_jobs.stale."), "longest_wait_job_id": Int(""),
+	"queued_now": Int("Jobs waiting for a runner, now or when last synced: see open_jobs."), "queued_earlier_read": earlierReadSchema("queued_now"), "open_jobs": openJobsSchema, "longest_wait_s": secs("How long the job waiting longest had waited at the last read of the queue (open_jobs.read_at), not now; to open_jobs.as_of while open_jobs.stale. A job that read did not see is left out: it may have started."), "longest_wait_job_id": Int(""),
 }, "as_of", "window", "group_by", "overall", "previous", "groups", "queued_now", "open_jobs")
 
 // BenchmarksSchema is benchmarks's outputSchema.
@@ -760,7 +760,7 @@ var AttentionSchema = Obj(map[string]Schema{
 		"summary": Str("Fixed text with ids and numbers only; names are in subject."),
 		"evidence": Obj(noAgentSchema(map[string]Schema{
 			"silence_s": Int(""), "runners_online_24h": Int(""), "queue_p95_s": Int(""), "baseline_p95_s": Int(""),
-			"jobs": Int(""), "wait_s": Int("How long the oldest waiting job has waited; with stale, had waited by as_of."), "stale": Bool("queue_rising: the waiting jobs are last known, at as_of; they may have started since."), "as_of": timeS("queue_rising with stale: the last successful GitHub sync."), "load_pct": Num(""), "peak_hour_utilization_pct": Num(""),
+			"jobs": Int(""), "wait_s": Int("How long the oldest waiting job had waited at the last read of the queue, not now; with stale, by as_of."), "stale": Bool("queue_rising: the waiting jobs are last known, at as_of; they may have started since."), "as_of": timeS("queue_rising with stale: the last successful GitHub sync."), "load_pct": Num(""), "peak_hour_utilization_pct": Num(""),
 			"disk_pct": Num("disk_full: the fullest disk, agent-reported."), "disk_mount": Untrusted("disk_full: its mount, or [path] under a home directory; absent from an older agent."), "agent_version": Str(""),
 			"mem_pct": Num("memory_pressure: agent-reported."), "swap_used": Int("memory_pressure: bytes, agent-reported."),
 			"mem_stall_pct": Num("memory_pressure on Linux: share of the last minute in which tasks waited for memory."), "mem_level": Int("memory_pressure on macOS: 2 high, 4 critical."),
@@ -784,7 +784,7 @@ var AttentionSchema = Obj(map[string]Schema{
 			"matching": Arr(Obj(map[string]Schema{
 				"no_agent":   Bool("Not a machine: the online runners GitHub lists that no agent reports, as one entry. Nothing is known of their load."),
 				"machine_id": Str("Machine id (m_…); empty with no_agent."), "runners": Int("Online runners there that can take the jobs."), "busy": Int(""),
-				"pressure": Arr(Enum("", WaitPressures...), "Agent-reported: the fullest disk at or above 90%; memory at or above 90% with 1 GiB of swap in use; 5-minute load above 100% of cores."),
+				"pressure": Arr(Enum("", WaitPressures...), "Agent-reported: the fullest disk at or above 90%; short of memory now, whatever swap is in use (memory_swap: judged like memory_pressure, but not for how long); 5-minute load above 100% of cores."),
 				"disk_pct": Num("The fullest disk, agent-reported."), "disk_mount": Untrusted("Its mount."), "mem_pct": Num("Agent-reported."),
 				"reserved":        Int("Of runners, those with a reserved (release-only) label: these jobs can run on them."),
 				"reserved_labels": Arr(Untrusted(""), "The reserved labels."),

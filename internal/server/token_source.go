@@ -358,6 +358,12 @@ func newTokenSource(cfg Config) *tokenSource {
 	return &tokenSource{cfg: c, key: c.budgetKey()}
 }
 
+// usableNow is usable for a caller that does not hold mu.
+func (t *tokenSource) usableNow(now time.Time) bool {
+	_, _, ok := t.current(now)
+	return ok
+}
+
 // current is the token to use at now, if there is one.
 func (t *tokenSource) current(now time.Time) (token string, version int64, ok bool) {
 	t.mu.Lock()
@@ -672,8 +678,14 @@ func (s *Server) tokenLoop(ctx context.Context) {
 // appTokenAuth is the github.Auth for the App token.
 type appTokenAuth struct{ s *Server }
 
-func (a appTokenAuth) Token(context.Context) (string, any, error) {
+func (a appTokenAuth) Token(ctx context.Context) (string, any, error) {
 	token, version, ok := a.s.tokens.current(a.s.Now())
+	if !ok {
+		// A request sent beside this one may have been refused, and be renewing
+		// it: renewAppToken waits for that.
+		a.s.renewAppToken(ctx)
+		token, version, ok = a.s.tokens.current(a.s.Now())
+	}
 	if !ok {
 		return "", nil, errAppTokenDown
 	}
@@ -693,7 +705,9 @@ func (a appTokenAuth) Unauthorized(ctx context.Context, v any) error {
 	case dropped && fresh:
 		t.failed(now, api.TokenErrRefused)
 		a.s.Log.Warn("GitHub App token could not be renewed", "reason", api.TokenErrRefused)
-	case dropped:
+	case dropped, !t.usableNow(now):
+		// Not dropped here: a request sent beside this one was refused first and
+		// is renewing it. renewAppToken waits for that, and does no second one.
 		a.s.renewAppToken(ctx)
 	}
 	if _, _, ok := t.current(a.s.Now()); !ok {

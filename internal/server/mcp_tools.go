@@ -675,7 +675,7 @@ func (s *Server) toolGetMachine(ctx context.Context, raw json.RawMessage) (any, 
 		})
 	}
 	for _, j := range jobs {
-		row := jobRow(j.Job, s.mcpNow())
+		row := jobRow(j.Job)
 		row.ForkPR = j.ForkPR
 		out.RecentJobs = append(out.RecentJobs, row)
 	}
@@ -712,9 +712,10 @@ func jobURL(repo string, runID, jobID int64) string {
 // jobRow is one job for the MCP tools. queue_s is the queue time
 // (started_at − created_at) once a runner started the job, or completed_at −
 // created_at when it was cancelled before one did; while it still
-// waits, the wait so far: up to now, or up to confirmed_at when unconfirmed
-// (SPEC.md §3.1), never an open-ended guess.
-func jobRow(j api.Job, now time.Time) mcp.JobRow {
+// waits, the wait up to confirmed_at, when GitHub was last read for it: it may
+// have started since, so it never grows between two reads (SPEC.md §3.1 "Queue
+// read").
+func jobRow(j api.Job) mcp.JobRow {
 	out := mcp.JobRow{
 		ID: j.ID, Repo: mcp.Clean(j.Repo), Workflow: mcp.Clean(j.Workflow), Name: mcp.Clean(j.Name),
 		Branch: mcp.Clean(j.Branch), Status: mcp.Clean(j.Status), Conclusion: mcp.Clean(j.Conclusion),
@@ -727,18 +728,10 @@ func jobRow(j api.Job, now time.Time) mcp.JobRow {
 	if j.MachineID != "" {
 		out.Machine = &mcp.MachineRef{ID: j.MachineID, Name: mcp.Clean(j.MachineName)}
 	}
-	if store.JobNotStarted(j.Status) && j.StartedAt == nil {
-		until := now
-		if j.Unconfirmed {
-			until = time.Time{}
-			if j.ConfirmedAt != nil {
-				until = *j.ConfirmedAt
-			}
-		}
-		if !until.IsZero() && !until.Before(j.CreatedAt) {
-			wait := until.Sub(j.CreatedAt).Seconds()
-			out.QueueS = mcp.Seconds(&wait)
-		}
+	if store.JobNotStarted(j.Status) && j.StartedAt == nil && j.ConfirmedAt != nil {
+		// A job created while the read that brought it ran: it had not waited yet.
+		wait := max(j.ConfirmedAt.Sub(j.CreatedAt), 0).Seconds()
+		out.QueueS = mcp.Seconds(&wait)
 	}
 	return out
 }

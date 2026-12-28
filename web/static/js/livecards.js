@@ -97,7 +97,7 @@ function kindRows(kinds, { waiting, oldest }) {
 
 const IDLE = [['idle_can_take', 'Idle, fits a waiting job'], ['idle_possible', 'Idle, may fit'], ['idle_cant_take_labels', 'Idle, other labels'],
   ['idle_cant_take_scope', 'Idle, other repo'], ['idle_cant_take_reserved', 'Idle, releases only']];
-const PRESSURE = { disk_full: m => (isNum(m.disk_pct) ? `disk ${Math.round(m.disk_pct)}%` : 'disk full'), memory_swap: () => 'swapping', load_high: () => 'overloaded' };
+const PRESSURE = { disk_full: m => (isNum(m.disk_pct) ? `disk ${Math.round(m.disk_pct)}%` : 'disk full'), memory_swap: () => 'short of memory', load_high: () => 'overloaded' };
 
 // The machines under pressure among those whose runners fit waiting jobs, once
 // each.
@@ -229,14 +229,17 @@ function runningTile(ls, known, jobsHref) {
   const agents = ls.behind === 'all', some = ls.behind === 'some';
   const from = ls.scoped ? 'busy runners fleet-wide' : 'busy runners';
   const showed = !agents && !some ? null : line(h('a', { class: 'stat-link', href: running }, 'GitHub showed ', mono(fmtNum(n))), !old && ls.readAt ? [', ', ago(ls.readAt)] : null);
+  // Without it, "6 from busy runners" beside "GitHub showed 6" explains nothing.
+  const one = ls.apartOnFleet === 1 ? 'on another runner' : 'on other runners';
+  const held = some && ls.apartOnFleet ? line(n === 1 ? 'On another runner' : `${fmtNum(ls.apartOnFleet)} of them ${one}`) : null;
   return kit.statTile({
     id: 'Running', label: 'Jobs running', value: !known ? null : agents ? ls.sure : some ? h('span', { class: 'stat-words' }, 'More than GitHub showed') : n,
     href: agents ? MACHINES : running, hrefNote: agents ? BY_MACHINE : null, stale: old && !agents ? staleMark(old) : null,
-    sub: !known ? null : [agents ? line(`From ${from}`) : null, some ? line(h('a', { class: 'stat-link', href: MACHINES }, mono(fmtNum(ls.sure)), ` from ${from}`)) : null, some && ls.maybe ? line(mayBe(ls.maybe, true)) : ls.behind === 'maybe' ? line(mayBe(ls.sure + ls.maybe)) : null, showed, agents && old ? line(staleMark(old)) : null,
+    sub: !known ? null : [agents ? line(`From ${from}`) : null, some ? line(h('a', { class: 'stat-link', href: MACHINES }, mono(fmtNum(ls.sure)), ` from ${from}`)) : null, some && ls.maybe ? line(mayBe(ls.maybe, true)) : ls.behind === 'maybe' ? line(mayBe(ls.sure + ls.maybe)) : null, showed, held, agents && old ? line(staleMark(old)) : null,
       all ? line(n === 1 ? ONE[all[0]] : `All ${ONE[all[0]].toLowerCase()}`) : null,
       figures([...(all || !n ? [] : parts.filter(p => p[0] !== 'elsewhere' || p[1] > 0).map(p => fig(p[0], fmtNum(p[1]), p[2], null, p[3]))), done]),
       ...readLine(ls, ls.runningEarlier, !showed)],
-    info: ['Jobs in progress on any runner, as of GitHub\'s last read. When the busy runners outnumber the jobs GitHub showed on them, the card says so. A busy runner can also be on a job of a repo that isn\'t watched.', JOBS_SCOPE, ls.unconfirmed ? UNCONFIRMED : null, ls.runningEarlier ? facts([row('earlier', 'Read earlier', lastRead(ls.runningEarlier))]) : null,
+    info: ['Jobs in progress on any runner, as of GitHub\'s last read. When the busy runners outnumber the jobs GitHub showed on them, the card says so. "Other runners" drain, are offline or belong to a removed machine: they are not among the busy ones here. A busy runner can also be on a job of a repo that isn\'t watched.', JOBS_SCOPE, ls.unconfirmed ? UNCONFIRMED : null, ls.runningEarlier ? facts([row('earlier', 'Read earlier', lastRead(ls.runningEarlier))]) : null,
       'Likely done: its runner went idle, GitHub still shows it running. Not in the number.'].filter(Boolean),
   });
 }

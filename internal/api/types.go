@@ -743,6 +743,10 @@ type OpenTotals struct {
 	LongestWaitS *int64 `json:"longest_wait_s"`
 	Running      int    `json:"running"`
 	RunningFleet int    `json:"running_fleet"` // of Running, on the fleet's runners
+	// RunningServing: of RunningFleet, on machines that are online and not
+	// draining, whose busy runners LiveRunners.Busy counts, and not on a
+	// runner whose listener is down (#764).
+	RunningServing int `json:"running_serving"`
 	// RunningOwnNoAgent: of Running, on the operator's own runners without
 	// an agent (ProviderOwnNoAgent).
 	RunningOwnNoAgent int `json:"running_own_no_agent"`
@@ -1064,7 +1068,7 @@ const (
 // Machine pressure codes (WaitingMachine.pressure, MachineWaiting.pressure).
 const (
 	PressureDisk   = "disk_full"   // disk at or above 90%
-	PressureMemory = "memory_swap" // memory at or above 90% and at least 1 GiB of swap in use
+	PressureMemory = "memory_swap" // short of memory by the evidence of AlertMemoryPressure, now; the name is from before #657
 	PressureLoad   = "load_high"   // 5-minute load above 100% of its cores
 )
 
@@ -1551,8 +1555,13 @@ type LiveRunners struct {
 	// watched, which Live never counts. A runner filter does not narrow it.
 	Busy int `json:"busy"`
 	// BusyMaybe: busy org runners that might be on a job of the selected
-	// repos, and those whose registration is not known.
+	// repos, those whose registration is not known, and those last seen busy
+	// before their machine's scan of its runners failed.
 	BusyMaybe int `json:"busy_maybe,omitempty"`
+	// BusyDraining: busy runners of draining machines that are on a job of the
+	// selected repos or might be, in neither count above. A runner filter does
+	// not narrow it.
+	BusyDraining int `json:"busy_draining"`
 	// IdleMachines: of Machines.Online, those with a runner online and, over
 	// all their runners, none busy and none of unknown state.
 	IdleMachines int `json:"idle_machines"`
@@ -1898,8 +1907,9 @@ type Job struct {
 	HTMLURL     string     `json:"html_url,omitempty"`
 	// Unconfirmed marks an open job (not completed) whose state GitHub has
 	// not confirmed within the last three syncs (store.ConfirmedFrom), or
-	// while GitHub is not syncing: it may have finished (SPEC.md §3.1
-	// "Unconfirmed jobs").
+	// while GitHub is not syncing: it may have finished. Also one whose run has
+	// finished and whose own end is not read yet (SPEC.md §3.1 "Unconfirmed
+	// jobs").
 	// ConfirmedAt is when the poller last read it, absent if never.
 	Unconfirmed bool       `json:"unconfirmed,omitempty"`
 	ConfirmedAt *time.Time `json:"confirmed_at,omitempty"`

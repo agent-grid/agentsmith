@@ -294,7 +294,7 @@ func (s *Store) OpenJobTotals(ctx context.Context, from, to time.Time, repos ...
 		return out, err
 	}
 	// A probably finished job is in no other count.
-	args := []any{}
+	args := []any{Unix(fresh.now.Add(-OnlineAfter))} // CurrentSQL's cutoff
 	counts := `SELECT COUNT(*),
 		COUNT(CASE WHEN known AND status NOT IN ('in_progress','pending') THEN 1 END),
 		COUNT(CASE WHEN known AND status='queued' THEN 1 END),
@@ -302,12 +302,17 @@ func (s *Store) OpenJobTotals(ctx context.Context, from, to time.Time, repos ...
 		MIN(CASE WHEN known AND status NOT IN ('in_progress','pending') THEN created_at END),
 		COUNT(CASE WHEN known AND NOT finished AND status='in_progress' THEN 1 END),
 		COUNT(CASE WHEN known AND NOT finished AND status='in_progress' AND ran_on='` + api.RanOnFleet + `' THEN 1 END),
+		COUNT(CASE WHEN known AND NOT finished AND status='in_progress' AND ran_on='` + api.RanOnFleet + `' AND serving THEN 1 END),
 		COUNT(CASE WHEN finished THEN 1 END),
 		COUNT(CASE WHEN earlier AND status NOT IN ('in_progress','pending') THEN 1 END),
 		MIN(CASE WHEN earlier AND status NOT IN ('in_progress','pending') THEN synced_at END),
 		COUNT(CASE WHEN earlier AND NOT finished AND status='in_progress' THEN 1 END),
 		MIN(CASE WHEN earlier AND NOT finished AND status='in_progress' THEN synced_at END)`
-	query := ` FROM (SELECT j.status,j.created_at,j.ran_on,j.runner_name,j.runner_group_name,j.labels_json,j.synced_at,` +
+	// On a serving machine, and not on a runner whose listener is down: no count
+	// of busy runners has that one. A job no known runner matches stays in.
+	serving := `EXISTS(SELECT 1 FROM machines m WHERE m.id=j.machine_id AND m.revoked_at IS NULL AND ` + CurrentSQL + ` AND NOT ` + drainHoldsSQL + `
+		AND COALESCE((SELECT MAX(k.listener) FROM runners k WHERE k.machine_id=m.id AND ` + runnerOfJob("k") + `),1)) AS serving,`
+	query := `j.status,j.created_at,j.ran_on,j.runner_name,j.runner_group_name,j.labels_json,j.synced_at,` +
 		fresh.known("j") + ` AS known,` + fresh.earlier("j") + ` AS earlier,` + probablyFinishedAt(fresh.now) + ` IS NOT NULL AS finished FROM jobs j INDEXED BY jobs_by_created
 		WHERE ` + jobsNotSkipped + " AND " + notCopied("j.") + " AND " + jobActive + " AND j.created_at>=? AND j.created_at<=?"
 	args = append(args, from.Unix(), to.Unix())
@@ -319,14 +324,14 @@ func (s *Store) OpenJobTotals(ctx context.Context, from, to time.Time, repos ...
 	}
 	var oldest, waitingRead, runningRead sql.NullInt64
 	var waitingEarlier, runningEarlier int
-	if err := s.DB.QueryRowContext(ctx, counts+query+")", args...).Scan(&out.Total, &out.Waiting, &out.Queued, &out.Pending, &oldest, &out.Running, &out.RunningFleet, &out.ProbablyFinished,
+	if err := s.DB.QueryRowContext(ctx, counts+" FROM (SELECT "+serving+query+")", args...).Scan(&out.Total, &out.Waiting, &out.Queued, &out.Pending, &oldest, &out.Running, &out.RunningFleet, &out.RunningServing, &out.ProbablyFinished,
 		&waitingEarlier, &waitingRead, &runningEarlier, &runningRead); err != nil {
 		return out, err
 	}
 	out.WaitingEarlierRead, out.RunningEarlierRead = earlierRead(waitingEarlier, waitingRead), earlierRead(runningEarlier, runningRead)
 	out.OldestCreatedAt = NullTime(oldest)
 	out.Unconfirmed = out.Total - out.Waiting - out.Pending - out.Running - out.ProbablyFinished
-	own, err := s.runningOwnNoAgent(ctx, query, args)
+	own, err := s.runningOwnNoAgent(ctx, query, args[1:])
 	// The two reads are not one snapshot: never more than the first one saw.
 	out.RunningOwnNoAgent = min(own, out.Running-out.RunningFleet)
 	return out, err
@@ -334,13 +339,14 @@ func (s *Store) OpenJobTotals(ctx context.Context, from, to time.Time, repos ...
 
 // runningOwnNoAgent counts OpenJobTotals' running jobs on the operator's own
 // runners without an agent, which only the classifier can tell from other
-// runners the database holds as "other". from is its FROM clause, still open.
-func (s *Store) runningOwnNoAgent(ctx context.Context, from string, args []any) (int, error) {
+// runners the database holds as "other". jobs is its subquery after SELECT,
+// still open.
+func (s *Store) runningOwnNoAgent(ctx context.Context, jobs string, args []any) (int, error) {
 	rules, err := s.ProviderRules(ctx)
 	if err != nil {
 		return 0, err
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT ran_on,labels_json,runner_name,runner_group_name`+from+
+	rows, err := s.DB.QueryContext(ctx, `SELECT ran_on,labels_json,runner_name,runner_group_name FROM (SELECT `+jobs+
 		`) WHERE known AND NOT finished AND status='in_progress' AND ran_on IN ('hosted','other')`, args...)
 	if err != nil {
 		return 0, err
@@ -382,9 +388,14 @@ func probablyFinishedAt(now time.Time) string {
 		SELECT CASE WHEN MIN(COALESCE(k.idle_at,0))>MAX(` + after + `,COALESCE((SELECT r.jobs_read_at FROM runs r WHERE r.id=j.run_id),j.synced_at,0))
 			AND MIN(k.last_seen_at)>=` + strconv.FormatInt(Unix(now.Add(-OnlineAfter)), 10) + `
 			THEN CASE WHEN MAX(k.idle_since)>j.started_at THEN MAX(k.idle_since) ELSE ` + after + ` END END
-		FROM runners k WHERE k.machine_id=j.machine_id AND ` + runnerScopeFits("k") + `
-			AND (k.github_runner_id=j.runner_id OR ((k.github_runner_id IS NULL OR j.runner_id IS NULL) AND k.name<>'' AND k.name=j.runner_name))
+		FROM runners k WHERE k.machine_id=j.machine_id AND ` + runnerOfJob("k") + `
 	) END)`
+}
+
+// runnerOfJob: runner alias a is the one job j is on, by id; by name only where
+// one of the two has no id, as a new runner can take an old one's name.
+func runnerOfJob(a string) string {
+	return `(` + a + `.github_runner_id=j.runner_id OR ((` + a + `.github_runner_id IS NULL OR j.runner_id IS NULL) AND ` + a + `.name<>'' AND ` + a + `.name=j.runner_name)) AND ` + runnerScopeFits(a)
 }
 
 // jobCols is what scanJob reads, over jobs j LEFT JOIN machines m.
@@ -514,13 +525,23 @@ func (s *Store) jobFreshness(ctx context.Context) (freshness, error) {
 
 // known in SQL: open job j is confirmed, or last known while stale. It was
 // read since confirmedFrom, and its run's jobs were not read since without it:
-// GitHub then no longer lists it.
+// GitHub then no longer lists it. Nor has its run
+// finished without its jobs being read since (endedUnread): it is over then.
 func (f freshness) known(j string) string {
 	if f.lastSuccess.IsZero() {
 		return "0"
 	}
 	return `(` + j + `.status<>'completed' AND COALESCE(` + j + `.synced_at>=` + strconv.FormatInt(Unix(f.confirmedFrom), 10) +
-		` AND ` + j + `.synced_at>=COALESCE((SELECT r.jobs_read_at FROM runs r WHERE r.id=` + j + `.run_id),0),0))`
+		` AND ` + j + `.synced_at>=COALESCE((SELECT r.jobs_read_at FROM runs r WHERE r.id=` + j + `.run_id),0),0)
+		AND NOT ` + endedUnread(j) + `)`
+}
+
+// endedUnread in SQL: the run of job j has finished, and its jobs were not read
+// since (upsertPollRun clears jobs_synced_updated_at then). The fast queue read
+// leaves some to the full sync. An open job of such a run is over, only its end
+// is not known yet.
+func endedUnread(j string) string {
+	return `EXISTS (SELECT 1 FROM runs r WHERE r.id=` + j + `.run_id AND r.status='completed' AND r.jobs_synced_updated_at IS NULL)`
 }
 
 // earlier in SQL: j is confirmed by a read before the last successful sync.

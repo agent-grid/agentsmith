@@ -90,7 +90,7 @@ func TestDataDiskAndSwapEndToEnd(t *testing.T) {
 			a.Since == nil || !a.Since.Equal(now.Add(-20*time.Minute)) {
 			t.Errorf("alert: %+v since %v", a, a.Since)
 		}
-		if p := machinePressure(m.Host, m.Latest); !slices.Equal(p.codes, []string{api.PressureDisk}) || p.diskMount != "/mnt/data" {
+		if p := machinePressure(m.Host, m.Latest, nil); !slices.Equal(p.codes, []string{api.PressureDisk}) || p.diskMount != "/mnt/data" {
 			t.Errorf("pressure: %+v", p)
 		}
 	}

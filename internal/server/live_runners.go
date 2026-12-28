@@ -12,7 +12,9 @@ import (
 // liveRunners says what the agents report beside GitHub's job counts
 // (Overview.live_runners, #733). Busy runners are the whole fleet's by the
 // rule of Counts.Busy, placed by the job counts' scope, which a runner filter
-// does not change. Idle machines are among the machines the page counts.
+// does not change; the draining machines' are apart, as their jobs are
+// (OpenTotals.RunningServing, #744). Idle machines are among the machines the
+// page counts.
 func (s *Server) liveRunners(ctx context.Context, now time.Time, repos []string, scope *overviewScope) (*api.LiveRunners, error) {
 	snapshots, err := s.Store.RunnerLabelSnapshots(ctx, now)
 	if err != nil {
@@ -32,6 +34,9 @@ func liveRunnersOf(fleet []filterRunner, repos []string, scope *overviewScope) *
 	out, machines := &api.LiveRunners{}, map[string]*machine{}
 	for _, r := range fleet {
 		if !r.Serving {
+			if in, _ := runsFor(r, repos); in && r.MachineCurrent && r.Draining && r.Listener && r.Busy {
+				out.BusyDraining++
+			}
 			continue
 		}
 		m := machines[r.MachineID]
@@ -46,7 +51,7 @@ func liveRunnersOf(fleet []filterRunner, repos []string, scope *overviewScope) *
 			continue
 		}
 		switch in, sure := runsFor(r, repos); {
-		case in && sure:
+		case in && sure && r.Current:
 			out.Busy++
 		case in:
 			out.BusyMaybe++

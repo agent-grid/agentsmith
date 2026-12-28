@@ -40,7 +40,7 @@ console.log([
 ].join("\n"));`)
 	want := strings.Join([]string{
 		"macOS · mac-ci",
-		"2 match, both busy, on mac-1, which is 94% disk-full and swapping",
+		"2 match, both busy, on mac-1, which is 94% disk-full and short of memory",
 		"4 idle are Linux ARM64, registered to acme/api · 2 idle don't have the mac-ci label (macOS ARM64) · 2 idle are kept for releases (acme-release, mac-release)",
 		"no online runner matches",
 		"2 match, 1 idle, on mac-1",
@@ -64,7 +64,7 @@ console.log([
 }
 
 // ?mock=saturated reproduces #187: seven waiting on mac-1's busy, disk-full,
-// swapping runners, beside eight idle runners that can't take them.
+// memory-short runners, beside eight idle runners that can't take them.
 func TestMockSaturated(t *testing.T) {
 	t.Parallel()
 	got := runJS(t, mockPrelude+`
