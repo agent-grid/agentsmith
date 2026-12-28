@@ -19,6 +19,8 @@ type (
 	azureVM         = azurepower.VM
 	azureError      = azurepower.Error
 	azurePowerState = azurepower.Power
+	azureStop       = azurepower.StopAnswer
+	azureOperation  = azurepower.OperationState
 )
 
 const (
@@ -29,6 +31,10 @@ const (
 	vmStopped     = azurepower.Stopped
 	vmUnknown     = azurepower.Unknown
 
+	azureOperationSucceeded = azurepower.OperationSucceeded
+	azureOperationFailed    = azurepower.OperationFailed
+	azureOperationOpen      = azurepower.OperationOpen
+
 	azureCredential  = azurepower.CodeCredential
 	azureForbidden   = azurepower.CodeForbidden
 	azureNotFound    = azurepower.CodeNotFound
@@ -37,13 +43,15 @@ const (
 )
 
 // machinePower reads, starts and deallocates one VM, named by its full resource
-// id. A nil error of Start and Deallocate means accepted, not done: Read says
-// when it is. Both call dispatched synchronously once at the first management
-// POST, never for sign-in or a failure before that POST.
+// id. A nil error of Start means accepted, not done: Read says when it is. It
+// calls dispatched synchronously once at the first management POST, never for
+// sign-in or a failure before that POST. DeallocateOnce sends at most one
+// request, after look said yes; Operation says what became of it.
 type machinePower interface {
 	Read(ctx context.Context, vmID string) (azureVM, error)
 	Start(ctx context.Context, vmID string, dispatched func()) error
-	Deallocate(ctx context.Context, vmID string, dispatched func()) error
+	DeallocateOnce(ctx context.Context, vmID, requestID string, look func() bool) azureStop
+	Operation(ctx context.Context, vmID, ref string) (azureOperation, time.Time, error)
 	CertExpires() time.Time
 }
 

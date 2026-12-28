@@ -652,12 +652,17 @@ func TestScalerRestsAnHourAfterTheFailure(t *testing.T) {
 	l.wantSent("start 1", "start 1")
 
 	l = idling(t)
-	l.az.set(func() { l.az.quiet = true })
+	l.az.set(func() { l.az.quiet, l.az.operation, l.az.state = true, "/op?1", "open" })
 	l.untilSent("deallocate 1")
 	l.az.power(0, vmStopping)
 	l.look()
 	l.quiet(2 * time.Hour)
 	l.az.power(0, vmRunning)
+	l.look()
+	if a := l.auto()[0]; a.EndedAt != nil {
+		t.Fatalf("ended while Azure still works on it: %+v", a)
+	}
+	l.az.set(func() { l.az.state = azureOperationFailed })
 	l.look()
 	if a := l.auto()[0]; a.Ended != "failed" {
 		t.Fatalf("row %+v", a)

@@ -89,6 +89,9 @@ func (e *Error) Error() string {
 // are paths to PEM files; neither value is a secret, the key file's content is.
 type Config struct {
 	TenantID, ClientID, CertFile, KeyFile string
+	// Transport is how both hosts are reached, nil for Go's default. A copy of it
+	// is used.
+	Transport *http.Transport
 }
 
 // Format prints a fixed word for every verb: the ids and the paths of a
@@ -145,7 +148,11 @@ func New(cfg Config) (*Client, error) {
 	}
 	// One connection per request: Go sends a request again by itself when a
 	// kept connection turns out closed, and here one call is one request.
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport := cfg.Transport
+	if transport == nil {
+		transport = http.DefaultTransport.(*http.Transport)
+	}
+	transport = transport.Clone()
 	transport.DisableKeepAlives = true
 	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &Client{

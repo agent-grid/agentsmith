@@ -524,7 +524,7 @@ func TestScalerOffDuringAnAction(t *testing.T) {
 		l.e.advance(2 * time.Minute)
 		l.look()
 		l.wantSent("deallocate 1")
-		if a := l.auto()[0]; a.Ended != "dropped" || a.Error != "switched_off" {
+		if a := l.auto()[0]; a.EndedAt != nil {
 			t.Errorf("%s: row %+v", off, a)
 		}
 
@@ -623,7 +623,7 @@ func TestScalerRestartInTheMiddle(t *testing.T) {
 	}
 }
 
-// What had no effect is sent at most three times, a minute apart; then it has
+// A start that had no effect is sent at most three times, a minute apart; then it has
 // failed and the machine is left alone for an hour.
 func TestScalerNoEffect(t *testing.T) {
 	for _, c := range []struct {
@@ -652,15 +652,6 @@ func TestScalerNoEffect(t *testing.T) {
 		if got := l.refusal(0, "start"); got != "start_failed" {
 			t.Errorf("refusal %q", got)
 		}
-	}
-	l := idling(t)
-	l.az.set(func() { l.az.quiet = true })
-	for range 20 {
-		l.minute()
-	}
-	l.wantSent("deallocate 1", "deallocate 1", "deallocate 1")
-	if a := l.auto(); len(a) != 1 || a[0].Ended != "failed" || l.refusal(0, "stop") != "stop_failed" {
-		t.Errorf("rows %+v, refusal %q", a, l.refusal(0, "stop"))
 	}
 }
 

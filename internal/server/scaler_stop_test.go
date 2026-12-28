@@ -12,6 +12,8 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/github"
+	"github.com/agent-grid/agentsmith/internal/scaler"
+	"github.com/agent-grid/agentsmith/internal/store"
 	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
@@ -75,34 +77,23 @@ func TestLinuxStopFinalCheck(t *testing.T) {
 }
 
 func TestLinuxStopNewWorkInTransaction(t *testing.T) {
-	for _, retry := range []bool{false, true} {
-		l := restrictedStop(t)
-		l.stopJobs(map[string]any{"id": 1, "status": "queued", "labels": []string{"other"}})
-		l.az.set(func() { l.az.quiet = true })
-		if retry {
-			l.minute()
-			l.wantSent("deallocate 1")
+	l := restrictedStop(t)
+	l.stopJobs(map[string]any{"id": 1, "status": "queued", "labels": []string{"other"}})
+	inserted := false
+	l.e.srv.scaler.checking = func(inside bool) {
+		if inside && !inserted {
+			inserted = true
+			id := l.job("in_progress", "", time.Second)
+			l.exec("UPDATE jobs SET runner_id=101 WHERE id=?", id)
 		}
-		inserted := false
-		l.e.srv.scaler.checking = func(inside bool) {
-			if inside && !inserted {
-				inserted = true
-				id := l.job("in_progress", "", time.Second)
-				l.exec("UPDATE jobs SET runner_id=101 WHERE id=?", id)
-			}
-		}
-		l.minute()
-		if !inserted {
-			t.Fatalf("retry=%v: never reached transaction", retry)
-		}
-		if retry {
-			l.wantSent("deallocate 1")
-			if rows := l.auto(); len(rows) != 1 || rows[0].Tries != 1 || rows[0].EndedAt != nil {
-				t.Fatal(rows)
-			}
-		} else {
-			l.wantSent()
-		}
+	}
+	l.minute()
+	if !inserted {
+		t.Fatal("never reached the transaction")
+	}
+	l.wantSent()
+	if state, reason := l.request(); state != store.StopNeverSent || reason != scaler.WorkWaits {
+		t.Fatalf("request %s, %s", state, reason)
 	}
 }
 
