@@ -325,6 +325,7 @@ func TestReturnIsKeptWithAnOldList(t *testing.T) {
 	l, first, _ := halfBack(t, func(*api.ScalerSettings) {})
 	l.exec(`UPDATE jobs SET status = 'completed', conclusion = 'success', completed_at = ? WHERE id = ?`, l.e.now().Unix(), first)
 	l.hub(func() { l.agent[0], l.runner[0].Busy = false, false })
+	l.quiet(20 * time.Second) // the list is from after the start
 	l.sync()
 	l.quiet(scalerListAge + 20*time.Second)
 	settings, err := l.e.st.Settings(t.Context())
