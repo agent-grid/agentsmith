@@ -124,7 +124,7 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 				continue
 			}
 			if a.Action == "stop" && a.Error == azureForbidden {
-				add("no_effect", mcp.SeverityWarning, a.MachineID, a.EndedAt, "Azure refused to stop %s: the dashboard's role lacks the right Microsoft.Compute/virtualMachines/deallocate/action on this VM. The machine stays on. It is left alone for an hour.", name(a.MachineID))
+				add("no_effect", mcp.SeverityWarning, a.MachineID, a.EndedAt, "Azure does not allow the dashboard to stop %s. Check that its role has the right Microsoft.Compute/virtualMachines/deallocate/action on this VM. The machine stays on. It is left alone for an hour.", name(a.MachineID))
 				continue
 			}
 			if a.Action == "stop" && a.Error == azureLocked {

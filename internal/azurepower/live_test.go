@@ -16,7 +16,8 @@ import (
 // TestLive asks real Azure what docs/azure-power.md says of a stop. It is
 // skipped unless AGENTSMITH_AZURE_LIVE names a file with the settings below and
 // AGENTSMITH_AZURE_STEP says what to do. It turns the VM on and off, so give it
-// a throwaway one, never a machine that runs jobs.
+// a throwaway one, never a machine that runs jobs. Run it with -count=1, or Go
+// may show an earlier result again.
 //
 // It prints statuses, Azure's codes and yes or no; never a token, an id, a name
 // or Azure's reference.
@@ -93,7 +94,7 @@ func (l liveLog) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
 	resp.Body.Close()
-	resp.Body = io.NopCloser(bytes.NewReader(body))
+	resp.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body), failing{err})) // a cut-off answer stays one
 	id := r.Header.Get("x-ms-client-request-id")
 	var names []string // never their values
 	for name := range resp.Header {
@@ -104,5 +105,15 @@ func (l liveLog) RoundTrip(r *http.Request) (*http.Response, error) {
 	slices.Sort(names)
 	l.t.Logf("%s: %d, code %q, our id repeated: %t, operation header: %t, %v", r.Method, resp.StatusCode, errorCode(body),
 		id != "" && strings.EqualFold(resp.Header.Get("x-ms-client-request-id"), id), resp.Header.Get("Azure-AsyncOperation") != "", names)
-	return resp, err
+	return resp, nil
+}
+
+// failing ends a body as the real one ended.
+type failing struct{ err error }
+
+func (f failing) Read([]byte) (int, error) {
+	if f.err != nil {
+		return 0, f.err
+	}
+	return 0, io.EOF
 }

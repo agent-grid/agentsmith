@@ -262,6 +262,10 @@ func TestStopTurnedAway(t *testing.T) {
 		if len(w.stops) != 2 || w.stops[0] == w.stops[1] {
 			t.Errorf("%s: POSTs %q after an hour, want a second one with its own id", c.code, w.stops)
 		}
+		var holds int
+		if err := l.e.st.DB.QueryRow(`SELECT COUNT(DISTINCT hold_id) FROM scaler_stops WHERE state = 'refused'`).Scan(&holds); err != nil || holds != 2 {
+			t.Errorf("%s: two stops under %d holds, %v", c.code, holds, err)
+		}
 	}
 }
 

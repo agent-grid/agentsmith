@@ -169,6 +169,16 @@ func TestStopStaysOpen(t *testing.T) {
 	if _, err := s.PermitStop(ctx, "m2", "VM-1", hold, later); !errors.Is(err, ErrStopOpen) {
 		t.Errorf("a second stop under another machine id: %v", err)
 	}
+	// No Azure id is no VM in common.
+	if _, err := s.DB.Exec(`UPDATE scaler_stops SET azure_id = '' WHERE id = ?`, r.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PermitStop(ctx, "m2", "", hold, later); err != nil {
+		t.Errorf("blocked by an empty Azure id: %v", err)
+	}
+	if _, err := s.DB.Exec(`UPDATE scaler_stops SET azure_id = 'vm-1' WHERE id = ?`, r.ID); err != nil {
+		t.Fatal(err)
+	}
 	start = api.ScalerAction{At: later, MachineID: "m2", AzureID: "VM-1", Action: "start", Takes: []string{"1"}}
 	if err := s.SendScalerAction(ctx, later, &start, ScalerCheck{}); !errors.Is(err, ErrScalerSwitchedOff) {
 		t.Errorf("started under another machine id: %v", err)
