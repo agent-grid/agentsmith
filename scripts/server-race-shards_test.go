@@ -61,8 +61,14 @@ func TestSharedPerfSetupIsChargedOnlyOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := shards[1]; !slices.Equal(got.names, sharedPerfUsers) || got.weight != empty[1].weight+sharedPerfSetupMS+23_000 {
-		t.Fatalf("expected the fixture group on the least-loaded lane, got %+v", shards)
+	lightest := 0
+	for i := range empty {
+		if empty[i].weight < empty[lightest].weight {
+			lightest = i
+		}
+	}
+	if got := shards[lightest]; !slices.Equal(got.names, sharedPerfUsers) || got.weight != empty[lightest].weight+sharedPerfSetupMS+23_000 {
+		t.Fatalf("expected the fixture group on the least-loaded process, got %+v", shards)
 	}
 }
 

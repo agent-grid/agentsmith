@@ -12,11 +12,14 @@ trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
 mkdir -p internal/server/child scripts
 cp "$here/test-go-race.sh" "$here/server-race-shards.go" "$here/race-test-timings.go" scripts/
-# The big tests fill one lane each, lightest allowance first: rest, third, first,
-# fourth. Their totals then leave Example to the third lane. If a correction
-# changes the order of the allowances, reorder these weights too.
+# The fixture has allowances and weights of its own, so new real ones change
+# nothing here. The eight big tests fill one process each, in lane order. Their
+# totals then leave Example to the second process of the fourth lane.
+sed -i.bak 's/^var allowancesMS = .*/var allowancesMS = []int{10_000, 20_000, 30_000, 40_000}/' scripts/server-race-shards.go
+grep -q '{10_000, 20_000, 30_000, 40_000}' scripts/server-race-shards.go
 cat >scripts/server-race-weights.json <<'EOF'
-{"weights_ms":{"TestSecond":500000,"FuzzNew":300000,"TestListed":295000,"TestHeavy":220000,"Example":5000}}
+{"weights_ms":{"TestListed":900000,"FuzzNew":800000,"TestSecond":700000,"TestHeavy":600000,
+"TestThird":500000,"TestThirdToo":400000,"TestFourth":300000,"TestFourthToo":200000,"Example":5000}}
 EOF
 # Use the real module path, so excluding our packages from race instrumentation
 # also excludes the fixture and fails the planted-race check below.
@@ -30,6 +33,10 @@ func TestListed(t *testing.T) {
 }
 func TestSecond(t *testing.T) {}
 func TestHeavy(t *testing.T) {}
+func TestThird(t *testing.T) {}
+func TestThirdToo(t *testing.T) {}
+func TestFourth(t *testing.T) {}
+func TestFourthToo(t *testing.T) {}
 func TestListedNew(t *testing.T) {}
 func TestUnlisted(t *testing.T) {}
 func FuzzNew(f *testing.F) { f.Add(1); f.Fuzz(func(t *testing.T, i int) {}) }
@@ -82,10 +89,11 @@ check_coverage() {
 	diff -u discovered executed
 }
 # These assignments are independent expectations for known weights and hashes.
-check first TestMain TestRaceTag TestListed TestListed/child
-check rest TestMain TestSecond
-check third TestMain TestExternal TestListedNew FuzzNew FuzzNew/seed#0 Example
-check fourth TestMain TestUnlisted TestHeavy
+# TestMain runs once in each of a lane's two processes.
+check first TestMain TestMain TestRaceTag TestListed TestListed/child FuzzNew FuzzNew/seed#0
+check rest TestMain TestMain TestExternal TestSecond TestHeavy
+check third TestMain TestMain TestThird TestThirdToo
+check fourth TestMain TestMain TestListedNew TestUnlisted TestFourth TestFourthToo Example
 check_coverage
 check other TestChild
 
@@ -96,58 +104,137 @@ import "testing"
 
 func TestAdded(t *testing.T) {}
 EOF
-check first TestMain TestRaceTag TestListed TestListed/child
-check rest TestMain TestAdded TestSecond
-check third TestMain TestExternal TestListedNew FuzzNew FuzzNew/seed#0 Example
-check fourth TestMain TestUnlisted TestHeavy
+check first TestMain TestMain TestRaceTag TestListed TestListed/child FuzzNew FuzzNew/seed#0
+check rest TestMain TestMain TestExternal TestSecond TestHeavy
+check third TestMain TestMain TestAdded TestThird TestThirdToo
+check fourth TestMain TestMain TestListedNew TestUnlisted TestFourth TestFourthToo Example
 check_coverage
-# Timing mode still runs the selected tests and uploads no test output or
-# arbitrary subtest names. Force fresh timing for this small fixture only.
-GOFLAGS=-count=1 AGENTSMITH_RACE_TIMINGS="$tmp/timing.json" \
-	sh scripts/test-go-race.sh first >timing-log
-grep -q '"test": "TestListed"' timing.json
-grep -q '"cached": false' timing.json
-grep -q 'Slowest top-level tests' timing-log
-if grep -Eq 'TestListed/child|TestListedNew|TestMain' timing.json; then
-	echo "timing report included unexpected test names or output" >&2
-	exit 1
-fi
 
-cat >internal/server/fail_test.go <<'EOF'
+fail() {
+	echo "$*" >&2
+	exit 1
+}
+# timed LANE NAME: run a lane as CI does, into NAME-1.json, NAME-2.json and
+# NAME-log. Force fresh timings for this small fixture only.
+timed() {
+	GOFLAGS=-count=1 AGENTSMITH_RACE_TIMINGS="$tmp/$2.json" sh scripts/test-go-race.sh "$1" >"$2-log" 2>&1
+}
+# Timing mode still runs the selected tests, each process with a report of its
+# own, and uploads no test output or arbitrary subtest names.
+timed first timing
+grep -q '"test": "TestListed"' timing-1.json
+grep -q '"test": "FuzzNew"' timing-2.json
+for process in 1 2; do
+	grep -q '"cached": false' "timing-$process.json"
+done
+[ "$(grep -c 'Slowest top-level tests' timing-log)" = 2 ] || fail "the log must list both processes' slowest tests"
+if grep -Eq 'TestListed/child|TestListedNew|TestMain|seed#0' timing-1.json timing-2.json; then
+	fail "timing report included unexpected test names or output"
+fi
+# The weights script reads both reports of a lane.
+for run in 1 2 3; do
+	mkdir -p "$run/server-race-first-timings-1"
+	cp timing-1.json timing-2.json "$run/server-race-first-timings-1/"
+done
+python3 "$here/regenerate-server-race-weights.py" regenerated.json 1 2 3
+[ "$(grep -cE '"(TestListed|TestRaceTag|FuzzNew)": [0-9]' regenerated.json)" = 3 ] ||
+	fail "the weights script missed a test"
+
+# TestFailureOutput routes to the first lane's first process, next to the
+# passing TestListed, and TestFailureSecond to its second.
+plant() { # plant NAME BODY
+	cat >"internal/server/$1_test.go" <<EOF
 package server
 
-import "testing"
+import ("fmt"; "os"; "syscall"; "testing"; "time")
 
-func TestFailureOutput(t *testing.T) { t.Fatal("intentional fixture failure") }
+var _, _, _, _ = fmt.Sprint, os.Getpid, syscall.Kill, time.Sleep
+
+func $1(t *testing.T) { $2 }
 EOF
-# TestFailureOutput routes to the first lane, next to the passing TestListed.
-if GOFLAGS=-count=1 AGENTSMITH_RACE_TIMINGS="$tmp/failed.json" \
-	sh scripts/test-go-race.sh first >failure-log; then
-	echo "timing mode concealed a failing test" >&2
-	exit 1
-fi
-grep -q 'intentional fixture failure' failure-log
-grep -q '"test": "TestFailureOutput"' failed.json
-grep -q '"outcome": "fail"' failed.json
-if grep -Eq 'passing fixture marker|TestListed/child' failure-log; then
-	echo "failure log replayed unrelated passing test output" >&2
-	exit 1
-fi
-if grep -Eq 'intentional fixture failure|passing fixture marker|TestListed/child' failed.json; then
-	echo "timing report included failure output" >&2
-	exit 1
-fi
+}
+outcome() { # outcome REPORT: the package's outcome, not a test's
+	sed -n 's/^  "outcome": "\(.*\)",$/\1/p' "$1"
+}
+for failing in 1 2 '1 2'; do
+	want1=pass want2=pass
+	for process in $failing; do
+		case $process in
+		1) want1=fail; plant TestFailureOutput 't.Fatal("intentional failure 1")' ;;
+		2) want2=fail; plant TestFailureSecond 't.Fatal("intentional failure 2")' ;;
+		esac
+	done
+	if timed first failed; then
+		fail "a failure in process $failing was concealed"
+	fi
+	[ "$(outcome failed-1.json) $(outcome failed-2.json)" = "$want1 $want2" ] ||
+		fail "wrong outcomes for a failure in process $failing"
+	for process in $failing; do
+		grep -q "intentional failure $process" failed-log || fail "the log lacks the failure of process $process"
+	done
+	# The process that passed still ran and reported its tests.
+	grep -q '"test": "TestListed"' failed-1.json
+	grep -q '"test": "FuzzNew"' failed-2.json
+	if grep -Eq 'passing fixture marker|TestListed/child' failed-log; then
+		fail "failure log replayed unrelated passing test output"
+	fi
+	if grep -Eq 'intentional failure|passing fixture marker|TestListed/child' failed-1.json failed-2.json; then
+		fail "timing report included failure output"
+	fi
+	rm -f internal/server/TestFailure*_test.go
+done
 
-# The lanes must still report a data race in our own packages. Only the
-# third-party SQLite packages may be left out of race instrumentation.
-rm internal/server/fail_test.go
-for package in server server/child; do
-	cat >"internal/$package/planted_test.go" <<EOF
+# A killed Go fails the lane, and no test binary outlives the script: not that
+# one, and neither of the two when the script itself is stopped.
+gone() {
+	for file in "$tmp"/pids/*; do
+		pid=$(cat "$file")
+		tries=0
+		while kill -0 "$pid" 2>/dev/null; do
+			tries=$((tries + 1))
+			[ "$tries" -lt 50 ] || fail "a test process outlived the lane script"
+			sleep 0.1
+		done
+	done
+	rm "$tmp"/pids/*
+}
+mkdir pids
+note='os.WriteFile("'$tmp'/pids/" + t.Name(), []byte(fmt.Sprint(os.Getpid())), 0o600)'
+plant TestFailureSecond "$note; syscall.Kill(os.Getppid(), syscall.SIGKILL); time.Sleep(time.Minute)"
+if timed first killed; then
+	fail "a killed go test was concealed"
+fi
+grep -q 'could not generate server race timing report' killed-log
+[ -s pids/TestFailureSecond ]
+gone
+plant TestFailureOutput "$note; time.Sleep(time.Minute)"
+plant TestFailureSecond "$note; time.Sleep(time.Minute)"
+GOFLAGS=-count=1 sh scripts/test-go-race.sh first >stopped-log 2>&1 &
+script=$!
+tries=0
+until [ -s pids/TestFailureOutput ] && [ -s pids/TestFailureSecond ]; do
+	tries=$((tries + 1))
+	[ "$tries" -lt 600 ] || fail "the lane's two processes did not run at the same time"
+	sleep 0.1
+done
+kill -s TERM "$script"
+result=0
+wait "$script" || result=$?
+[ "$result" = 143 ] || fail "a stopped lane ended with $result"
+gone
+rm internal/server/TestFailure*_test.go
+
+# The lanes must still report a data race in our own packages, in the first
+# process (TestPlantedRace, in the fourth lane) as in the second (TestPlantedToo,
+# in the lane "rest"). Only the third-party SQLite packages may be left out of race instrumentation.
+for planted in server:TestPlantedRace server:TestPlantedToo server/child:TestPlantedRace; do
+	package=${planted%:*} name=${planted#*:}
+	cat >"internal/$package/${name}_test.go" <<EOF
 package ${package##*/}
 
 import "testing"
 
-func TestPlantedRace(t *testing.T) {
+func $name(t *testing.T) {
 	n := 0
 	done := make(chan struct{})
 	go func() { n++; close(done) }()
@@ -157,18 +244,18 @@ func TestPlantedRace(t *testing.T) {
 }
 EOF
 done
-raced=0
+raced=
 for lane in first rest third fourth; do
-	GOFLAGS=-count=1 sh scripts/test-go-race.sh "$lane" >>race-log 2>&1 || raced=$((raced + 1))
+	timed "$lane" "raced-$lane" || raced="$raced $lane"
 done
-if [ "$raced" != 1 ] || ! grep -q 'WARNING: DATA RACE' race-log; then
-	echo "the server race lanes did not report a planted data race exactly once" >&2
-	exit 1
-fi
+[ "$raced" = " rest fourth" ] || fail "planted data races failed the wrong lanes:$raced"
+[ "$(outcome raced-rest-2.json) $(outcome raced-fourth-1.json)" = "fail fail" ] ||
+	fail "planted data races failed the wrong processes"
+[ "$(cat raced-*-log | grep -c 'WARNING: DATA RACE')" = 2 ] ||
+	fail "the server race lanes did not report each planted data race exactly once"
 if GOFLAGS=-count=1 sh scripts/test-go-race.sh other >other-race-log 2>&1 ||
 	! grep -q 'WARNING: DATA RACE' other-race-log; then
-	echo "the other race lane did not report a planted data race" >&2
-	exit 1
+	fail "the other race lane did not report a planted data race"
 fi
 # Check every go test call's exact arguments with a stub, so no other flag can
 # leave our packages out. The daily run must race-test SQLite as well.
@@ -178,9 +265,9 @@ cat >stub/go <<'EOF'
 case "$*" in
 "env GOFLAGS") echo "${GOFLAGS:-}" ;;
 "list -race ./internal/server") echo server ;;
-list*) printf 'server\nstore\n' ;;
+list*) printf 'server\nstore\nx/web\n' ;;
 */race-test-timings.go*) cat >/dev/null; echo report >"$3" ;;
-run*) cat >/dev/null; echo '^(TestX)$' ;;
+run*) cat >/dev/null; printf '^(TestX)$\n^(TestY)$\n' ;;
 *) echo "$*" >>"$STUB_LOG" ;;
 esac
 EOF
@@ -193,13 +280,16 @@ check_arguments() {
 			AGENTSMITH_RACE_TIMINGS=$3 sh scripts/test-go-race.sh "$lane"
 	done
 	{
-		echo "test -race $2 -timeout 25m store"
+		echo "test -race $2 -timeout 25m x/web store"
 		for lane in first rest third fourth; do
 			echo "test -race $2 -list ^(Test|Fuzz|Example) ./internal/server"
 			echo "test $4-race $2 -timeout 25m -run ^(TestX)\$ ./internal/server"
+			echo "test $4-race $2 -timeout 25m -run ^(TestY)\$ ./internal/server"
 		done
 		echo "test -race $2 -count=1 -exec true ./..."
-	} | diff -u - "$tmp/arguments"
+	} | sort >"$tmp/wanted-arguments"
+	# The two processes of a lane start in any order.
+	sort "$tmp/arguments" | diff -u "$tmp/wanted-arguments" -
 }
 usual='-gcflags=modernc.org/sqlite/lib=-race=false -gcflags=modernc.org/libc=-race=false'
 usual="$usual -gcflags=modernc.org/memory=-race=false -gcflags=modernc.org/mathutil=-race=false"
@@ -207,10 +297,10 @@ check_arguments false "$usual" '' ''
 # CI sets a timings path, which takes the -json branch. The daily run keeps no
 # timings there.
 check_arguments false "$usual" "$tmp/stub-timings.json" '-json '
-rm "$tmp/stub-timings.json" # fails unless the lanes wrote it
+rm "$tmp/stub-timings-1.json" "$tmp/stub-timings-2.json" # fails unless the lanes wrote them
 check_arguments true -count=1 '' ''
 check_arguments true -count=1 "$tmp/stub-timings.json" '-json '
-if [ -e "$tmp/stub-timings.json" ]; then
+if [ -e "$tmp/stub-timings.json" ] || [ -e "$tmp/stub-timings-1.json" ] || [ -e "$tmp/stub-timings-2.json" ]; then
 	echo "the daily run kept its timings" >&2
 	exit 1
 fi

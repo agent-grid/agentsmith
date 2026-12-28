@@ -36,7 +36,14 @@ case ${1:-} in
 other)
 	server=$(go list -race ./internal/server)
 	packages=$(go list -race ./...)
-	others=$(printf '%s\n' "$packages" | grep -Fvx "$server")
+	# Go starts packages in this order. web takes longest by far, so it goes first
+	# and the others run beside it.
+	others=$(printf '%s\n' "$packages" | grep -Fvx "$server" |
+		awk '/\/web$/ {print; next} {rest = rest $0 "\n"} END {printf "%s", rest}')
+	if [ -z "$others" ]; then
+		echo "no packages outside internal/server found" >&2
+		exit 1
+	fi
 	# Go import paths and the race flags have no whitespace. Globbing is disabled above.
 	# shellcheck disable=SC2086
 	exec go test -race $race_scope -timeout 25m $others
@@ -57,20 +64,71 @@ esac
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck disable=SC2086 # The race flags are separate words.
 listed=$(go test -race $race_scope -list '^(Test|Fuzz|Example)' ./internal/server)
-pattern=$(printf '%s\n' "$listed" |
+patterns=$(printf '%s\n' "$listed" |
 	go run "$here/server-race-shards.go" "$here/server-race-weights.json" "$lane")
-# shellcheck disable=SC2086 # The race flags are separate words.
-set -- -race $race_scope -timeout 25m -run "$pattern" ./internal/server
-if [ -z "${AGENTSMITH_RACE_TIMINGS:-}" ]; then
-	exec go test "$@"
-fi
 
-# Keep raw runner output in a temporary file. Only the timing report is uploaded.
-raw=$(mktemp)
-trap 'rm -f "$raw"' EXIT
+# The server tests run one after another in a process and use little more than
+# one core, so a lane runs its share in two processes side by side. Each has its
+# own raw output and its own timing report: Go may take one from its cache.
+timings=${AGENTSMITH_RACE_TIMINGS:-}
+json=${timings:+-json}
+raw=$(mktemp -d)
+pids=
+# Each process leads its own process group, so stopping it also stops the test
+# binary that Go started. A shell ignores SIGINT and SIGQUIT in background
+# commands, and Python ignores SIGPIPE: undo that for the tests.
+own_group='import os, signal, sys
+os.setpgid(0, 0)
+for s in (signal.SIGINT, signal.SIGQUIT, signal.SIGPIPE):
+    signal.signal(s, signal.SIG_DFL)
+os.execvp(sys.argv[1], sys.argv[1:])'
+# shellcheck disable=SC2329 # the traps call it
+clean() {
+	for pid in $pids; do
+		kill -s KILL -- "-$pid" 2>/dev/null || kill -s KILL "$pid" 2>/dev/null || :
+	done
+	rm -rf "$raw"
+}
+trap clean EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+for process in 1 2; do
+	pattern=$(printf '%s\n' "$patterns" | sed -n "${process}p")
+	if [ -z "$pattern" ]; then # -run '' would run every test
+		echo "no test filter for process $process of lane $lane" >&2
+		exit 1
+	fi
+	# Two threads each: the tests rarely use the second, so both processes
+	# together stay near the three cores a job may use.
+	# shellcheck disable=SC2086 # The race flags are separate words.
+	GOMAXPROCS=2 python3 -c "$own_group" go test $json -race $race_scope -timeout 25m \
+		-run "$pattern" ./internal/server >"$raw/$process" &
+	pids="$pids $!"
+done
+
 status=0
-go test -json "$@" >"$raw" || status=$?
-if ! go run "$(dirname "$0")/race-test-timings.go" "$AGENTSMITH_RACE_TIMINGS" "$status" <"$raw"; then
-	echo "could not generate server race timing report" >&2
-fi
+process=0
+for pid in $pids; do
+	process=$((process + 1))
+	result=0
+	wait "$pid" || result=$?
+	# If Go itself was killed, its test binary may still run.
+	kill -s KILL -- "-$pid" 2>/dev/null || :
+	pids=${pids#" $pid"}
+	echo "Server race tests, lane $lane, process $process of 2"
+	if [ -z "$timings" ]; then
+		cat "$raw/$process"
+	else
+		# Only the timing report is uploaded, never the raw output.
+		report=$timings
+		[ "$report" = /dev/null ] || report=${timings%.json}-$process.json
+		if ! go run "$here/race-test-timings.go" "$report" "$result" <"$raw/$process"; then
+			echo "could not generate server race timing report" >&2
+			[ "$result" = 0 ] || cat "$raw/$process"
+		fi
+	fi
+	[ "$result" = 0 ] || status=$result
+done
 exit "$status"

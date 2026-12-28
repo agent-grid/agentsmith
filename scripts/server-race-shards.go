@@ -1,6 +1,7 @@
 //go:build ignore
 
-// server-race-shards builds an exact-name Go test filter from a race-enabled list.
+// server-race-shards builds exact-name Go test filters from a race-enabled list:
+// one line for each of the lane's processes.
 package main
 
 import (
@@ -19,6 +20,17 @@ import (
 )
 
 var laneNames = []string{"first", "rest", "third", "fourth"}
+
+// Each lane runs its server tests in this many processes side by side.
+const laneProcesses = 2
+
+// What each lane's job does besides its server tests, in milliseconds. The first
+// also has the Go checks, the second the release snapshot, the fourth the other
+// packages' race tests. The third runs the lane script's own tests, which are
+// left out here because most pull requests skip them. Go takes most of the other
+// packages' results from its cache, so the fourth job takes longer when a change
+// reaches more of them.
+var allowancesMS = []int{85_000, 40_000, 35_000, 180_000}
 
 // sharedPerfServer builds its database once per test process. Keep its users
 // together and budget one cold initialization, rather than splitting that cost
@@ -77,21 +89,24 @@ func printPattern(input io.Reader, weightsPath, lane string) error {
 		if name != lane {
 			continue
 		}
-		if len(shards[i].names) == 0 {
-			fmt.Println("^$")
-			return nil
+		for _, shard := range shards[i*laneProcesses:][:laneProcesses] {
+			if len(shard.names) == 0 {
+				fmt.Println("^$")
+				continue
+			}
+			names := shard.names
+			sort.Strings(names)
+			for j, test := range names {
+				names[j] = regexp.QuoteMeta(test)
+			}
+			fmt.Printf("^(%s)$\n", strings.Join(names, "|"))
 		}
-		names := shards[i].names
-		sort.Strings(names)
-		for j, test := range names {
-			names[j] = regexp.QuoteMeta(test)
-		}
-		fmt.Printf("^(%s)$\n", strings.Join(names, "|"))
 		return nil
 	}
 	return fmt.Errorf("unknown server race lane %q", lane)
 }
 
+// partition returns one shard per process, each lane's side by side.
 func partition(input io.Reader, weights map[string]int) ([]weightedTests, error) {
 	var known []weightedTests
 	var unknown []string
@@ -134,15 +149,12 @@ func partition(input io.Reader, weights map[string]int) ([]weightedTests, error)
 		}
 		return known[i].names[0] < known[j].names[0]
 	})
-	// Reserve each job's other work before assigning server tests. The first lane
-	// also has the Go checks, the second the release snapshot, the third this
-	// planner's own tests, the fourth the other packages' race tests. Each
-	// allowance is the job's time minus its server test binary's, in milliseconds:
-	// the median of seven or eight CI runs with Go 1.27.5 on warm, quiet machines.
-	// Go took most of the other packages' results from its cache in those runs, so
-	// the fourth job takes longer when a change reaches more of them. The second
-	// job is shorter on pull requests that skip the snapshot.
-	shards := []weightedTests{{weight: 85_000}, {weight: 40_000}, {weight: 75_000}, {weight: 245_000}}
+	// Reserve each job's other work before assigning server tests. Both of a
+	// lane's processes start after it.
+	shards := make([]weightedTests, len(laneNames)*laneProcesses)
+	for i := range shards {
+		shards[i].weight = allowancesMS[i/laneProcesses]
+	}
 	for _, tests := range known {
 		best := 0
 		for i := 1; i < len(shards); i++ {
