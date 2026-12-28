@@ -94,6 +94,16 @@ func TestLostRegistrationWithoutProof(t *testing.T) {
 			l.managed = "size-s"
 			docs(l)
 		}},
+		{"labels changed after the last decision", false, func(l *liveFixture) {
+			l.hub(func() { l.labels[0] = []string{"self-hosted", "linux", "docs"} })
+			l.e.advance(20 * time.Second)
+			l.beat()
+			l.sync() // stored, and nothing decided on it
+			l.lose(0)
+			l.quiet(scalerListAge + time.Second)
+			l.queueRead(l.e.now())
+			l.decideNow() // reads the list itself
+		}},
 		{"its group stopped allowing any watched repository", false, func(l *liveFixture) {
 			l.noAccess = true
 			l.minute()
@@ -201,6 +211,10 @@ func TestRouteFacts(t *testing.T) {
 		{name: "on an old list", last: nil},
 		{name: "not listed", fresh: true, runner: func(r *routeRunner) { r.listed = false }},
 		{name: "not listed, recorded", fresh: true, runner: func(r *routeRunner) { r.listed, r.labels = false, []string{"docs"} }, last: old, want: old[route.String()]},
+		{name: "not listed, recorded, GitHub gave the same labels", fresh: true, runner: func(r *routeRunner) { r.listed, r.ghLabels = false, sizeS }, last: old, want: old[route.String()]},
+		{name: "not listed, recorded, GitHub gave other labels since", fresh: true, runner: func(r *routeRunner) { r.listed, r.labels, r.ghLabels = false, []string{"docs"}, []string{"docs"} }, last: old, want: map[string]bool{"acme#7/one": false}},
+		{name: "not listed, recorded, access withdrawn since", fresh: true, runner: func(r *routeRunner) { r.listed, r.ghLabels, r.repos, r.accessAt = false, sizeS, nil, now }, last: old, want: map[string]bool{"acme#7/one": false}},
+		{name: "not listed, recorded, access no longer known", fresh: true, runner: func(r *routeRunner) { r.listed, r.ghLabels, r.repos = false, sizeS, nil }, last: old, want: old[route.String()]},
 		{name: "not listed, recorded, no start under way", fresh: true, runner: func(r *routeRunner) { r.listed = false }, open: func(o *scaler.Open) { o.Failed = true }, last: old},
 		{name: "not listed, recorded, a start for another route", fresh: true, runner: func(r *routeRunner) { r.listed = false }, open: func(o *scaler.Open) { o.Requires = "acme/web: docs" }, last: old},
 		{name: "not listed, recorded, a start of another machine", fresh: true, runner: func(r *routeRunner) { r.listed = false }, open: func(o *scaler.Open) { o.Machine = "b" }, last: old},
