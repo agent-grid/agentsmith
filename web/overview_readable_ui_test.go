@@ -31,7 +31,7 @@ for (const min of [5, 15, 45]) {
     + " | " + txt(head));
 }
 process.exit(0);`)
-	want := strings.TrimSuffix(strings.Repeat("Both runners that can take them are busy. | Why true | Machines and runners: fleet-wide\n", 3), "\n")
+	want := strings.TrimSuffix(strings.Repeat("Both runners that can take them are busy. | Why true | Machines and runners: fleet-wide · live from agents\n", 3), "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}

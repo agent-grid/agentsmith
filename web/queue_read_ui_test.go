@@ -51,7 +51,7 @@ console.log(head);
 process.exit(0);`)
 	const as = `As of (?:\d+ \w+, )?\d\d:\d\d \S+, 4m ago; `
 	const never = `As of [^\n|]*; no full sync has succeeded yet with this GitHub connection\.`
-	twice := func(why string) string { return as + why + ` \| ` + as + why } // on both cards
+	twice := func(why string) string { return as + why + ` \| ` + as + why + ` \| ` + as + why } // on both cards and the Live jobs panel
 	want := regexp.MustCompile(`^queue-read: queue read 4m ago
 stale: ` + twice(`the last queue read failed\.`) + `
 pending: 
@@ -63,7 +63,7 @@ why:
 queue-read: queue read \d\ds ago
 stale: 
 pending: 12 waiting their turn
-tile:Waiting for a runner: .*206 Oldest [^\n]* 12 waiting their turn
+tile:Waiting for a runner: .*206 Oldest [^\n]* 12 waiting their turn GitHub read \d\ds ago
 read: Oldest 5m 0\ds
 only: 12 waiting their turn
 sync: false
@@ -71,12 +71,12 @@ queue-read:
 stale: 
 pending: 
 tile:Waiting for a runner: .*218 Oldest [^\n]*
-unread: 3 runs not read yet
-unread: 1 run not read yet
-unread: 3\+ runs not read yet
-unread: not all runs read yet
-never: ` + never + ` \| ` + never + `
-failing: As of [^\n|]*; the last queue read failed\. \| As of [^\n|]*; the last queue read failed\.; unread: 
+unread: 3 runs not read yet \| 3 runs not read yet
+unread: 1 run not read yet \| 1 run not read yet
+unread: 3\+ runs not read yet \| 3\+ runs not read yet
+unread: not all runs read yet \| not all runs read yet
+never: ` + never + ` \| ` + never + ` \| ` + never + `
+failing: As of [^\n|]*; the last queue read failed\. \| As of [^\n|]*; the last queue read failed\. \| As of [^\n|]*; the last queue read failed\.; unread: 
 waits: [1-9]\d* warnings, true
 waits: 0 warnings, false
 held: As of (?:\d+ \w+, )?\d\d:\d\d \S+, \d\ds ago; sync slowed to save GitHub requests: next in 5 min\.

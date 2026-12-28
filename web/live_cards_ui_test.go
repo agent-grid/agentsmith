@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// The Live now cards (SPEC.md §7, #621): Machines online, Busy runners,
-// Waiting for a runner, Running. show() prints a card: its number and tone,
+// The Live now cards (SPEC.md §7, #621): Machines online, Busy runners, and by
+// their ids Waiting for a runner (Jobs waiting) and Running (Jobs running). show() prints a card: its number and tone,
 // what stands under it, then the rows of its info button. twice() returns what
 // a card says two times, its info button included.
 const liveCards = `
@@ -59,6 +59,7 @@ async function live(name, edit, ...ids) {
   d.machines = [];
   // The waits below are made as of now, so now is what they are measured to.
   delete d.ov.github.queue;
+  delete d.ov.live_runners; // live_now_sources_ui_test.go has it
   Object.assign(d.ov, { machines: { total: 28, online: 28, busy: 9, offline: 0, draining: 0 }, runners: { total: 65, online: 50, busy: 32, offline: 15, draining: 0, stopped: 0, reserved: 0 },
     waiting: null, running: [], live: { total: 0, waiting: 0, queued: 0, running: 0, running_fleet: 0, running_own_no_agent: 0, unconfirmed: 0, probably_finished: 0 } });
   // jobs(min, groups): the waiting jobs and their picture.
@@ -107,6 +108,7 @@ await live("old sync", (o, jobs) => { jobs(30, [group(gpu, 2, 30)]); Object.assi
 await live("never synced", (o, jobs) => { jobs(30, [group(gpu, 2, 30)]); Object.assign(o.github, { stale: true, last_success_at: null }); }, B, W, R);
 process.exit(0);`)
 	got = regexp.MustCompile(`m \d\ds`).ReplaceAllString(got, "m")
+	got = regexp.MustCompile(`GitHub read \d\ds ago`).ReplaceAllString(got, "GitHub read Ns ago")
 	want := strings.TrimSpace(liveCardsWant)
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
@@ -114,52 +116,52 @@ process.exit(0);`)
 }
 
 const liveCardsWant = `
-all fine, Machines online: 28 of 28 [ok]
+all fine, Machines online: 28 of 28 [ok] | 9 with busy runners
 all fine, Busy runners: 32 of 50 | 18 idle | 15 offline | 0 jobs no runner
-all fine, Waiting for a runner: 0
-all fine, Running: 0
-down, Machines online: 25 of 28 | (2 offline: build-1 #/machines/build-1, build-2 #/machines/build-2) | (1 draining: build-4 #/machines/build-4)
-undrained locally, Machines online: 2 of 5 | (2 offline: build-1 #/machines/build-1, build-2 #/machines/build-2) | (1 draining: build-4 #/machines/build-4)
-not known which, Machines online: 2 of 3 | (1 offline: All machines #/machines)
+all fine, Waiting for a runner: 0 | GitHub read Ns ago
+all fine, Running: 0 | GitHub read Ns ago
+down, Machines online: 25 of 28 | 9 with busy runners | (2 offline: build-1 #/machines/build-1, build-2 #/machines/build-2) | (1 draining: build-4 #/machines/build-4)
+undrained locally, Machines online: 2 of 5 | 0 with busy runners | (2 offline: build-1 #/machines/build-1, build-2 #/machines/build-2) | (1 draining: build-4 #/machines/build-4)
+not known which, Machines online: 2 of 3 | 0 with busy runners | (1 offline: All machines #/machines)
 no machine, Machines online: 0 of 0
 no machine, Busy runners: 0 of 0 | 0 idle | 0 offline | 0 jobs no runner
 none online, Busy runners: 0 of 0 | 0 idle | 4 offline [high] | 0 jobs no runner
 machine stopped, Busy runners: 0 of 0 | 0 idle | 0 offline | 3 held on purpose [muted] | 0 jobs no runner … Machine stopped on purpose = 3
 kept back, Busy runners: 32 of 50 | 18 idle | 15 offline | 3 held on purpose [muted] | 0 jobs no runner … Stopped on purpose = 2 / Draining = 1 / Only for release jobs acme-release = 3
 no runner fits one, Busy runners: 32 of 50 | 18 idle | 15 offline | 1 job no runner [high] … Idle, other labels = 18
-no runner fits one, Waiting for a runner: 2 [warn] | Oldest long wait: 23m [warn] … gpu = 1 job · oldest · no runner fits / macOS = 1 job · 3m · 2 fit, both busy
+no runner fits one, Waiting for a runner: 2 [warn] | Oldest long wait: 23m [warn] | GitHub read Ns ago … gpu = 1 job · oldest · no runner fits / macOS = 1 job · 3m · 2 fit, both busy
 busy runners fit, Busy runners: 32 of 50 | 18 idle | 15 offline | 0 jobs no runner
-busy runners fit, Waiting for a runner: 2 | Oldest 5m … macOS = 1 fits, busy
+busy runners fit, Waiting for a runner: 2 | Oldest 5m | GitHub read Ns ago … macOS = 1 fits, busy
 hosted, Busy runners: 32 of 50 | 18 idle | 15 offline | 0 jobs no runner
-hosted, Waiting for a runner: 3 | Oldest 1m … ubuntu-latest = GitHub-hosted
+hosted, Waiting for a runner: 3 | Oldest 1m | GitHub read Ns ago … ubuntu-latest = GitHub-hosted
 fit unknown, Busy runners: 32 of 50 | 18 idle | 15 offline | 0 jobs no runner … Idle, may fit = 1 / Jobs, fit unknown = 6
-fit unknown, Waiting for a runner: 6 [fail] | Oldest far too long: 45m [fail] … No labels = 1 job · oldest · fit unknown / gpu = 2 jobs · 4m · 1 free may fit / macOS = 3 jobs · 6m · no known runner fits
+fit unknown, Waiting for a runner: 6 [fail] | Oldest far too long: 45m [fail] | GitHub read Ns ago … No labels = 1 job · oldest · fit unknown / gpu = 2 jobs · 4m · 1 free may fit / macOS = 3 jobs · 6m · no known runner fits
 not matched yet, Busy runners: 32 of 50 | 18 idle | 15 offline | 0 jobs no runner … Jobs, fit unknown = 2
 no picture, Busy runners: 32 of 50 | 18 idle | 15 offline | – not available jobs no runner … Jobs, fit unknown = 2
 filter, Busy runners: 32 of 50 | 18 idle | 15 offline | 1 job no runner [high]
-filter, Waiting for a runner: 3 | Oldest 5m … gpu = 2 jobs · oldest · fits outside this filter / macOS = 1 job · 2m · no runner fits
+filter, Waiting for a runner: 3 | Oldest 5m | GitHub read Ns ago … gpu = 2 jobs · oldest · fits outside this filter / macOS = 1 job · 2m · no runner fits
 filter, no-agent outside, Busy runners: 32 of 50 | 18 idle | 15 offline | 0 jobs no runner
-filter, no-agent outside, Waiting for a runner: 1 | Oldest 5m … gpu = fits outside this filter
+filter, no-agent outside, Waiting for a runner: 1 | Oldest 5m | GitHub read Ns ago … gpu = fits outside this filter
 filter, maybe outside, Busy runners: 32 of 50 | 18 idle | 15 offline | 0 jobs no runner … Jobs, fit unknown = 1
-filter, maybe outside, Waiting for a runner: 1 | Oldest 5m … gpu = may fit outside this filter
+filter, maybe outside, Waiting for a runner: 1 | Oldest 5m | GitHub read Ns ago … gpu = may fit outside this filter
 filter, lists unknown, Busy runners: 32 of 50 | 18 idle | 15 offline | 0 jobs no runner … Jobs, fit unknown = 1
-filter, lists unknown, Waiting for a runner: 1 | Oldest 5m … gpu = no known runner fits
+filter, lists unknown, Waiting for a runner: 1 | Oldest 5m | GitHub read Ns ago … gpu = no known runner fits
 filter, truly none, Busy runners: 32 of 50 | 18 idle | 15 offline | 1 job no runner [high]
-filter, truly none, Waiting for a runner: 1 | Oldest 5m … gpu = no runner fits
+filter, truly none, Waiting for a runner: 1 | Oldest 5m | GitHub read Ns ago … gpu = no runner fits
 filter, older server, Busy runners: 32 of 50 | 18 idle | 15 offline | 0 jobs no runner … Jobs, fit unknown = 1
-filter, older server, Waiting for a runner: 1 | Oldest 5m … gpu = fit unknown
+filter, older server, Waiting for a runner: 1 | Oldest 5m | GitHub read Ns ago … gpu = fit unknown
 free, Busy runners: 32 of 50 | 18 idle | 15 offline | 0 jobs no runner … Idle, fits a waiting job = 1 / Idle, other repo = 17 / mac-1 = disk 96% · overloaded
-free, Waiting for a runner: 1 | Oldest 1m … macOS = 1 free
+free, Waiting for a runner: 1 | Oldest 1m | GitHub read Ns ago … macOS = 1 free
 without agent, Busy runners: 32 of 50 | 18 idle | 15 offline | 0 jobs no runner
-without agent, Waiting for a runner: 2 | Oldest 2m … gpu = 1 job · oldest · free at last read / macOS = 1 job · oldest · 2 fit, both busy
-six kinds, Waiting for a runner: 21 | Oldest 9m … l1 = 1 job · 4m · 1 fits, busy / l2 = 2 jobs · 5m · 1 fits, busy / l3 = 3 jobs · 6m · 1 fits, busy / l4 = 4 jobs · 7m · 1 fits, busy / +2 more = 11 jobs
-read earlier, Waiting for a runner: 1 | Oldest 2m … gpu = no runner fits / Read earlier = 1 last read 1 Jan, 19:04 PT
-read earlier, Running: 2 | 1 with agent | 1 without … Read earlier = 2 last read 1 Jan, 19:04 PT
-in three places, Running: 17 | 6 with agent | 10 without | 1 elsewhere | 36 likely done [muted]
-one place, Running: 16 | All with agent | 2 likely done [muted]
-one job, Running: 1 | Without agent
-elsewhere, Running: 4 | All elsewhere
-all done, Running: 0 | 3 likely done [muted]
+without agent, Waiting for a runner: 2 | Oldest 2m | GitHub read Ns ago … gpu = 1 job · oldest · free at last read / macOS = 1 job · oldest · 2 fit, both busy
+six kinds, Waiting for a runner: 21 | Oldest 9m | GitHub read Ns ago … l1 = 1 job · 4m · 1 fits, busy / l2 = 2 jobs · 5m · 1 fits, busy / l3 = 3 jobs · 6m · 1 fits, busy / l4 = 4 jobs · 7m · 1 fits, busy / +2 more = 11 jobs
+read earlier, Waiting for a runner: 1 | Oldest 2m | GitHub read Ns ago · 1 read earlier … gpu = no runner fits / Read earlier = 1 last read 1 Jan, 19:04 PT
+read earlier, Running: 2 | 1 with agent | 1 without | GitHub read Ns ago · 2 read earlier … Read earlier = 2 last read 1 Jan, 19:04 PT
+in three places, Running: 17 | 6 with agent | 10 without | 1 elsewhere | 36 likely done [muted] | GitHub read Ns ago
+one place, Running: 16 | All with agent | 2 likely done [muted] | GitHub read Ns ago
+one job, Running: 1 | Without agent | GitHub read Ns ago
+elsewhere, Running: 4 | All elsewhere | GitHub read Ns ago
+all done, Running: 0 | 3 likely done [muted] | GitHub read Ns ago
 old sync, Busy runners: 32 of 50 | 18 idle | 15 offline | 2 jobs had no runner [high]
 old sync, Waiting for a runner: 2 [warn] | AS OF | Oldest long wait: 12m [warn] … gpu = no runner fits
 old sync, Running: 3 | AS OF | 1 with agent | 2 without

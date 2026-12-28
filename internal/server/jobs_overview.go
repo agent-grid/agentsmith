@@ -273,12 +273,16 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window overviewWindo
 		}
 		machines, runners = scope.counts(stopped)
 	}
+	liveRunners, err := s.liveRunners(ctx, now, repos, scope)
+	if err != nil {
+		return out, err
+	}
 	step(ctx, "fleet_counts")
 
 	out = api.Overview{JobsFrozenSince: status.JobsFrozenSince(), Window: window.name, SampleWindow: window.sampleWindow, Range: window.custom,
 		ChartEnd: window.to, ChartStepS: int(window.bucket / time.Second),
 		Machines: machines, Runners: runners, GitHub: status,
-		Recent: jobItems(recent), Running: jobItems(running), Live: live, QueueTrend: []api.QueueDay{}}
+		Recent: jobItems(recent), Running: jobItems(running), Live: live, LiveRunners: liveRunners, QueueTrend: []api.QueueDay{}}
 	if len(repos) > 0 {
 		out.Repos, out.FleetWide = repos, overviewFleetWide
 		if scoped {

@@ -27,7 +27,7 @@ import { CREDENTIAL_WORD, tokenBanner, tokenWarning } from '../tokensource.js';
 import { syncNow } from '../syncnow.js';
 import { pauseBanner, pausedUntil, pauseWhy, slowedWords, slowedWhy } from '../syncpause.js';
 import { staleSync, staleQueue, unreadRuns, asOf, asOfClock, waitsTo, staleLine, staleMark, sinceThen, staleCapability, LIVE_NOTE } from '../stale.js';
-import { liveTiles } from '../livecards.js';
+import { liveTiles, mayBe } from '../livecards.js';
 import { timingPanel } from '../machine_timing.js';
 import { costTile, costWarning } from '../costs.js';
 import { windowTiles, minutesSplit, outsideProviders, minText, shareText } from '../windowcards.js';
@@ -153,7 +153,16 @@ export function liveState(d) {
   // is all that is known.
   const stale = staleSync(d.github), staleWaits = staleQueue(d.github), at = waitsTo(stale, d.github);
   const oldest = created ? waitedS(d.live, at) : 0;
-  return { rows: d.running || [], stale, staleWaits, unread: unreadRuns(d.github), at, total, waiting, pending, running, onFleet, onOwn, oldest, allQueued, unconfirmed, finished, waitingEarlier, runningEarlier };
+  // The runners the agents report busy, against the running jobs GitHub showed
+  // on machines with an agent: its other jobs say nothing about these runners.
+  // sure: they can only be on these jobs; maybe: some could be other projects'.
+  // all: the busy runners are every running job, as GitHub showed none elsewhere
+  // and no runner drains, whose job is in its count and not in theirs.
+  const { busy: sure = 0, busy_maybe: maybe = 0 } = d.live_runners || {};
+  const known = !stale || !!stale.asOf;
+  const apart = running > onFleet || d.machines.draining || d.runners.draining;
+  const behind = !known ? null : sure > onFleet ? (maybe || apart ? 'some' : 'all') : sure + maybe > onFleet ? 'maybe' : null;
+  return { rows: d.running || [], scoped: !!d.runner_scope?.scoped, sure, maybe, behind, stale, staleWaits, unread: unreadRuns(d.github), readAt: d.github.queue?.read_at || d.github.last_success_at || '', at, total, waiting, pending, running, onFleet, onOwn, oldest, allQueued, unconfirmed, finished, waitingEarlier, runningEarlier };
 }
 
 const SCALER_WORDS = {
@@ -425,10 +434,21 @@ function liveRow(d, ls, fw, opts) {
   return kit.statRow({
     title: 'Live now', stack: !cost, five: !!cost,
     // Said once for the row, not on every tile, and naming the two tiles
-    // it is about: Waiting and Running keep the project filter.
-    note: fw() ? h('span', { class: 'row-note', 'data-scope': 'live-scope' }, 'Machines and runners: ', fw()) : null,
+    // it is about: the job cards keep the project filter and name their read.
+    note: h('span', { class: 'row-note', 'data-scope': 'live-scope' }, 'Machines and runners: ', fw() ? [fw(), ' · '] : null, 'live from agents'),
     tiles: [...liveTiles(d, ls, { ...opts, jobsHref: OPEN_JOBS_HREF }), cost].filter(Boolean),
   });
+}
+
+// The Live jobs table without a row. It says that nothing runs or waits only
+// when the read is current and complete and no runner is busy either.
+function noLiveJobs(d, ls) {
+  const old = ls.stale || ls.staleWaits, sure = d.live_runners ? ls.sure : d.runners.busy || 0;
+  const busy = [sure ? `${fmtNum(sure)} busy ${sure === 1 ? 'runner' : 'runners'} reported by agents` : null, ls.maybe ? mayBe(ls.maybe, sure > 0) : null].filter(Boolean).join(' · ');
+  if (old) return `${old.asOf ? `Nothing was running or waiting ${asOf(old.asOf)}` : 'Running and waiting jobs are not known: GitHub has not synced yet'}${busy ? ` · ${busy}` : '.'}`;
+  if (!busy && !ls.unread) return 'Nothing running or waiting.';
+  return [`No running or waiting jobs at the last GitHub read${ls.readAt ? `, ${fmtAgo(ls.readAt)}` : ''}`,
+    ls.unread, busy || null].filter(Boolean).join(' · ');
 }
 
 // Runners by what jobs ask for (SPEC §7, Overview.capability): one row per
@@ -889,12 +909,13 @@ export function view(ctx, data) {
   // The counts are of every open job; only the table stops at the newest 200.
   const cut = ls.rows.length > 0 && ls.total > ls.rows.length;
   const note = e => (e ? ` · ${lastRead(e)}` : '');
+  const old = ls.stale || ls.staleWaits;
   const liveHead = [h('h2', null, 'Live jobs'),
-    ls.stale ? staleMark(ls.stale) : null,
-    ls.total ? h('span', { class: 'muted small' }, `${ls.running} running${note(ls.runningEarlier)} · ${ls.waiting} waiting${note(ls.waitingEarlier)}${ls.finished ? ` · ${ls.finished} probably finished` : ''}${ls.unconfirmed ? ` · ${ls.unconfirmed} not confirmed${pauseWhy(d.github) ? ' (GitHub sync paused)' : ''}` : ''}`) : null,
+    old ? staleMark(old) : null,
+    ls.total && (!ls.stale || ls.stale.asOf) ? h('span', { class: 'muted small' }, `${ls.behind && ls.behind !== 'maybe' ? 'GitHub showed ' : ''}${fmtNum(ls.running)} running${note(ls.runningEarlier)} · ${fmtNum(ls.waiting)} waiting${note(ls.waitingEarlier)}${ls.finished ? ` · ${fmtNum(ls.finished)} probably finished` : ''}${ls.unconfirmed ? ` · ${fmtNum(ls.unconfirmed)} not confirmed${pauseWhy(d.github) ? ' (GitHub sync paused)' : ''}` : ''}`) : null,
     cut ? h('span', { class: 'muted small', 'data-scope': 'live-cut' }, `Showing the first ${ls.rows.length} of ${ls.total}`) : null];
   main.appendChild(panelWith(liveHead, cut ? kit.action({ label: 'View in Jobs', href: OPEN_JOBS_HREF, icon: 'arrow-right', small: true }) : null,
-    ls.rows.length ? liveTable(ls.rows) : kit.emptyState({ text: !ls.stale ? 'Nothing running or waiting.' : ls.stale.asOf ? `Nothing was running or waiting ${asOf(ls.stale.asOf)}.` : 'Running and waiting jobs are not known: GitHub has not synced yet.', action: { label: 'View jobs', href: '#/jobs', small: true }, inline: true }),
+    ls.rows.length ? liveTable(ls.rows) : kit.emptyState({ text: noLiveJobs(d, ls), action: { label: 'View jobs', href: '#/jobs', small: true }, inline: true }),
     true));
 
   // The Jobs page goes back 30 days.

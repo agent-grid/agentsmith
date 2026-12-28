@@ -670,12 +670,15 @@ type Overview struct {
 	RunnerMinutes RunnerMinutes `json:"runner_minutes"`
 	// Running lists the open jobs, newest first, at most 200; Live counts
 	// them all, so every number comes from Live, never from the list.
-	Running    []Job        `json:"running"`
-	Live       OpenTotals   `json:"live"`
-	Recent     []Job        `json:"recent"`
-	Timeseries []OverviewPt `json:"timeseries"`
-	GitHub     GitHubStatus `json:"github"`
-	Agents     AgentCounts  `json:"agents"` // drift and refusals; revoked machines left out
+	Running []Job      `json:"running"`
+	Live    OpenTotals `json:"live"`
+	// LiveRunners is what the agents report beside Live; absent from an
+	// older server.
+	LiveRunners *LiveRunners `json:"live_runners,omitempty"`
+	Recent      []Job        `json:"recent"`
+	Timeseries  []OverviewPt `json:"timeseries"`
+	GitHub      GitHubStatus `json:"github"`
+	Agents      AgentCounts  `json:"agents"` // drift and refusals; revoked machines left out
 	// Draining lists every machine with a drain, by name (SPEC.md §3.4), one
 	// undone on the machine (DrainOverridden) too: the counts leave that out.
 	Draining []DrainSummary `json:"draining"`
@@ -1539,6 +1542,21 @@ const (
 	// rate limit).
 	GitHubPauseRetry = "github_retry"
 )
+
+// LiveRunners is the agents' side of the Overview's live counts, so the page
+// can tell when GitHub's running count (OpenTotals.Running) is behind it.
+type LiveRunners struct {
+	// Busy: busy runners registered to one of the selected repos; every busy
+	// runner without a project filter, also one on a job of a repo that is not
+	// watched, which Live never counts. A runner filter does not narrow it.
+	Busy int `json:"busy"`
+	// BusyMaybe: busy org runners that might be on a job of the selected
+	// repos, and those whose registration is not known.
+	BusyMaybe int `json:"busy_maybe,omitempty"`
+	// IdleMachines: of Machines.Online, those with a runner online and, over
+	// all their runners, none busy and none of unknown state.
+	IdleMachines int `json:"idle_machines"`
+}
 
 // Machine status values.
 const (
