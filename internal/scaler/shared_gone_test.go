@@ -8,7 +8,8 @@ import (
 
 // A listener that no work can reach neither covers a route nor holds one back,
 // in all four checks: the start, its last check, the restart test of a stop and
-// that stop's last check. An ordinary machine is decided as if Gone were unset.
+// that stop's last check. An ordinary machine is decided as if Gone were unset,
+// unless the peer is starting (TestOrdinaryStartSpares).
 func TestSharedGone(t *testing.T) {
 	slot := func(req string, f func(*Slot)) Slot {
 		s := Slot{Serves: map[string]bool{req: true}, Gone: req == ci}

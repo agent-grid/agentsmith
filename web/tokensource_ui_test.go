@@ -53,11 +53,10 @@ func TestTokenSourceCard(t *testing.T) {
 // "Try again now" asks the server and shows the App token once it is back.
 func TestTokenSourceTryAgain(t *testing.T) {
 	t.Parallel()
-	got := runCardScript(t, "apptokenfail", `const all = (n, out = []) => { out.push(n); for (const k of n.kids || []) all(k, out); return out; };
+	got := runCardScript(t, "apptokenfail", cardReady+`const all = (n, out = []) => { out.push(n); for (const k of n.kids || []) all(k, out); return out; };
 const flat = () => card.textContent.replace(/\s+/g, " ").trim();
-await new Promise(r => setTimeout(r, 600));
 all(card).find(n => n.tag === "button" && n.textContent === "Try again now").listeners.click[0]();
-await new Promise(r => setTimeout(r, 3500));
+await waitFor(() => flat().includes("Syncing with a GitHub App token"), "the renewed GitHub App token");
 console.log(flat().includes("Syncing with a GitHub App token"), flat().includes("Try again now"), flat().includes("can't be renewed ·"));
 process.exit(0);`)
 	if got != "true false false" {

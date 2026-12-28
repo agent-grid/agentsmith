@@ -53,11 +53,33 @@ globalThis.requestAnimationFrame = f => setTimeout(f, 0);
 globalThis.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
 `
 
+// waitForJS polls a condition for up to 10 seconds, then names it on timeout.
+const waitForJS = `
+async function waitFor(cond, what) {
+  const deadline = performance.now() + 10000;
+  while (!cond()) {
+    if (performance.now() >= deadline) throw new Error("Timed out waiting for " + what);
+    await new Promise(r => setTimeout(r, 10));
+  }
+}
+`
+
+// A resumed flow replaces the initial card, even when already connected.
+const cardReady = waitForJS + `
+if (GH_STATE === "connected_pending") {
+  await waitFor(() => card.textContent.includes("Copy code and open GitHub"), "the resumed device code");
+} else if (GH_STATE === "ownconfirm" || GH_STATE === "connected_ownconfirm") {
+  await waitFor(() => card.textContent.includes("Yes, connect as"), "GitHub account confirmation");
+} else {
+  await waitFor(() => !card.textContent.includes("Loading repos…") && !card.textContent.includes("Sync: checking…"), "GitHub repos and sync status");
+}
+`
+
 // runCardJS renders the GitHub card for one mock ?gh= state and prints the
 // card's text once the repo list has loaded.
 func runCardJS(t *testing.T, ghState string) string {
 	t.Helper()
-	return runCardScript(t, ghState, `await new Promise(r => setTimeout(r, 600));
+	return runCardScript(t, ghState, cardReady+`
 console.log(card.textContent.replace(/\s+/g, " ").trim());`)
 }
 
@@ -65,13 +87,12 @@ console.log(card.textContent.replace(/\s+/g, " ").trim());`)
 // visible text before and right after "Copy code and open GitHub".
 func runCardFlowJS(t *testing.T) string {
 	t.Helper()
-	return runCardScript(t, "connect", `document.createRange = () => ({ selectNodeContents() {} });
+	return runCardScript(t, "connect", waitForJS+`document.createRange = () => ({ selectNodeContents() {} });
 const find = (n, id) => n.attrs && n.attrs.id === id ? n : n.kids.map(k => find(k, id)).find(Boolean);
 const visible = n => n.classList && n.classList.contains("hidden") ? "" : n.tag === "#text" ? n.s : n.kids.map(visible).join(" ");
 const flat = n => visible(n).replace(/\s+/g, " ").trim();
-await new Promise(r => setTimeout(r, 100));
 find(card, "gh-connect").listeners.click[0]();
-await new Promise(r => setTimeout(r, 600));
+await waitFor(() => find(card, "gh-go"), "the GitHub device link");
 console.log(flat(card));
 find(card, "gh-go").listeners.click[0]();
 console.log(flat(card));`)
@@ -166,15 +187,13 @@ func TestConnectedResumesPendingCandidateFlow(t *testing.T) {
 // confirm makes the saved app the active connection.
 func TestConnectedOwnConfirmKeepsOldThenActivatesNewApp(t *testing.T) {
 	t.Parallel()
-	out := runCardScript(t, "connected_ownconfirm", `const find = (n, id) => n.attrs && n.attrs.id === id ? n : n.kids.map(k => find(k, id)).find(Boolean);
+	out := runCardScript(t, "connected_ownconfirm", cardReady+`
 const visible = n => n.classList && n.classList.contains("hidden") ? "" : n.tag === "#text" ? n.s : n.kids.map(visible).join(" ");
 const flat = n => visible(n).replace(/\s+/g, " ").trim();
 const findByText = (n, tag, text) => n.tag === tag && n.textContent.includes(text) ? n : n.kids.map(k => findByText(k, tag, text)).find(Boolean);
-await new Promise(r => setTimeout(r, 600));
 console.log(flat(card));
 console.log((await api.settings()).github_app.client_id);
-findByText(card, "button", "Yes, connect as @octo-admin").listeners.click[0]();
-await new Promise(r => setTimeout(r, 600));
+await findByText(card, "button", "Yes, connect as @octo-admin").listeners.click[0]();
 const app = (await api.settings()).github_app;
 console.log(app.state + "," + app.client_id + "," + (app.candidate ? "candidate" : "none"));`)
 	parts := strings.Split(out, "\n")

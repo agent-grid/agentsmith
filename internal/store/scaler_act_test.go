@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/scaler"
 )
 
 func TestLinuxWakePermissionAtSend(t *testing.T) {
@@ -84,7 +85,17 @@ func TestScalerActionRecordedOnce(t *testing.T) {
 	}
 	put()
 	a := api.ScalerAction{MachineID: "m1", Action: "stop"}
-	if err := s.SendScalerAction(ctx, now, &a, ScalerCheck{}); err != nil || a.ID == 0 || a.Tries != 1 {
+	if err := s.SendScalerAction(ctx, now, &a, ScalerCheck{}); !errors.Is(err, ErrNoHold) || a.ID != 0 {
+		t.Fatalf("sent without a hold: %+v, %v", a, err)
+	}
+	if rows, err := s.ScalerActions(ctx, 10); err != nil || len(rows) != 0 {
+		t.Fatalf("a stop that was not sent left a row: %+v, %v", rows, err)
+	}
+	h, err := s.AskHold(ctx, "m1", []scaler.Listener{{Scope: "acme", ID: 1, Name: "build-1-a"}}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SendScalerAction(ctx, now, &a, ScalerCheck{Hold: h.ID}); err != nil || a.ID == 0 || a.Tries != 1 {
 		t.Fatalf("%+v, %v", a, err)
 	}
 	for _, other := range []api.ScalerAction{{MachineID: "m1", Action: "stop"}, {MachineID: "m2", Action: "start"}, {MachineID: "m3", Action: "stop"}} {

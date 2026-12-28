@@ -455,7 +455,7 @@ api.settings = async () => st; // the panel's own read, without the mock's delay
 const open = async (query, mode) => {
   log = []; document.activeElement = null; window.scrollY = 700;
   view({ ...ctx, main: new Node("main"), query: new URLSearchParams(query) }, { ...st, burst: { ...BURST_DEMO, mode } });
-  await tick(20);
+  await waitFor(() => log.length, "initial scroll for " + query);
 };
 const done = async what => {
   answer?.({ github: { stale: false }, burst: { mode: "dry_run", wanted: 0, groups: [], day: null } });

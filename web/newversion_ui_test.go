@@ -32,7 +32,18 @@ const serve = what => realFetch("%s/now/" + what);
 const events = [];
 globalThis.dispatchEvent = e => events.push(e.type);
 const field = (tagName, type, value = "") => Object.assign(new Node(tagName), { tagName, type, value });
+const { api } = await import("./js/api.js");
 const { watchBuild, buildLabel } = await import("./js/newversion.js");
+// The listener doesn't return check()'s promise. By the time fire returns,
+// check() is already awaiting the build promise, so it handles the answer first.
+const fireVisibilityChange = () => {
+  const build = api.build;
+  let request;
+  api.build = () => { request = build(); return request; };
+  fire("visibilitychange");
+  api.build = build;
+  return request;
+};
 let check;
 // tab starts a page, with its bar where says() reads it.
 const tab = opts => { const b = watchBuild(opts); document.body.kids = []; document.body.appendChild(b.bar); check = b.check; };
@@ -115,20 +126,21 @@ eq("still pointer: reloads", reloads, 3);`)
 // answered again.
 func TestNewVersionReloadsOnLeavingTab(t *testing.T) {
 	t.Parallel()
-	runNewVersionJS(t, `
-const settled = () => new Promise(r => setTimeout(r, 300));
+	runNewVersionJS(t, waitForJS+`
+import assert from "node:assert/strict";
 await serve("build-2");
 fire("keydown");
 await at(0);
 eq("bar", says(), BAR);
 await serve("500");
 document.hidden = true;
-fire("visibilitychange");
-await settled();
+await assert.rejects(fireVisibilityChange(), { status: 500 });
+await new Promise(r => setTimeout(r, 300));
 eq("server down: reloads", reloads, 0);
 await serve("build-2");
 fire("visibilitychange");
-await settled();
+await waitFor(() => reloads, "the hidden tab to reload");
+await new Promise(r => setTimeout(r, 300));
 eq("reloads", reloads, 1);`)
 }
 
@@ -257,8 +269,7 @@ const second = check();
 fire("visibilitychange");
 await Promise.all([second, check()]);
 eq("asked", asked, 2);
-fire("visibilitychange");
-await check();
+await Promise.all([fireVisibilityChange(), check()]);
 await new Promise(r => setTimeout(r, 300));
 eq("reloads", reloads, hidden ? 1 : 0);
 eq("bar", says(), hidden ? "" : BAR);

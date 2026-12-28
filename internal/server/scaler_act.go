@@ -48,6 +48,7 @@ const (
 	refusedGitHub   = "github_unreadable"
 	refusedJobGone  = "job_gone" // none of the jobs behind a start still waits for a runner
 	refusedInternal = "server_error"
+	refusedNoHold   = "no_hold" // nobody holds new jobs back from the machine
 )
 
 // refusedFellBack is the error of a start after which Azure turned the machine
@@ -388,6 +389,18 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 	}
 	row.AzureID = vmID
 
+	hold := int64(0)
+	if stop {
+		if hold, err = s.scaler.holdOf(ctx, row.MachineID); err != nil {
+			return broken(err)
+		} else if hold == 0 {
+			// An earlier try may still turn the machine off: keep looking.
+			why := no(refusedNoHold, "")
+			why.KeepOpen = row.ID != 0
+			return why
+		}
+	}
+
 	power, err := s.scaler.azurePower(set.Azure)
 	if err != nil {
 		return no(refusedAzure, "")
@@ -452,13 +465,13 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 	}()
 	for range 3 {
 		before := *row
-		sent, readAt, why, err := s.sendChecked(ctx, client, row, requires, trigger.ID, decided, set, restricted)
+		sent, readAt, why, err := s.sendChecked(ctx, client, row, requires, trigger.ID, hold, decided, set, restricted)
 		if err != nil {
 			return broken(err)
 		}
 		if why.Reason != "" {
 			why.Machine, why.Stop = row.MachineID, stop // a reason about no one machine as well
-			why.KeepOpen = row.ID != 0 && restricted
+			why.KeepOpen = row.ID != 0 && (restricted || why.Reason == refusedNoHold)
 			if !stop {
 				why.Requires = row.Requires
 			}
@@ -523,7 +536,7 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 // sendChecked reads GitHub's runners now, checks with them, and writes the row.
 // The row is the promise that Azure is asked next, so that after a restart it
 // is looked up and never sent blindly.
-func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *api.ScalerAction, requires string, jobID int64, decided time.Time, original api.ScalerSettings, restrictedStop bool) (sent bool, readAt time.Time, why scaler.Refusal, err error) {
+func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *api.ScalerAction, requires string, jobID, hold int64, decided time.Time, original api.ScalerSettings, restrictedStop bool) (sent bool, readAt time.Time, why scaler.Refusal, err error) {
 	var jobs stopJobs
 	var fresh map[string][]runnerNow
 	var listAt time.Time
@@ -583,7 +596,7 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 	// The decision and its transaction must use the same policy, including
 	// other machines that are the only fallback for a route.
 	shared := func(m api.ScalerMachine) bool { return m.LinuxWakeLabels != nil }
-	check := store.ScalerCheck{}
+	check := store.ScalerCheck{Hold: hold}
 	if slices.ContainsFunc(original.Machines, shared) || slices.ContainsFunc(policy.Machines, shared) {
 		if !reflect.DeepEqual(original, policy) {
 			return false, readAt, scaler.Refusal{Reason: refusedOff}, nil
@@ -632,6 +645,9 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 	}
 	if errors.Is(err, store.ErrScalerWork) {
 		return false, readAt, scaler.Refusal{Reason: scaler.WorkWaits}, nil
+	}
+	if errors.Is(err, store.ErrNoHold) {
+		return false, readAt, scaler.Refusal{Reason: refusedNoHold}, nil
 	}
 	if errors.Is(err, store.ErrScalerSwitchedOff) {
 		return false, readAt, scaler.Refusal{Reason: refusedOff}, nil

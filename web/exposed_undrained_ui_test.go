@@ -26,8 +26,7 @@ async function show(when) {
 const b = await show("before");
 b.listeners.click[0]();
 console.log("asks: " + text(b));
-b.listeners.click[0]();
-await new Promise(r => setTimeout(r, 1000));
+await b.listeners.click[0]();
 await show("after");
 process.exit(0);`)
 	want := `before | On build-1 | Drain these machines | undrained locally
