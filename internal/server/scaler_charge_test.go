@@ -218,6 +218,57 @@ func TestStartChargeDispatch(t *testing.T) {
 	}
 }
 
+// None of these started a machine. A request that was refused counts until the
+// machine is seen off, and no longer; the other two count nothing. Nor does any
+// look like a charge without a machine.
+func TestStartChargeNothingStarted(t *testing.T) {
+	for _, tc := range []struct {
+		name, ended string
+		rows        int
+		charged     int64
+		before      func(*liveFixture)
+		after       func(*liveFixture)
+	}{
+		{"refused at once", scaler.EndFailed, 1, 20, func(l *liveFixture) {
+			l.az.set(func() { l.az.fail["start"] = &azureError{Code: azureForbidden, Definite: true} })
+		}, func(l *liveFixture) { l.az.set(func() { delete(l.az.fail, "start") }) }},
+		{"check expired", "dropped", 1, 0, func(l *liveFixture) {
+			l.e.srv.scaler.written = func() { l.e.advance(scalerSendAge + time.Second) }
+		}, func(l *liveFixture) { l.e.srv.scaler.written = nil }},
+		{"dry run", "", 0, 0, func(l *liveFixture) { l.live(false, false) }, func(*liveFixture) {}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := waiting(t)
+			l.inventory()
+			l.prices(1, 2) // the cheaper one is chosen
+			l.exec("INSERT OR REPLACE INTO machine_tracks (machine_id, through, state) SELECT id, ?, ? FROM machines", l.e.now().Unix(), vmcost.Off)
+			tc.before(l)
+			l.scalerFixture.minute()
+			l.e.srv.Wait()
+			tc.after(l)
+			for range 3 { // look, and let time pass that could be charged
+				l.e.advance(20 * time.Second)
+				l.look()
+			}
+			rows := l.auto()
+			if len(rows) != tc.rows || tc.rows == 1 && rows[0].Ended != tc.ended {
+				t.Fatalf("rows %+v", rows)
+			}
+			l.sync()
+			in := chargeInput(t, l, l.e.srv)
+			if got := in.Spend.StartSeconds; got[l.id[0]] != tc.charged || got[l.id[1]] != 0 || len(got) > 1 {
+				t.Errorf("charged %v, want %d s", got, tc.charged)
+			}
+			if in.Spend.USD != 0 || len(in.Spend.NotRecorded)+len(in.Spend.NoPrice) != 0 || in.Spend.Failed {
+				t.Errorf("cost %+v", in.Spend)
+			}
+			if got := scaler.Recheck(in, l.id[1], false, in.Demand[0].Requires); got.Reason != "" {
+				t.Errorf("the other machine can't start: %+v", got)
+			}
+		})
+	}
+}
+
 // A confirmed start runs from half past the hour to quarter past
 // the next. The cost must not change as the roll catches up.
 func TestStartChargeRolled(t *testing.T) {

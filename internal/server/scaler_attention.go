@@ -118,8 +118,8 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 		if ended && a.LostJob != "" {
 			add("job_lost", mcp.SeverityCritical, a.MachineID, a.EndedAt, "A job was lost at a stop: GitHub gave %s job %s as it was being stopped. Run it again.", name(a.MachineID), a.LostJob)
 		}
-		if newest[a.MachineID] {
-			continue
+		if newest[a.MachineID] || a.Action == "start" && a.StartState == store.StartUnsent {
+			continue // one that never went out changed nothing at the machine
 		}
 		newest[a.MachineID] = true
 		// A VM read can fail or recover while a start refusal stays on record.
@@ -213,7 +213,7 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 			}
 			switch {
 			case a.RequestID != "" && a.Action == "start" && a.Stage != store.ScalerConfirmed && now.Sub(*a.SentAt) >= store.StartWarning:
-				add("start_unresolved", mcp.SeverityWarning, a.MachineID, a.SentAt, "Start of %s unresolved for %s (%s). Check the request in Azure with the id from handsoff show. The machine still counts as on.", name(a.MachineID), took, a.StartState)
+				add("start_unresolved", mcp.SeverityWarning, a.MachineID, a.SentAt, "Start unresolved for %s (%s). Check it in Azure with the ID from handsoff show. It still counts as on.", took, a.StartState)
 			case a.Stage == store.ScalerConfirmed:
 				add(code, mcp.SeverityWarning, a.MachineID, a.SentAt, "%s started %s ago, and not every runner it was started for is known to be back. Azure has it on, and it costs money.", name(a.MachineID), took)
 			case a.Stage == store.ScalerStarting:
