@@ -11,11 +11,12 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/mcp"
 	"github.com/agent-grid/agentsmith/internal/scaler"
+	"github.com/agent-grid/agentsmith/internal/store"
 )
 
 // Check the actual three consumers, including the absence of the warning
 // when the reading recovers. Other alerts can coexist with this one.
-func (l *liveFixture) wantPowerWarning(power azurePowerState, since time.Time) {
+func (l *liveFixture) wantStartAlerts(power azurePowerState, since time.Time, wantSignIn int) {
 	l.t.Helper()
 	overview := decode[api.Overview](l.t, l.e.mustStatus(200, "GET", "/api/ui/overview", nil))
 	att, err := l.e.srv.attention(l.t.Context())
@@ -24,14 +25,24 @@ func (l *liveFixture) wantPowerWarning(power azurePowerState, since time.Time) {
 	}
 	var items []api.ScalerAlert
 	for _, it := range att.Items {
-		if it.Evidence.ScalerCode == "start_unresolved" && it.Subject.Machine != nil {
-			items = append(items, api.ScalerAlert{MachineID: it.Subject.Machine.ID, Machine: it.Subject.Machine.Name,
-				Code: it.Evidence.ScalerCode, Since: (*time.Time)(it.Since), Text: it.Summary, Severity: it.Severity})
+		if it.Kind != mcp.KindScaler {
+			continue
 		}
+		a := api.ScalerAlert{Code: it.Evidence.ScalerCode, Since: (*time.Time)(it.Since), Text: it.Summary, Severity: it.Severity}
+		if m := it.Subject.Machine; m != nil {
+			a.MachineID, a.Machine = m.ID, m.Name
+		}
+		items = append(items, a)
 	}
 	for where, alerts := range map[string][]api.ScalerAlert{"settings": l.read().Alerts, "overview": overview.ScalerAlerts, "attention": items} {
-		found := 0
+		found, signIn := 0, 0
 		for _, a := range alerts {
+			if a.Code == "azure_sign_in" {
+				signIn++
+				if a.Severity != mcp.SeverityCritical || !strings.Contains(a.Text, "certificate") || strings.Contains(a.Text, "private-ref") {
+					l.t.Errorf("%s: wrong sign-in alert: %+v", where, a)
+				}
+			}
 			if a.Code != "start_unresolved" || a.MachineID != l.id[0] {
 				continue
 			}
@@ -46,12 +57,15 @@ func (l *liveFixture) wantPowerWarning(power azurePowerState, since time.Time) {
 			if power == "" || a.Machine != buildN(0) || a.Severity != mcp.SeverityWarning || a.Since == nil ||
 				a.Since.Unix() != since.Unix() || !strings.Contains(a.Text, string(power)) ||
 				!strings.Contains(a.Text, humanDur(l.e.now().Sub(since))) || !strings.Contains(a.Text, next) ||
-				!strings.Contains(a.Text, "cost") || strings.Contains(a.Text, "private-ref") {
+				!strings.Contains(a.Text, "cost") || strings.Contains(a.Text, "private-ref") || strings.Contains(a.Text, "…") {
 				l.t.Errorf("%s: want %q since %v with next action, got %+v", where, power, since, a)
 			}
 		}
 		if power != "" && found != 1 {
 			l.t.Errorf("%s: got %d unresolved warnings, want one for %s", where, found, power)
+		}
+		if signIn != wantSignIn {
+			l.t.Errorf("%s: got %d critical sign-in alerts, want %d", where, signIn, wantSignIn)
 		}
 	}
 }
@@ -98,21 +112,30 @@ func TestHandsoffPollWarning(t *testing.T) {
 			}
 			since := l.e.now()
 			l.look()
-			l.wantPowerWarning(power, since)
-			for _, code := range []string{azureUnavailable, "", azureForbidden} {
+			l.wantStartAlerts(power, since, 0)
+			for _, poll := range []struct {
+				code, state string
+				signIn      int
+			}{
+				{azureUnavailable, store.StartUnknown, 0},
+				{azureCredential, store.StartUnknown, 1},
+				{"", store.StartRunning, 0},
+				{azureForbidden, store.StartUnknown, 0},
+			} {
 				l.e.advance(6 * time.Minute)
 				l.az.set(func() {
 					delete(l.az.fail, "operation")
-					if code != "" {
-						l.az.fail["operation"] = &azureError{Code: code}
+					if poll.code != "" {
+						l.az.fail["operation"] = &azureError{Code: poll.code}
 					}
 				})
 				srv := l.restart()
-				l.wantPowerWarning(power, since)
+				l.wantStartAlerts(power, since, poll.signIn)
 				l.wantStartReserved(srv)
 				status, err := l.e.st.ReadHandsOff(t.Context())
-				if err != nil || len(status.Starts) != 1 || status.Starts[0].Power != string(power) || status.Starts[0].PowerSince != since.Unix() {
-					t.Fatalf("owner lost %s since %v on poll %q: %+v, %v", power, since, code, status.Starts, err)
+				if err != nil || len(status.Starts) != 1 || status.Starts[0].State != poll.state ||
+					status.Starts[0].Power != string(power) || status.Starts[0].PowerSince != since.Unix() {
+					t.Fatalf("want %s and %s since %v on poll %q: %+v, %v", poll.state, power, since, poll.code, status.Starts, err)
 				}
 			}
 			// A successful operation confirms the request, but isn't a VM read.
@@ -125,11 +148,11 @@ func TestHandsoffPollWarning(t *testing.T) {
 			if l.auto()[0].ConfirmedAt == nil {
 				t.Fatal("operation success did not confirm the start")
 			}
-			l.wantPowerWarning(power, since)
+			l.wantStartAlerts(power, since, 0)
 			l.wantStartReserved(l.e.srv)
 			l.az.power(0, vmRunning)
 			l.look()
-			l.wantPowerWarning("", time.Time{})
+			l.wantStartAlerts("", time.Time{}, 0)
 			l.wantSent("start 1")
 		})
 	}
@@ -162,20 +185,28 @@ func TestHandsoffPollOff(t *testing.T) {
 		l.az.fail["read"] = &azureError{Code: azureUnavailable}
 	})
 	l.look()
-	l.wantPowerWarning(vmUnknown, l.e.now())
+	l.wantStartAlerts(vmUnknown, l.e.now(), 0)
 	l.wantStartReserved(l.e.srv)
 	l.az.set(func() { delete(l.az.fail, "read") })
 	l.look()
 	if l.auto()[0].Ended != "failed" {
 		t.Fatal("fresh off reading did not settle the failed start")
 	}
-	l.wantPowerWarning("", time.Time{})
+	l.wantStartAlerts("", time.Time{}, 0)
 	l.wantSent("start 1")
 }
 
 func TestHandsoffTransitionWarning(t *testing.T) {
-	for _, power := range []azurePowerState{vmStarting, vmStopping} {
-		t.Run(string(power), func(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		power, recovery azurePowerState
+	}{
+		{"starting", vmStarting, vmDeallocated},
+		{"stopping", vmStopping, vmDeallocated},
+		{"running", vmStopping, vmRunning},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			power := tc.power
 			l := waiting(t)
 			l.inventory()
 			l.minute()
@@ -190,13 +221,13 @@ func TestHandsoffTransitionWarning(t *testing.T) {
 			l.e.mustStatus(200, "PATCH", "/api/ui/settings", `{"scaler":{"mode":"off"}}`)
 			l.e.advance(a.ConfirmedAt.Add(15*time.Minute - time.Second).Sub(l.e.now()))
 			l.look()
-			l.wantPowerWarning("", time.Time{})
+			l.wantStartAlerts("", time.Time{}, 0)
 			l.e.advance(time.Second)
-			l.wantPowerWarning(power, since)
+			l.wantStartAlerts(power, since, 0)
 			l.e.advance(time.Minute)
 			srv := l.restart()
 			l.wantStartReserved(srv)
-			l.wantPowerWarning(power, since)
+			l.wantStartAlerts(power, since, 0)
 
 			other := vmStarting
 			if power == vmStarting {
@@ -204,14 +235,21 @@ func TestHandsoffTransitionWarning(t *testing.T) {
 			}
 			l.az.power(0, other)
 			l.look()
-			l.wantPowerWarning(other, l.e.now())
-			l.az.power(0, vmDeallocated)
+			l.wantStartAlerts(other, l.e.now(), 0)
+			l.az.power(0, tc.recovery)
 			l.look()
+			if tc.recovery == vmRunning {
+				if l.auto()[0].EndedAt != nil {
+					t.Fatal("running must leave the listener check to the next pass")
+				}
+				l.wantStartAlerts("", time.Time{}, 0)
+				l.look()
+			}
 			if l.auto()[0].EndedAt == nil {
-				t.Fatal("expected confirmed off to close the start")
+				t.Fatal("start still open after recovery", tc.recovery)
 			}
 			l.restart()
-			l.wantPowerWarning("", time.Time{})
+			l.wantStartAlerts("", time.Time{}, 0)
 			l.wantSent("start 1")
 		})
 	}
