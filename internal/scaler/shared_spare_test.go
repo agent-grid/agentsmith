@@ -30,6 +30,7 @@ func TestSharedRestartUnconfirmed(t *testing.T) {
 			m.Busy = Working
 			m.Slots = append(m.Slots, Slot{Serves: map[string]bool{docs: true}, Online: true, Working: true})
 		}), stop: LastOn},
+		{name: "on a machine without an agent, on an old list", peer: peer(func(m *Machine) { m.ID, m.Busy = "", BusyNotKnown }), stop: LastOn},
 		{name: "it came up after a list that has it offline", peer: peer(func(m *Machine) { m.Busy, m.Slots[0].Offline = Working, true })},
 		{name: "starting for the same route", open: starting(ci),
 			peer: with(shared(off("p", 1), true), func(m *Machine) { m.Slots[0].Free = true })},
@@ -92,6 +93,29 @@ func TestOrdinaryStartSpares(t *testing.T) {
 		want := map[bool]string{false: RouteCovered, true: ""}[gone]
 		if got := Recheck(in, "b", false, docs).Reason; got != want || slices.Contains(did(Decide(in)), "start b") != gone {
 			t.Errorf("gone %v: last check %q, want %q; decided %v", gone, got, want, did(Decide(in)))
+		}
+	}
+}
+
+// Two jobs wait for the one listener that a starting ordinary machine has to
+// spare. A shared machine waits for the second one too, as beside a shared
+// peer, but no longer than a start may take.
+func TestSharedWaitsForSpareUntilLate(t *testing.T) {
+	a := with(off("a", 1), func(m *Machine) { m.Slots = append(m.Slots, Slot{Serves: map[string]bool{docs: true}}) })
+	b := with(shared(off("b", 1), true), func(m *Machine) {
+		m.Slots, m.Wake = []Slot{{Serves: map[string]bool{docs: true}}}, map[string]bool{docs: true}
+	})
+	job := func(id, req string) Demand { return Demand{ID: id, Since: t0.Add(-time.Hour), Requires: req} }
+	in := Input{Settings: rules(), Machines: []Machine{a, b}, Demand: []Demand{job("1", ci), job("2", docs), job("3", docs)},
+		Open: []Open{{ID: 7, Machine: "a", Requires: ci, At: t0, Takes: []string{"1"}}}}
+	in.Settings.Starts = true
+	for _, c := range []struct {
+		after time.Duration
+		why   string
+	}{{StartTimeout - time.Second, RouteCovered}, {StartTimeout, ""}} {
+		in.Now = t0.Add(c.after)
+		if got := Recheck(in, "b", false, docs).Reason; got != c.why || slices.Contains(did(Decide(in)), "start b") != (c.why == "") {
+			t.Errorf("after %v: last check %q, want %q; decided %v", c.after, got, c.why, did(Decide(in)))
 		}
 	}
 }
