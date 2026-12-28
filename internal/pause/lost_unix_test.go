@@ -31,7 +31,7 @@ func (o onFiles) Unhold() error           { return errors.Join(o.files.Unhold(),
 
 // The state folder is damaged in every way there is, with and without the hold
 // of a seal, and the timer runs. For the seal that is as after a crash right
-// after its hold was written: the timer is still on.
+// before its last step: the timer is still on.
 func TestDamageOnDisk(t *testing.T) {
 	damage := map[string]func(t *testing.T, dir string) error{
 		"none":         func(*testing.T, string) error { return nil },
@@ -45,30 +45,24 @@ func TestDamageOnDisk(t *testing.T) {
 		for _, seal := range []bool{false, true} {
 			f, s := newFake(t), testStore(t)
 			f.want(f.ask(doPause), statePaused, "")
-			files := map[string]string{"state.json": string(f.state)}
 			if seal {
 				left := f.timers[f.id]
 				f.want(f.ask(doSeal), stateSealed, "")
 				f.timers[f.id] = left
-				files[holdName] = f.id
-			}
-			for file, text := range files {
-				if err := os.WriteFile(filepath.Join(s.dir, file), []byte(text), 0o600); err != nil {
+				if err := s.Hold(f.id); err != nil {
 					t.Fatal(err)
 				}
 			}
-			f.sys = onFiles{f, s}
-			if err := do(t, s.dir); err != nil {
+			if err := errors.Join(s.Save(f.state), do(t, s.dir)); err != nil {
 				t.Fatal(err)
 			}
-			// Behind a missing folder or a link, nothing says sealed any more.
-			noFolder := name == "no folder" || name == "a folder behind a link"
+			f.sys = onFiles{f, s}
 			if strings.Contains(name, "folder") {
 				f.folder = errors.New(name) // so that the timer may go on without the lock
 			}
 			f.pass(pauseFor + retryEvery) // two tries
-			if seal && !noFolder {
-				f.frozen(name)
+			if seal {
+				f.off(name)
 			} else if len(f.ice) > 0 {
 				t.Errorf("%s, sealed %v: still frozen: %v", name, seal, f.ice)
 			}

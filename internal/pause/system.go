@@ -10,17 +10,24 @@ type system interface {
 	Uptime() (time.Duration, error) // since boot, with the time asleep; no change of the date moves it
 	Sleep(time.Duration)
 
-	Owner() (owner, error)           // the owner's file as it is now; any doubt is an error
-	Units() (map[string]unit, error) // every service unit, and runner services that are only installed
-	Procs() ([]proc, error)          // every process
+	Owner() (owner, error)  // the owner's file as it is now; any doubt is an error
+	Version() (int, error)  // of systemd
+	Procs() ([]proc, error) // every process
+	// Units has every service unit that systemd has loaded, the listed ones in
+	// any case, and the runner services that are only installed.
+	Units(listed ...string) (map[string]unit, error)
 	Frozen(cgroup string) (bool, error)
-	Condition(service string) error // nil if systemd starts the service only without the hold
+	Alive(cgroup string) (bool, error) // whether any process is in it or below it
 	Account(name string, gids []int) (account, error)
 
 	Pin(pid int) (pinned, error)
 	Freeze(service string) error
 	Thaw(service string) error
-	Start(service string) error
+	Kill(cgroup string) error // ends every process in it and below it, frozen as they are
+	// Off has systemd stop the service, which cancels a start that is still to
+	// come, and forget that it failed. It would wake what is frozen in it.
+	Off(service string) error
+	Start(service string) error // no error does not mean that it runs: the condition may have kept it back
 	// SetTimer has expire end the pause after that time, then every retryEvery
 	// until it is stopped. The timer carries the pause itself and needs no
 	// file. It is an error if there is one already.
@@ -36,22 +43,24 @@ type system interface {
 	Load() ([]byte, error) // any doubt is an error, also that there is none
 	Save([]byte) error
 	// The hold is the file that the start condition looks for, and the one sign
-	// of a seal. Held is true for whatever has its name, with an error if
-	// systemd would not see it.
+	// of a seal. Held is true for whatever has its name, with an error if the
+	// condition would not see it.
 	Held() (bool, error)
-	Hold(id string) error // on disk when it returns
+	Hold(id string) error
 	Unhold() error
 	Audit(line []byte) error
 }
 
-// unit is a service unit of systemd.
+// unit is a service unit as systemd has it loaded, whatever its files say.
 type unit struct {
-	Active string // ActiveState
-	Sub    string // SubState
-	User   string
-	Main   int    // MainPID
-	Cgroup string // ControlGroup; empty without one
-	Kept   bool   // a condition kept back its last start
+	Active  string // ActiveState
+	Sub     string // SubState
+	User    string
+	Main    int    // MainPID
+	Cgroup  string // ControlGroup; empty without one
+	Job     bool   // a start or stop of it is queued
+	Guarded bool   // it has the start condition, also after a reload
+	Tied    bool   // systemd would stop it because of another unit
 }
 
 // proc is one process. The start time, in clock ticks since boot, tells it

@@ -2,7 +2,9 @@ package pause
 
 import (
 	"io/fs"
+	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -88,36 +90,133 @@ func TestReadProcsWhileAPidIsReused(t *testing.T) {
 	}
 }
 
-func TestReadFrozen(t *testing.T) {
+// broken is a folder in which nothing can be read.
+type broken struct{ fstest.MapFS }
+
+func (broken) ReadFile(string) ([]byte, error) { return nil, fs.ErrPermission }
+
+func TestReadEvent(t *testing.T) {
 	files := fstest.MapFS{
 		"a/cgroup.events": {Data: []byte("populated 1\nfrozen 1\n")},
 		"b/cgroup.events": {Data: []byte("populated 1\nfrozen 0\n")},
-		"c/cgroup.events": {Data: []byte("populated 1\n")}, // a kernel without the freezer
+		"c/cgroup.events": {Data: []byte("populated 0\nfrozen 1\n")},
+		"d/cgroup.events": {Data: []byte("another 1\n")}, // as of a kernel without the freezer
 	}
-	for cgroup, want := range map[string]bool{"/a": true, "/b": false, "/gone": false} {
-		if got, err := readFrozen(files, cgroup); err != nil || got != want {
-			t.Errorf("%s: %v, %v", cgroup, got, err)
+	// A cgroup that is gone holds nothing. A service that is off has none.
+	for cgroup, want := range map[string][2]bool{"/a": {true, true}, "/b": {false, true}, "/c": {true, false}, "/gone": {}, "": {}} {
+		for i, what := range []string{"frozen", "populated"} {
+			if got, err := readEvent(files, cgroup, what); err != nil || got != want[i] {
+				t.Errorf("%s %s: %v, %v", cgroup, what, got, err)
+			}
 		}
 	}
-	if _, err := readFrozen(files, "/c"); err == nil {
-		t.Error("no answer was taken for one")
+	if got, err := readEvent(os.DirFS(t.TempDir()), "", "frozen"); err != nil || got {
+		t.Errorf("a service that is off, on a real disk: %v, %v", got, err)
+	}
+	for _, what := range []string{"frozen", "populated"} {
+		if _, err := readEvent(files, "/d", what); err == nil {
+			t.Errorf("%s: no answer was taken for one", what)
+		}
+	}
+	if _, err := readEvent(broken{files}, "/a", "frozen"); err == nil {
+		t.Error("an error was taken for an answer")
 	}
 }
 
-func TestParseUnits(t *testing.T) {
-	block := func(lines ...string) string { return strings.Join(lines, "\n") + "\n" }
-	units, err := parseUnits([]byte(strings.Join([]string{
-		block("MainPID=4242", "ControlGroup=/system.slice/a.service", "User=runner", "Id=a.service", "LoadState=loaded", "ActiveState=active", "SubState=running", "ConditionResult=yes", "ConditionTimestampMonotonic=5"),
-		block("MainPID=0", "ControlGroup=", "User=", "Id=kept.service", "LoadState=loaded", "ActiveState=inactive", "SubState=dead", "ConditionResult=no", "ConditionTimestampMonotonic=5"),
-		block("MainPID=0", "ControlGroup=", "User=", "Id=never.service", "LoadState=loaded", "ActiveState=inactive", "SubState=dead", "ConditionResult=no", "ConditionTimestampMonotonic=0"),
-		block("MainPID=0", "ControlGroup=", "User=", "Id=named.service", "LoadState=not-found", "ActiveState=inactive", "SubState=dead", "ConditionResult=no", "ConditionTimestampMonotonic=0"),
-	}, "\n")))
-	want := map[string]unit{
-		"a.service":     {Active: "active", Sub: "running", User: "runner", Main: 4242, Cgroup: "/system.slice/a.service"},
-		"kept.service":  {Active: "inactive", Sub: "dead", Kept: true},
-		"never.service": {Active: "inactive", Sub: "dead"},
+func TestParseVersion(t *testing.T) {
+	for out, want := range map[string]int{"Version=255.4-1ubuntu8\n": 255, "Version=249.11-0ubuntu3.12\n": 249, "Version=256~rc1\n": 256, "Version=252\n": 252} {
+		if v, err := parseVersion(out); err != nil || v != want {
+			t.Errorf("%q: %d, %v", out, v, err)
+		}
 	}
-	if err != nil || !reflect.DeepEqual(units, want) {
+	for _, out := range []string{"", "Version=\n", "Version=v255\n", "255\n"} {
+		if v, err := parseVersion(out); err == nil {
+			t.Errorf("%q: %d", out, v)
+		}
+	}
+}
+
+// The lines of a runner service as systemctl shows them, and of units that
+// differ from it.
+func TestParseUnits(t *testing.T) {
+	const condition = "ExecConditionEx={ path=/usr/bin/test ; argv[]=/usr/bin/test ! -e /run/agentsmith-pause/hold ; flags= ; " +
+		"start_time=[Fri 2026-01-02 03:04:05 UTC] ; stop_time=[n/a] ; pid=40 ; code=exited ; status=0 }"
+	normal := []string{"MainPID=4242", "ExecConditionEx={ path=/usr/bin/true ; argv[]=/usr/bin/true ; flags= ; start_time=[n/a] ; status=0/0 }", condition,
+		"ControlGroup=/system.slice/a.service", "User=runner", "Id=a.service", "PartOf=", "BindsTo=", "Conflicts=shutdown.target", "ConflictedBy=",
+		"StopPropagatedFrom=", "LoadState=loaded", "ActiveState=active", "SubState=running", "NeedDaemonReload=no", "Job="}
+	parse := func(lines []string) unit {
+		t.Helper()
+		units, err := parseUnits([]byte(strings.Join(lines, "\n") + "\n"))
+		if err != nil || len(units) != 1 {
+			t.Fatalf("%q: %+v, %v", lines, units, err)
+		}
+		return units["a.service"]
+	}
+	var shown []string
+	for _, line := range normal {
+		name, _, _ := strings.Cut(line, "=")
+		shown = append(shown, name)
+	}
+	asked := strings.Split(unitProperties, ",")
+	slices.Sort(shown)
+	slices.Sort(asked)
+	if !slices.Equal(slices.Compact(shown), asked) {
+		t.Fatalf("asked for %v, the lines have %v", asked, shown)
+	}
+	want := unit{Active: "active", Sub: "running", User: "runner", Main: 4242, Cgroup: "/system.slice/a.service", Guarded: true}
+	if got := parse(normal); got != want {
+		t.Fatalf("got  %+v\nwant %+v", got, want)
+	}
+	// with has the lines with one of them changed, or without it.
+	with := func(name, line string) []string {
+		out := slices.DeleteFunc(slices.Clone(normal), func(l string) bool { return strings.HasPrefix(l, name) })
+		if line != "" {
+			out = append(out, line)
+		}
+		return out
+	}
+	last := "ExecConditionEx={ path=/usr/bin/test"
+	for name, lines := range map[string][]string{
+		"none":                         with("ExecConditionEx=", ""),
+		"none, on a systemd before it": with("ExecConditionEx=", "ExecConditionEx="),
+		"the other way round":          with(last, strings.Replace(condition, "test ! -e", "test -e", 1)),
+		"another file":                 with(last, strings.Replace(condition, "/hold", "/held", 1)),
+		"another program":              with(last, strings.Replace(condition, "path=/usr/bin/test", "path=/usr/local/bin/test", 1)),
+		"with one argument more":       with(last, strings.Replace(condition, "/hold ;", "/hold -o x ;", 1)),
+		"one whose failure is ignored": with(last, strings.Replace(condition, "flags= ;", "flags=ignore-failure ;", 1)),
+		"as root":                      with(last, strings.Replace(condition, "flags= ;", "flags=privileged ;", 1)),
+		"changed on disk since":        with("NeedDaemonReload", "NeedDaemonReload=yes"),
+		"nobody knows whether it was":  with("NeedDaemonReload", ""),
+		"in another property":          with(last, strings.Replace(condition, "ExecConditionEx", "ExecStartPreEx", 1)),
+	} {
+		if parse(lines).Guarded {
+			t.Errorf("%s: taken as the start condition", name)
+		}
+	}
+	for name, lines := range map[string][]string{
+		"another one stops it when it starts": with("ConflictedBy=", "ConflictedBy=other.service"),
+		"it stops with another":               with("PartOf=", "PartOf=other.service"),
+		"it is bound to another":              with("BindsTo=", "BindsTo=dev-x.device"),
+		"another one passes its stop on":      with("StopPropagatedFrom=", "StopPropagatedFrom=other.service"),
+		"it can't run beside another":         with("Conflicts=", "Conflicts=shutdown.target other.service"),
+		"nor beside this one alone":           with("Conflicts=", "Conflicts=other.service"),
+		"systemd does not show one of them":   with("StopPropagatedFrom=", ""),
+	} {
+		if !parse(lines).Tied {
+			t.Errorf("%s: not seen", name)
+		}
+	}
+	if parse(with("Conflicts=", "Conflicts=")).Tied { // as of one that may go on at the end
+		t.Error("no conflict at all is none")
+	}
+	if !parse(with("Job=", "Job=4711")).Job {
+		t.Error("a queued start is not seen")
+	}
+
+	units, err := parseUnits([]byte("Id=a.service\nMainPID=0\nLoadState=loaded\nActiveState=inactive\nSubState=dead\n\n" +
+		"Id=named.service\nMainPID=0\nLoadState=not-found\nActiveState=inactive\n\n" +
+		"Id=gone.service\nMainPID=7\nLoadState=not-found\nActiveState=active\n"))
+	if err != nil || len(units) != 2 || units["a.service"].Active != "inactive" || units["gone.service"].Main != 7 {
 		t.Fatalf("%+v, %v", units, err)
 	}
 	for _, bad := range []string{"", "Id=a.service\nMainPID=x\nActiveState=active", "MainPID=1\nActiveState=active", "Id=a.service\nMainPID=1"} {
@@ -133,36 +232,6 @@ func TestAddInstalled(t *testing.T) {
 	want := map[string]unit{"actions.runner.a.service": {Active: "active", Main: 5}, "actions.runner.b.service": {Active: "inactive"}}
 	if !reflect.DeepEqual(units, want) {
 		t.Fatalf("%+v", units)
-	}
-}
-
-func TestParseCondition(t *testing.T) {
-	const no, hold = `{"type":"b","data":false}` + "\n", `["ConditionPathExists",false,true,"/var/lib/agentsmith-pause/hold",1]`
-	say := func(reload, conditions string) error {
-		return parseCondition([]byte(reload + `{"type":"a(sbbsi)","data":[` + conditions + `]}` + "\n"))
-	}
-	if err := say(no, `["ConditionACPower",false,false,"true",0],`+hold); err != nil {
-		t.Fatal(err)
-	}
-	for name, err := range map[string]error{
-		"none":                        say(no, ""),
-		"only one of several":         say(no, strings.Replace(hold, "false,true", "true,true", 1)),
-		"the other way round":         say(no, strings.Replace(hold, "false,true", "false,false", 1)),
-		"another file":                say(no, strings.Replace(hold, "/hold", "/held", 1)),
-		"another type":                say(no, strings.Replace(hold, "PathExists", "PathIsDirectory", 1)),
-		"unit files changed since":    say(strings.Replace(no, "false", "true", 1), hold),
-		"no word about the unit file": say(`{}`, hold),
-		"no output":                   parseCondition(nil),
-	} {
-		if err == nil {
-			t.Errorf("%s: taken as a start condition", name)
-		}
-	}
-}
-
-func TestUnitObject(t *testing.T) {
-	if got, want := unitObject(`actions.runner.a-b.c\x2d1.service`), `/org/freedesktop/systemd1/unit/actions_2erunner_2ea_2db_2ec_5cx2d1_2eservice`; got != want {
-		t.Fatalf("got  %s\nwant %s", got, want)
 	}
 }
 

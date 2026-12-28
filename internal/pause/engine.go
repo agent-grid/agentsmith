@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -22,7 +24,7 @@ const (
 	sealWithin = 3*time.Minute + 30*time.Second // of the first stop
 	retryEvery = 5 * time.Second                // between two tries of the timer
 	graceTime  = 30 * time.Second               // for the timer, before an answer says that it did not come
-	settleTime = 5 * time.Second                // for a stop, a freeze or a thaw to show
+	settleTime = 5 * time.Second                // for a stop, a freeze, a thaw, an end or a start to show
 	pollEvery  = 100 * time.Millisecond
 )
 
@@ -31,7 +33,7 @@ const (
 // state that is not there is lost, not new.
 //
 // It does not say whether a pause is sealed. That is what the hold is for: a
-// file of its own, which only a seal writes, after its last check.
+// file of its own, which only a seal writes, once every check was passed.
 type state struct {
 	V    int    `json:"v"`
 	Mark mark   `json:"mark"`           // the newest request taken from the scaler
@@ -56,6 +58,7 @@ type pause struct {
 	Runners []record `json:"runners"`
 	Until   int64    `json:"until"`            // when the timer ends it, in seconds since boot
 	Since   int64    `json:"since,omitempty"`  // when the first listener was stopped, in the same seconds; 0 if none is
+	Ended   bool     `json:"ended,omitempty"`  // a seal has ended the runners or was about to, so they are to be started
 	Code    string   `json:"code,omitempty"`   // why the last try to end it failed
 	Runner  int64    `json:"runner,omitempty"` // which one that was about
 }
@@ -65,6 +68,7 @@ type record struct {
 	Service string      `json:"service"`
 	ID      int64       `json:"id"`
 	Cgroup  string      `json:"cgroup"`
+	UID     string      `json:"uid"`   // of its account
 	Procs   [3]identity `json:"procs"` // launcher, node, listener
 }
 
@@ -76,6 +80,9 @@ type identity struct {
 // expireArg is the argument with which the timer runs this command. The other
 // one is forTimer.
 const expireArg = "expire"
+
+// whole tells whether every runner has its record.
+func (p pause) whole() bool { return idRE.MatchString(p.ID) && len(p.Runners) == len(p.Owner.Runners) }
 
 // forTimer is the pause as its timer carries it: all that it takes to end it
 // if the state is lost. Everybody can read a unit, so no key is in it.
@@ -91,7 +98,7 @@ func fromTimer(arg string) (pause, error) {
 	if err == nil {
 		err = json.Unmarshal(data, &p)
 	}
-	if err == nil && !idRE.MatchString(p.ID) {
+	if err == nil && !p.whole() {
 		err = errors.New("no pause")
 	}
 	return p, err
@@ -195,7 +202,8 @@ func (e *engine) locked(what string, do func() error) answer {
 			err = refuse(codeSystem).because(noTime)
 		}
 		if noTime == nil && p.Boot == e.boot {
-			if p.Since != 0 {
+			ended := len(runners) > 0 && !slices.ContainsFunc(runners, func(r runnerAnswer) bool { return r.State != runnerHeld })
+			if p.Since != 0 && !ended {
 				a.FrozenFor = int64(p.age(up).Seconds()) + 1
 			}
 			if e.now() == statePaused {
@@ -243,7 +251,7 @@ func (e *engine) load() {
 	if err == nil {
 		err = strict(data, &e.st)
 	}
-	if p := e.st.Open; err == nil && (e.st.V != 1 || p != nil && p.State != statePaused && p.State != stateUndoing) {
+	if p := e.st.Open; err == nil && (e.st.V != 1 || p != nil && (!p.whole() || p.State != statePaused && p.State != stateUndoing)) {
 		err = errors.New("the state is not one that this version writes")
 	}
 	held, unseen := e.sys.Held()
@@ -339,7 +347,7 @@ func (e *engine) act(env envelope) error {
 	case doPause:
 		return e.pause(o, req.ID)
 	case doSeal:
-		return e.seal(req.ID)
+		return e.seal(req.ID, time.Unix(req.Expires, 0))
 	default:
 		return e.thaw(req)
 	}
@@ -378,7 +386,10 @@ func (e *engine) pause(o owner, id string) error {
 	if e.st.Last == id {
 		return refuse(codeOver)
 	}
-	seen, err := e.look(o)
+	if v, err := e.sys.Version(); err != nil || v < minSystemd || v > maxSystemd {
+		return refuse(codeSystemd).because(err)
+	}
+	seen, err := e.look(o, nil)
 	if err != nil {
 		return err
 	}
@@ -396,20 +407,20 @@ func (e *engine) pause(o owner, id string) error {
 		if s.frozen || procs[2].Stopped { // by somebody else, who may count on it
 			return refuse(codeRunnerNotIdle).of(r.ID)
 		}
+		if path.Base(s.unit.Cgroup) != r.Service { // a seal ends all that is in it
+			return refuse(codeRunnerNotIdle).of(r.ID)
+		}
 		if err := e.harmless(s.unit.User, agent, procs); err != nil {
 			return err.of(r.ID)
 		}
-		if err := e.sys.Condition(r.Service); err != nil {
-			return refuse(codeCondition).of(r.ID).because(err)
-		}
-		rec := record{Service: r.Service, ID: r.ID, Cgroup: s.unit.Cgroup}
+		rec := record{Service: r.Service, ID: r.ID, Cgroup: s.unit.Cgroup, UID: strconv.Itoa(procs[2].UIDs[0])}
 		for j, q := range procs {
 			rec.Procs[j] = identity{q.PID, q.Start}
 		}
 		p.Runners = append(p.Runners, rec)
 	}
-	if seen.stray != nil {
-		return seen.stray
+	if seen.wrong != nil {
+		return seen.wrong
 	}
 	if p.GateSum, err = e.sys.GateSum(o.Gate); err != nil {
 		return refuse(codeGate).because(err)
@@ -478,8 +489,10 @@ func (e *engine) apply(p pause) error {
 	return e.put(p)
 }
 
-// seal makes a pause last until a power-off of the machine is settled.
-func (e *engine) seal(id string) error {
+// seal ends the frozen runners, and keeps their services from starting until a
+// power-off of the machine is settled. The request is good until expires, for
+// its last step as well.
+func (e *engine) seal(id string, expires time.Time) error {
 	p := e.st.Open
 	switch {
 	case p == nil && e.st.Last == id:
@@ -496,7 +509,11 @@ func (e *engine) seal(id string) error {
 	if o, err := e.sys.Owner(); err != nil || !reflect.DeepEqual(o, p.Owner) {
 		return refuse(codeOwner)
 	}
-	if err := e.confirm(*p); err != nil {
+	err := e.confirm(*p, expires)
+	if err == nil {
+		err = e.kill(*p)
+	}
+	if err != nil {
 		return e.undo(err)
 	}
 	e.stopTimer(id)
@@ -504,27 +521,89 @@ func (e *engine) seal(id string) error {
 }
 
 // confirm makes all checks once more and then writes the hold. That is the one
-// step from paused to sealed, so nothing that stops here leaves it half done:
-// before it the timer ends the pause, after it the timer sees the hold.
-func (e *engine) confirm(p pause) error {
+// step from paused to sealed: before it the timer ends the pause, after it the
+// timer sees the hold.
+func (e *engine) confirm(p pause, expires time.Time) error {
 	if err := e.ask(p, "check"); err != nil {
 		return err
 	}
 	if _, err := e.inspect(&p); err != nil {
 		return err
 	}
-	up, err := e.sys.Uptime()
-	if err != nil {
-		return refuse(codeSystem).because(err)
+	if err := e.late(p, expires); err != nil {
+		return err
 	}
-	if p.age(up) > sealWithin {
-		return refuse(codeTooLate)
+	// First it is on disk that the runners may be ended: whatever happens from
+	// here on, the end of the pause starts them.
+	p.Ended = true
+	if err := e.put(p); err != nil {
+		return err
 	}
 	if err := e.sys.Hold(p.ID); err != nil {
-		e.held, _ = e.sys.Held() // it may be there all the same, and then it counts
-		return refuse(codeState).because(err)
+		return refuse(codeState).because(err) // if it is there all the same, the end removes it
+	}
+	e.held = true
+	// systemd starts none of these services any more. So what is frozen now is
+	// what was looked at: no new listener can have taken its place since.
+	for _, r := range p.Runners {
+		if frozen, err := e.sys.Frozen(r.Cgroup); err != nil || !frozen {
+			return refuse(codeRunnerChanged).of(r.ID).because(err)
+		}
+	}
+	return e.late(p, expires)
+}
+
+// late is an error if the scaler's last look is too old by its own word, or if
+// the runners have been frozen for too long.
+func (e *engine) late(p pause, expires time.Time) error {
+	up, err := e.sys.Uptime()
+	switch {
+	case err != nil:
+		return refuse(codeSystem).because(err)
+	case p.age(up) > sealWithin:
+		return refuse(codeTooLate)
+	case !e.sys.Now().Before(expires):
+		return refuse(codeExpired)
 	}
 	return nil
+}
+
+// kill ends the runners as they are, stopped and frozen. One that woke up for
+// it could begin to accept a job. A stop by systemd does wake it, so that comes
+// only when nothing is left; it is there for a restart that systemd still means
+// to make. What counts is the look at the end.
+func (e *engine) kill(p pause) error {
+	e.log.Info("ending the runners", "id", p.ID)
+	for _, r := range p.Runners {
+		if err := e.sys.Kill(r.Cgroup); err != nil {
+			return refuse(codeKill).of(r.ID).because(err)
+		}
+	}
+	for end := e.sys.Now().Add(settleTime); ; e.sys.Sleep(pollEvery) {
+		left := (*refusal)(nil)
+		for _, r := range p.Runners {
+			if alive, err := e.sys.Alive(r.Cgroup); alive || err != nil {
+				left = refuse(codeKill).of(r.ID).because(err)
+			}
+		}
+		if left == nil {
+			break
+		}
+		if e.sys.Now().After(end) {
+			return left
+		}
+	}
+	for _, r := range p.Runners {
+		e.off(r)
+	}
+	_, err := e.inspect(&p)
+	return err
+}
+
+func (e *engine) off(r record) {
+	if err := e.sys.Off(r.Service); err != nil {
+		e.log.Warn("service not stopped", "runner", r.ID, "cause", err.Error())
+	}
 }
 
 // thaw ends a pause, for the scaler or for an operator.
@@ -596,18 +675,30 @@ func (e *engine) undo(cause error) error {
 	return cause
 }
 
-// end takes back all that a pause did: the start condition, the freeze, the
-// stop and the block on local work. Each of these may have been taken back
-// before, or never done. A hold that can't be removed ends nothing, as the pause
-// is still sealed. After that, a step that fails keeps none of the others from
-// being tried, and only when nothing has failed is the pause over. Until then
-// the timer tries again.
+// end takes back all that a pause did: the hold, the freeze, the stop, the end
+// of the runners and the block on local work. Each of these may have been taken
+// back before, or never done. A hold that can't be removed ends nothing, as the
+// pause is still sealed. After that, a step that fails keeps none of the others
+// from being tried, and only when nothing has failed is the pause over. Until
+// then the timer tries again.
 //
 // A release by an operator is over even if the gate does not open. That is
 // the way out when the program is gone for good.
 func (e *engine) end(byOperator bool) error {
 	p := *e.st.Open
-	if e.held || p.Boot != e.boot || byOperator {
+	here := p.Boot == e.boot // a restart has taken back all but the block on local work
+	if e.held {
+		// Without the hold, a restart that systemd still means to make would come
+		// by itself, whenever that is. So none is left. What still lives is not
+		// stopped, as that would wake it before its time.
+		for _, r := range p.Runners {
+			if alive, err := e.sys.Alive(r.Cgroup); err == nil && !alive {
+				e.off(r)
+			}
+		}
+		e.stopTimer(p.ID) // one from before the seal doesn't know that the runners have ended
+	}
+	if e.held || !here || byOperator {
 		// The timer that tries again may be gone. As in pause, a new one comes
 		// first: as long as the hold is there, it does nothing.
 		if err := e.sys.SetTimer(p, retryEvery); err != nil {
@@ -616,9 +707,10 @@ func (e *engine) end(byOperator bool) error {
 	}
 	// With the hold goes the seal. Whatever happens from there on, the timer can
 	// end the rest.
-	unhold := e.sys.Unhold()
-	if unhold != nil && e.held {
-		return refuse(codeState).because(unhold)
+	remove := e.sys.Unhold()
+	held, unseen := e.sys.Held()
+	if held || unseen != nil && e.held {
+		return refuse(codeStart).because(errors.Join(errors.New("the hold is still there"), remove, unseen))
 	}
 	e.held = false
 	next := e.st
@@ -638,17 +730,19 @@ func (e *engine) end(byOperator bool) error {
 			}
 		}
 	}
-	if unhold != nil { // nobody can tell whether there is a hold
-		try(refuse(codeState).because(unhold))
+	if unseen != nil { // nobody can tell whether there is a hold
+		try(refuse(codeState).because(unseen))
 	}
-	if p.Boot == e.boot { // the recorded processes are of that boot
+	if here { // the recorded processes are of this boot
 		if no := e.unfreeze(p); no != nil {
 			try(no)
 		} else {
 			p.Since = 0
 		}
+		if p.Ended {
+			try(e.start(p))
+		}
 	}
-	try(e.startKept(p))
 	if _, err := e.sys.Gate(p.Owner.Gate, p.GateSum, "open", p.ID); err != nil {
 		try(refuse(codeGateOpen).because(err))
 	}
@@ -682,7 +776,7 @@ func (e *engine) unfreeze(p pause) *refusal {
 		for _, r := range p.Runners {
 			stuck[r.Service] = e.sys.Thaw(r.Service)
 		}
-		units, err := e.sys.Units()
+		units, err := e.sys.Units(p.services()...)
 		procs, err2 := e.sys.Procs()
 		if err = errors.Join(err, err2); err != nil {
 			return refuse(codeThaw).because(err)
@@ -710,22 +804,41 @@ func stopped(procs []proc, id identity) bool {
 	})
 }
 
-// startKept starts the listed services that the start condition kept back,
-// and no other: one that is off for another reason stays off.
-func (e *engine) startKept(p pause) *refusal {
-	units, err := e.sys.Units()
-	if err != nil {
-		return refuse(codeStart).because(err)
-	}
-	var failed *refusal
-	for _, r := range p.Runners {
-		if u := units[r.Service]; u.Kept && u.ended() {
-			if err := e.sys.Start(r.Service); err != nil && failed == nil {
-				failed = refuse(codeStart).of(r.ID).because(err)
+// start starts the runners that a seal has ended, until a look at the machine
+// shows every service active. That a start was no error says nothing: systemd
+// says so too when the condition has kept the service back.
+func (e *engine) start(p pause) *refusal {
+	asked := false
+	for end := e.sys.Now().Add(settleTime); ; e.sys.Sleep(pollEvery) {
+		units, err := e.sys.Units(p.services()...)
+		if err != nil {
+			return refuse(codeStart).because(err)
+		}
+		bad := (*refusal)(nil)
+		for _, r := range p.Runners {
+			if units[r.Service].Active == "active" {
+				continue
+			}
+			bad = refuse(codeStart).of(r.ID)
+			if !asked {
+				if err := e.sys.Start(r.Service); err != nil {
+					e.log.Warn("service not started", "runner", r.ID, "cause", err.Error())
+				}
 			}
 		}
+		if bad == nil || e.sys.Now().After(end) {
+			return bad
+		}
+		asked = true
 	}
-	return failed
+}
+
+func (p pause) services() []string {
+	var all []string
+	for _, r := range p.Runners {
+		all = append(all, r.Service)
+	}
+	return all
 }
 
 var errGone = errors.New("the process has ended")
@@ -765,12 +878,12 @@ func (e *engine) ask(p pause, verb string) error {
 // ends at once when anything else on the machine is not as recorded.
 func (e *engine) await(p pause, frozen bool) error {
 	for end := e.sys.Now().Add(settleTime); ; e.sys.Sleep(pollEvery) {
-		seen, err := e.look(p.Owner)
+		seen, err := e.look(p.Owner, p.Runners)
 		if err != nil {
 			return err
 		}
-		if seen.stray != nil {
-			return seen.stray
+		if seen.wrong != nil {
+			return seen.wrong
 		}
 		late := int64(0)
 		for i, r := range p.Runners {

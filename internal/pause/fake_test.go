@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -30,6 +32,13 @@ type fake struct {
 	ice      map[string]bool // cgroups that are frozen
 	accounts map[string]account
 	noCond   map[string]bool // services without the start condition
+	tied     map[string]bool // services that another unit would stop
+	systemd  int             // its version
+
+	restart map[string]time.Duration // how long after its end systemd starts a service again; one without does not
+	again   map[string]time.Duration // when it will
+	tough   string                   // a service whose processes don't end, as when a disk does not answer
+	forgets bool                     // systemd drops a service from memory when it is off, as one that isn't enabled
 
 	state  []byte // nil without one
 	rights error  // others can write to the state file; one that is saved is a new file
@@ -47,6 +56,7 @@ type fake struct {
 	answers func(verb, id string) (string, error)
 
 	meddled bool             // somebody else let a stopped listener go on
+	skipped int              // starts that the condition kept back
 	fail    map[string]error // by call: it does nothing and returns this
 	started []string         // services that Start was called for
 	locked  bool
@@ -75,7 +85,8 @@ const (
 func newFake(t *testing.T) *fake {
 	f := &fake{
 		t: t, boot: "b00000000001", now: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), up: time.Hour,
-		units: map[string]unit{}, procs: map[int]proc{}, ice: map[string]bool{}, noCond: map[string]bool{},
+		units: map[string]unit{}, procs: map[int]proc{}, ice: map[string]bool{}, noCond: map[string]bool{}, tied: map[string]bool{},
+		systemd: 255, restart: map[string]time.Duration{serviceB: 15 * time.Second}, again: map[string]time.Duration{},
 		accounts: map[string]account{
 			"runner":     {UID: runnerID, Groups: []string{"runner", "systemd-journal"}},
 			"agentsmith": {UID: 998, Groups: []string{"agentsmith"}, Sudo: true},
@@ -115,7 +126,29 @@ func (f *fake) add(p proc) proc {
 	return p
 }
 
-// run starts a runner service as systemd does.
+// begin is a start by systemd, whoever asked for it. The start condition comes
+// first each time.
+func (f *fake) begin(service string) {
+	if f.hold && !f.noCond[service] {
+		f.skipped++
+		f.units[service] = unit{Active: "inactive", Sub: "dead", User: "runner"}
+		return
+	}
+	f.run(service)
+}
+
+// tick lets d pass. What systemd starts again by itself meanwhile, it starts.
+func (f *fake) tick(d time.Duration) {
+	f.now, f.up = f.now.Add(d), f.up+d
+	for service, due := range f.again {
+		if due <= f.up {
+			delete(f.again, service)
+			f.begin(service)
+		}
+	}
+}
+
+// run lets a runner service run.
 func (f *fake) run(service string) {
 	cgroup := "/system.slice/" + service
 	root := "/home/runner/" + strings.TrimSuffix(service, ".service")
@@ -138,6 +171,7 @@ func (f *fake) end(service string) {
 		}
 	}
 	delete(f.ice, u.Cgroup)
+	delete(f.again, service)
 	f.units[service] = unit{Active: "inactive", Sub: "dead", User: u.User}
 }
 
@@ -162,23 +196,17 @@ func (f *fake) spawn(service, exe string) {
 	f.add(proc{Parent: l.PID, UIDs: l.UIDs, Groups: l.Groups, Exe: strings.TrimSuffix(l.Exe, "Runner.Listener") + exe, Cgroup: l.Cgroup})
 }
 
-// reboot restarts the machine: what was in memory is gone, and systemd starts
-// the runner services unless the start condition keeps them back.
+// reboot restarts the machine: what was in memory is gone, with all that is
+// under /run, and systemd starts the runner services.
 func (f *fake) reboot() {
 	f.boot = fmt.Sprintf("b%011d", len(f.steps)+2)
-	f.up, f.locked = time.Minute, false
+	f.up, f.locked, f.hold = time.Minute, false, false
 	f.now = f.now.Add(10 * time.Minute)
 	f.timers, f.ice = map[string]timer{}, map[string]bool{}
 	for _, s := range []string{serviceA, serviceB} {
-		was, ok := f.units[s]
-		if !ok {
-			continue
-		}
-		f.end(s)
-		if f.hold && !f.noCond[s] {
-			f.units[s] = unit{Active: "inactive", Sub: "dead", User: was.User, Kept: true}
-		} else {
-			f.run(s)
+		if _, ok := f.units[s]; ok {
+			f.end(s)
+			f.begin(s)
 		}
 	}
 }
@@ -219,13 +247,10 @@ func (f *fake) pass(d time.Duration) {
 			}
 		}
 		if next == "" {
-			left := max(0, end-f.up) // a try may have taken longer
-			f.now, f.up = f.now.Add(left), f.up+left
+			f.tick(max(0, end-f.up)) // a try may have taken longer
 			return
 		}
-		if due := f.timers[next].due; due > f.up {
-			f.now, f.up = f.now.Add(due-f.up), due
-		}
+		f.tick(max(0, f.timers[next].due-f.up))
 		f.expire(next)
 		if t, ok := f.timers[next]; ok {
 			f.timers[next] = timer{f.up + retryEvery, t.arg}
@@ -338,6 +363,21 @@ func (f *fake) runs(when string) {
 	}
 }
 
+// off fails the test unless both runners have ended and stay so.
+func (f *fake) off(when string) {
+	f.t.Helper()
+	for _, p := range f.procs {
+		if strings.HasPrefix(path.Base(p.Cgroup), runnerService) {
+			f.t.Fatalf("%s: still there: %+v", when, p)
+		}
+	}
+	for _, s := range []string{serviceA, serviceB} {
+		if u := f.units[s]; u.Active != "inactive" || !f.hold || len(f.again) > 0 {
+			f.t.Fatalf("%s: %s is %+v, hold %v, to be started again %v", when, s, u, f.hold, f.again)
+		}
+	}
+}
+
 // frozen fails the test unless both runners are frozen, idle and stopped.
 func (f *fake) frozen(when string) {
 	f.t.Helper()
@@ -350,6 +390,17 @@ func (f *fake) frozen(when string) {
 	for _, p := range f.procs {
 		if strings.HasSuffix(p.Exe, "/Runner.Worker") {
 			f.t.Fatalf("%s: a job is frozen", when)
+		}
+	}
+}
+
+// asleep fails the test unless neither runner can take a job: each is frozen and
+// stopped, or has ended and is not started.
+func (f *fake) asleep(when string) {
+	f.t.Helper()
+	for _, s := range []string{serviceA, serviceB} {
+		if l := f.listener(s); f.awake(l) || l.PID == 0 && f.units[s].Active == "active" {
+			f.t.Fatalf("%s: %s may work: %+v", when, s, f.units[s])
 		}
 	}
 }
@@ -389,7 +440,7 @@ func (f *fake) Now() time.Time                 { return f.now }
 func (f *fake) Uptime() (time.Duration, error) { return f.up, f.step("Uptime") }
 func (f *fake) Sleep(d time.Duration) {
 	_ = f.step("Sleep")
-	f.up, f.now = f.up+d, f.now.Add(d)
+	f.tick(d)
 }
 
 func (f *fake) Lock() (func(), error) {
@@ -405,10 +456,16 @@ func (f *fake) Lock() (func(), error) {
 
 func (f *fake) Owner() (owner, error) { return f.file, errors.Join(f.step("Owner"), f.fileErr) }
 
-func (f *fake) Units() (map[string]unit, error) {
+func (f *fake) Version() (int, error) { return f.systemd, f.step("Version") }
+
+func (f *fake) Units(listed ...string) (map[string]unit, error) {
 	err := f.step("Units")
 	out := map[string]unit{}
 	for name, u := range f.units {
+		u.Guarded, u.Tied = !f.noCond[name], f.tied[name]
+		if f.forgets && u.Active == "inactive" && !slices.Contains(listed, name) {
+			u = unit{Active: "inactive"} // all that is known of it is that it is installed
+		}
 		out[name] = u
 	}
 	return out, err
@@ -428,14 +485,11 @@ func (f *fake) Frozen(cgroup string) (bool, error) {
 	return f.ice[cgroup], err
 }
 
-func (f *fake) Condition(service string) error {
-	if err := f.step("Condition"); err != nil {
-		return err
+func (f *fake) Alive(cgroup string) (bool, error) {
+	if err := f.step("Alive"); err != nil {
+		return false, err
 	}
-	if f.noCond[service] {
-		return errors.New("not there")
-	}
-	return nil
+	return slices.ContainsFunc(slices.Collect(maps.Values(f.procs)), func(p proc) bool { return p.Cgroup == cgroup && !p.Dead }), nil
 }
 
 func (f *fake) Account(name string, gids []int) (account, error) {
@@ -480,15 +534,75 @@ func (f *fake) Thaw(service string) error {
 	return nil
 }
 
+// Kill ends what is in the cgroup, frozen or not. systemd takes note, and may
+// mean to start the service again later.
+func (f *fake) Kill(cgroup string) error {
+	if err := f.step("Kill"); err != nil {
+		return err
+	}
+	service := path.Base(cgroup)
+	if !f.hold {
+		f.t.Fatalf("%s is ended while systemd would start it again", service)
+	}
+	left := false
+	for pid, p := range f.procs {
+		if p.Cgroup != cgroup {
+			continue
+		}
+		if !f.meddled && (!f.ice[cgroup] || strings.HasSuffix(p.Exe, "/Runner.Worker")) {
+			f.t.Fatalf("%+v is ended, frozen %v", p, f.ice[cgroup])
+		}
+		if left = service == f.tough; !left {
+			delete(f.procs, pid)
+		}
+	}
+	u := f.units[service]
+	switch after, ok := f.restart[service]; {
+	case left:
+		u.Active, u.Sub = "deactivating", "final-sigkill"
+	case ok:
+		delete(f.ice, cgroup)
+		f.again[service] = f.up + after
+		u = unit{Active: "activating", Sub: "auto-restart", User: u.User}
+	default:
+		delete(f.ice, cgroup)
+		u = unit{Active: "failed", Sub: "failed", User: u.User}
+	}
+	f.units[service] = u
+	return nil
+}
+
+func (f *fake) Off(service string) error {
+	if err := f.step("Off"); err != nil {
+		return err
+	}
+	if _, ok := f.units[service]; !ok {
+		return errors.New("no such unit")
+	}
+	for _, p := range f.procs {
+		if path.Base(p.Cgroup) == service && !p.Dead {
+			f.t.Fatalf("a stop wakes %+v", p)
+		}
+	}
+	f.end(service)
+	return nil
+}
+
+// Start is no error either when the condition has kept the service back.
 func (f *fake) Start(service string) error {
 	if err := f.step("Start"); err != nil {
 		return err
 	}
 	f.started = append(f.started, service)
-	if f.hold {
-		f.t.Fatal("a start while the hold is there")
+	switch u, ok := f.units[service]; {
+	case !ok:
+		return errors.New("no such unit")
+	case u.Active == "deactivating":
+		return errors.New("no answer in time")
+	case u.Active != "active":
+		delete(f.again, service)
+		f.begin(service)
 	}
-	f.run(service)
 	return nil
 }
 
@@ -558,7 +672,7 @@ func (f *fake) Save(data []byte) error {
 }
 func (f *fake) Held() (bool, error) { return f.hold, f.step("Held") }
 func (f *fake) Hold(string) error {
-	if err := f.onDisk("Hold"); err != nil {
+	if err := f.step("Hold"); err != nil {
 		return err
 	}
 	f.hold = true

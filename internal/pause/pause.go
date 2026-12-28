@@ -21,14 +21,20 @@ const (
 
 	ownerPath = "/etc/agentsmith/allow-pause.json"
 	stateDir  = "/var/lib/agentsmith-pause"
-	holdName  = "hold"
-	// dropInName sorts late, as a later drop-in could reset the condition.
-	dropInName = "zz-" + Name + ".conf"
-	// dropIn is the start condition: while the hold is there, systemd starts
-	// none of the listed runner services, whatever becomes of this command.
-	dropIn = "# AgentSmith, SPEC.md §3.10: no start of this runner while a power-off of this\n" +
-		"# machine is not settled.\n" +
-		"[Unit]\nConditionPathExists=!" + stateDir + "/" + holdName + "\n"
+	// The hold is under /run, which is empty after every restart of the machine:
+	// the runners then start as always, and no seal from before counts any more.
+	holdDir  = "/run/agentsmith-pause"
+	holdName = "hold"
+	// startCondition is the ExecCondition= of every listed runner service: while
+	// the hold is there, systemd starts none of them, whatever becomes of this
+	// command. A Condition...= would not do: systemd skips those when it starts a
+	// service again by itself.
+	startCondition = "/usr/bin/test ! -e " + holdDir + "/" + holdName
+
+	// The versions of systemd that the pause can work with. An older one does not
+	// show every link by which another unit stops a runner. A later one starts no
+	// service that was ended while it was frozen, until the machine restarts.
+	minSystemd, maxSystemd = 249, 255
 
 	maxInput = 4 << 10
 )
@@ -37,15 +43,15 @@ const (
 // There is none for "being set up": what is not confirmed is to be undone.
 const (
 	stateIdle    = "idle"
-	statePaused  = "paused"  // the timer ends it
-	stateSealed  = "sealed"  // only a settled outcome ends it
+	statePaused  = "paused"  // the runners are frozen; the timer ends it
+	stateSealed  = "sealed"  // the runners have ended; only a settled outcome or a restart ends it
 	stateUndoing = "undoing" // not all is undone yet; the timer tries again
 )
 
 // What a listed runner does, in an answer.
 const (
 	runnerFrozen  = "frozen"  // the same processes as at the pause, idle, stopped and frozen
-	runnerHeld    = "held"    // not running, and systemd will not start it
+	runnerHeld    = "held"    // ended, and systemd will not start it
 	runnerRunning = "running" // neither stopped nor frozen
 	runnerOther   = "other"
 )
@@ -59,7 +65,7 @@ type answer struct {
 	ID        string         `json:"id,omitempty"`         // the pause State is about; with idle the last one
 	Boot      string         `json:"boot,omitempty"`       // this boot
 	PauseBoot string         `json:"pause_boot,omitempty"` // the boot in which the pause began
-	FrozenFor int64          `json:"frozen_for,omitempty"` // seconds since the first listener was stopped, rounded up
+	FrozenFor int64          `json:"frozen_for,omitempty"` // seconds since the first listener was stopped, rounded up, unless all have ended
 	ThawIn    int64          `json:"thaw_in,omitempty"`    // seconds until the timer ends the pause
 	Runners   []runnerAnswer `json:"runners,omitempty"`
 	At        time.Time      `json:"at"`
@@ -85,7 +91,7 @@ const (
 	codeNotPaused = "not_paused"
 	codeSealed    = "sealed"   // a sealed pause ends only with an outcome
 	codeNotOff    = "not_off"  // "off" is said of a machine that has not restarted
-	codeTooLate   = "too_late" // the runners have been frozen for too long to seal that
+	codeTooLate   = "too_late" // the runners have been frozen for too long to end them
 	codeUndoing   = "undoing"
 
 	// The machine.
@@ -100,6 +106,8 @@ const (
 	codeAccountGroup   = "account_group"
 	codeAccountActive  = "account_active" // something else runs as a runner's account
 	codeCondition      = "start_condition"
+	codeOtherStop      = "other_stop" // another unit would stop a listed service, and so wake it
+	codeSystemd        = "systemd_version"
 	codeOwner          = "owner_file"
 	codeGate           = "gate_refused"
 
@@ -109,8 +117,9 @@ const (
 	codeSystem   = "system_failed"
 	codeTimer    = "timer_failed"
 	codeFreeze   = "freeze_failed"
+	codeKill     = "kill_failed" // a runner has not ended, or its service is not off
 	codeThaw     = "thaw_failed"
-	codeStart    = "start_failed"
+	codeStart    = "start_failed" // the hold can't be removed, or a service does not run again
 	codeGateOpen = "gate_open_failed"
 	codeAudit    = "audit_failed"
 )

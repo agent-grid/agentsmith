@@ -15,15 +15,15 @@ import (
 func (e *engine) inspect(p *pause) ([]runnerAnswer, error) {
 	held, unseen := e.sys.Held()
 	e.held = held
-	seen, err := e.look(p.Owner)
+	seen, err := e.look(p.Owner, p.Runners)
 	if err != nil {
 		return nil, err
 	}
-	should := runnerFrozen
-	if p.Boot != e.boot {
-		should = runnerHeld
+	should, code := runnerFrozen, codeRunnerChanged
+	if held {
+		should, code = runnerHeld, codeKill
 	}
-	wrong := seen.stray
+	wrong := seen.wrong
 	if unseen != nil {
 		wrong = refuse(codeState).because(unseen)
 	}
@@ -32,12 +32,7 @@ func (e *engine) inspect(p *pause) ([]runnerAnswer, error) {
 		does := seen.runners[i].does(r, held)
 		runners = append(runners, runnerAnswer{r.ID, does})
 		if wrong == nil && does != should {
-			wrong = refuse(codeRunnerChanged).of(r.ID)
-		}
-		if wrong == nil {
-			if err := e.sys.Condition(r.Service); err != nil {
-				wrong = refuse(codeCondition).of(r.ID).because(err)
-			}
+			wrong = refuse(code).of(r.ID)
 		}
 	}
 	switch now := e.now(); {
@@ -53,13 +48,14 @@ func (e *engine) inspect(p *pause) ([]runnerAnswer, error) {
 
 // found is an open pause made up from what the machine shows now, to end one
 // whose state is lost: the listed services, and the listener in each. Only a
-// listener is ever stopped, so nothing else has to go on.
+// listener is ever stopped, so nothing else has to go on. With the hold there,
+// a seal may have ended the runners.
 func (e *engine) found(o owner, id string) (pause, error) {
-	seen, err := e.look(o)
+	seen, err := e.look(o, nil)
 	if err != nil {
 		return pause{}, err
 	}
-	p := pause{ID: id, Boot: e.boot, Owner: o}
+	p := pause{ID: id, Boot: e.boot, Owner: o, Ended: e.held}
 	for i, r := range o.Runners {
 		s := seen.runners[i]
 		rec := record{Service: r.Service, ID: r.ID, Cgroup: s.unit.Cgroup}
@@ -84,14 +80,20 @@ type sight struct {
 
 type view struct {
 	runners []sight // in the order of the owner's file
-	stray   error   // the first thing that should not be there, apart from what a listed runner's processes show
+	wrong   error   // the first thing that is not as it must be, apart from what a listed runner's processes show
 }
 
 // look sees the whole machine once: the listed runners, and whether there is
 // any other runner, or anything else that runs as the account of a listed one
-// and could start or continue something.
-func (e *engine) look(o owner) (view, error) {
-	units, err := e.sys.Units()
+// and could start or continue something. Once a pause is on, was has what the
+// runners were at its start: a service that has ended has no cgroup and no
+// process that tells its uid.
+func (e *engine) look(o owner, was []record) (view, error) {
+	listed := make([]string, len(o.Runners))
+	for i, r := range o.Runners {
+		listed[i] = r.Service
+	}
+	units, err := e.sys.Units(listed...)
 	if err != nil {
 		return view{}, refuse(codeSystem).because(err)
 	}
@@ -107,14 +109,26 @@ func (e *engine) look(o owner) (view, error) {
 		s.unit = units[r.Service]
 		services[r.Service] = true
 		accounts[s.unit.User] = true
-		if s.unit.Cgroup == "" {
+		switch {
+		case v.wrong != nil:
+		case !s.unit.Guarded:
+			v.wrong = refuse(codeCondition).of(r.ID)
+		case s.unit.Tied:
+			v.wrong = refuse(codeOtherStop).of(r.ID)
+		}
+		cgroup := s.unit.Cgroup
+		if was != nil {
+			cgroup = was[i].Cgroup
+			accounts[was[i].UID] = true
+		}
+		if cgroup == "" {
 			continue
 		}
-		if s.frozen, err = e.sys.Frozen(s.unit.Cgroup); err != nil {
+		if s.frozen, err = e.sys.Frozen(cgroup); err != nil {
 			return view{}, refuse(codeSystem).because(err)
 		}
 		for _, q := range procs {
-			if q.Cgroup == s.unit.Cgroup || strings.HasPrefix(q.Cgroup, s.unit.Cgroup+"/") {
+			if q.Cgroup == cgroup || strings.HasPrefix(q.Cgroup, cgroup+"/") {
 				inside[q.PID] = true
 				s.procs = append(s.procs, q)
 				for _, uid := range q.UIDs {
@@ -137,9 +151,9 @@ func (e *engine) look(o owner) (view, error) {
 		}
 	}
 	if unknown {
-		v.stray = refuse(codeRunnerUnknown)
+		v.wrong = refuse(codeRunnerUnknown)
 	} else if active {
-		v.stray = refuse(codeAccountActive)
+		v.wrong = refuse(codeAccountActive)
 	}
 	return v, nil
 }
@@ -215,7 +229,7 @@ func (s sight) does(r record, held bool) string {
 	switch {
 	case no == nil && r.same(procs) && s.frozen && listener.Stopped:
 		return runnerFrozen
-	case s.unit.ended() && len(s.procs) == 0 && held:
+	case held && s.unit.Active == "inactive" && !s.unit.Job && !slices.ContainsFunc(s.procs, func(q proc) bool { return !q.Dead }):
 		return runnerHeld
 	case s.unit.Active == "active" && !s.frozen && !slices.ContainsFunc(s.procs, func(q proc) bool { return q.Stopped }):
 		return runnerRunning

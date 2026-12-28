@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"os/user"
@@ -23,11 +24,10 @@ import (
 const (
 	systemctl  = "/usr/bin/systemctl"
 	systemdRun = "/usr/bin/systemd-run"
-	busctl     = "/usr/bin/busctl"
 	sudo       = "/usr/bin/sudo"
 	idProgram  = "/usr/bin/id"
 
-	unitDir     = "/etc/systemd/system"
+	cgroups     = "/sys/fs/cgroup"
 	commandTime = 15 * time.Second // for one of these programs
 	gateTime    = 10 * time.Second // for the owner's
 	lockTime    = 30 * time.Second
@@ -45,7 +45,7 @@ type linux struct{ store }
 func newLinux() linux {
 	trust := config.SystemTrust()
 	trust.EUID = 0
-	return linux{store{dir: stateDir, trust: trust, wait: lockTime}}
+	return linux{store{dir: stateDir, run: holdDir, trust: trust, wait: lockTime}}
 }
 
 // run starts one of the programs above, without a shell. What it prints on an
@@ -84,8 +84,16 @@ func (l linux) Owner() (owner, error) {
 	return parseOwner(data)
 }
 
-func (linux) Units() (map[string]unit, error) {
-	out, err := run(systemctl, "show", "--all", "--no-pager", "--property="+unitProperties, "*.service")
+func (linux) Version() (int, error) {
+	out, err := run(systemctl, "show", "--property=Version")
+	if err != nil {
+		return 0, err
+	}
+	return parseVersion(out)
+}
+
+func (linux) Units(listed ...string) (map[string]unit, error) {
+	out, err := run(systemctl, append([]string{"show", "--all", "--no-pager", "--property=" + unitProperties, "*.service"}, listed...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -106,23 +114,27 @@ func (linux) Units() (map[string]unit, error) {
 func (linux) Procs() ([]proc, error) { return readProcs(procfs) }
 
 func (linux) Frozen(cgroup string) (bool, error) {
-	return readFrozen(os.DirFS("/sys/fs/cgroup"), cgroup)
+	return readEvent(os.DirFS(cgroups), cgroup, "frozen")
 }
 
-func (l linux) Condition(service string) error {
-	text, err := readOwned(l.trust, filepath.Join(unitDir, service+".d", dropInName), maxOwnerFile)
-	if err != nil {
-		return errors.New("the drop-in is missing or not root's alone")
+func (linux) Alive(cgroup string) (bool, error) {
+	return readEvent(os.DirFS(cgroups), cgroup, "populated")
+}
+
+// Kill needs Linux 5.14.
+func (linux) Kill(cgroup string) error { return kill(cgroups, cgroup) }
+
+func kill(root, cgroup string) error {
+	f, err := os.OpenFile(filepath.Join(root, cgroup, "cgroup.kill"), os.O_WRONLY, 0)
+	if err == nil {
+		_, err = f.WriteString("1")
+		err = errors.Join(err, f.Close())
 	}
-	if string(text) != dropIn {
-		return errors.New("the drop-in is not as installed")
+	var in *fs.PathError
+	if errors.As(err, &in) { // the path names the service
+		return fmt.Errorf("cgroup.kill: %w", in.Err)
 	}
-	out, err := run(busctl, "--json=short", "get-property", "org.freedesktop.systemd1", unitObject(service),
-		"org.freedesktop.systemd1.Unit", "NeedDaemonReload", "Conditions")
-	if err != nil {
-		return err
-	}
-	return parseCondition([]byte(out))
+	return err
 }
 
 func (linux) Account(name string, gids []int) (account, error) {
@@ -156,6 +168,10 @@ func (linux) Account(name string, gids []int) (account, error) {
 func (linux) Freeze(service string) error { return control("freeze", service) }
 func (linux) Thaw(service string) error   { return control("thaw", service) }
 func (linux) Start(service string) error  { return control("start", service) }
+
+func (linux) Off(service string) error {
+	return errors.Join(control("stop", service), control("reset-failed", service))
+}
 
 func control(verb, unit string) error {
 	_, err := run(systemctl, "--quiet", verb, unit)

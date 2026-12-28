@@ -18,11 +18,12 @@ import (
 	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
-// store is the state folder, which only root can enter: the state, the hold
-// and the audit file. The lock is on the folder itself. The installer makes
-// the folder and a first state.
+// store is the state folder, which only root can enter, with the state and the
+// audit file. The lock is on the folder itself. The installer makes it and a
+// first state. The hold is in a folder of its own.
 type store struct {
 	dir   string
+	run   string // of the hold
 	trust config.Trust
 	wait  time.Duration // for the lock
 }
@@ -81,14 +82,41 @@ func (s store) Load() ([]byte, error) {
 	return io.ReadAll(f)
 }
 
-func (s store) Save(data []byte) error { return s.replace("state.json", data) }
+func (s store) Save(data []byte) error {
+	d, err := s.folder()
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return replace(d, "state.json", data)
+}
 
-func (s store) Hold(id string) error { return s.replace(holdName, []byte(id+"\n")) }
+// Hold makes the folder too, as a restart of the machine has taken it away. The
+// start condition runs as the runner's account, so everybody must be able to
+// enter, and nobody but root to change what is there.
+func (s store) Hold(id string) error {
+	if err := os.Mkdir(s.run, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	d, err := platform.OpenDirNoFollow(s.run)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	if s.trust.CheckPath(s.run) != nil {
+		return errors.New("the folder of the hold is not root's alone")
+	}
+	if err := d.Chmod(0o755); err != nil { // whatever the umask made of it
+		return err
+	}
+	return replace(d, holdName, []byte(id+"\n"))
+}
 
 // Held goes by the name alone, as the folder has it. Whatever has become of the
-// file itself, damaged, empty or with other rights, it still says sealed.
+// file itself, damaged, empty or with other rights, it still says sealed. It is
+// an error besides if the start condition would not see it.
 func (s store) Held() (bool, error) {
-	d, err := platform.OpenDirNoFollow(s.dir)
+	d, err := platform.OpenDirNoFollow(s.run)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
@@ -100,7 +128,10 @@ func (s store) Held() (bool, error) {
 	if !slices.Contains(names, holdName) {
 		return false, err
 	}
-	_, err = os.Stat(filepath.Join(s.dir, holdName)) // systemd follows a link too
+	if info, err := d.Stat(); err != nil || info.Mode().Perm()&0o001 == 0 {
+		return true, errors.New("the runners' accounts can't enter the folder of the hold")
+	}
+	_, err = os.Stat(filepath.Join(s.run, holdName)) // the condition follows a link too
 	return true, err
 }
 
@@ -108,26 +139,13 @@ func (s store) Unhold() error {
 	if held, err := s.Held(); !held {
 		return err
 	}
-	d, err := s.folder()
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	if err := os.Remove(filepath.Join(s.dir, holdName)); err != nil {
-		return err
-	}
-	return d.Sync()
+	return os.Remove(filepath.Join(s.run, holdName))
 }
 
 // replace writes a file in one step: whenever the machine stops, the old one
 // is there or the new one, and after a return without error the new one.
-func (s store) replace(name string, data []byte) error {
-	d, err := s.folder()
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	path := filepath.Join(s.dir, name)
+func replace(d *os.File, name string, data []byte) error {
+	path := filepath.Join(d.Name(), name)
 	f, err := platform.OpenNoFollow(path+".new", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
