@@ -42,7 +42,9 @@ type ScalerHold struct {
 }
 
 // Label is what the machine's runners carry while they are held.
-func (h ScalerHold) Label() string { return scaler.HoldLabel + strconv.FormatInt(h.ID, 10) + "-" + h.Nonce }
+func (h ScalerHold) Label() string {
+	return scaler.HoldLabel + strconv.FormatInt(h.ID, 10) + "-" + h.Nonce
+}
 
 // AskHold writes down that the machine's runners are to be held, and which.
 func (s *Store) AskHold(ctx context.Context, machine string, roster []scaler.Listener, now time.Time) (h ScalerHold, err error) {
