@@ -16,6 +16,7 @@ import (
 type ScalerCheck struct {
 	ReleasedStarts []int64             // confirmed starts past their deadline, still without a runner
 	Policy         *api.ScalerSettings // when the decision involved shared routes
+	GuardLeadS     int                 // of a start: the setting that its guard was checked with
 	WakeLabels     []string
 	Listeners      []StopListener
 	Hold           int64       // of a stop: the hold it is sent under

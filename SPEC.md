@@ -2554,7 +2554,8 @@ What was decided is checked again on what is read right before, and only then se
 
 - A schedule holds only a time of day and nothing dependable about when it was changed, so one that nobody renews looks good again every day. The proof that the loop works is that the time moved forward. The same time a day later is no move.
 - The loop has to renew machines that are off too, about every 15 minutes: one renewal may fail, not two.
-- The times of all listed machines are read every 5 minutes, also in a dry run, and right before a start (at most a minute old at the call). A move counts from the read before it. What was seen is kept in the server's state, so a restart does not begin anew.
+- The times of all listed machines are read every 5 minutes, also in a dry run, and right before a start (at most a minute old at the call). A move counts from the read before it. What was seen is kept in the server's state, so a restart does not begin anew. A machine that is added while starts are on is looked at when that is refused, and again when it is tried again within 40 minutes.
+- A change of `guard_lead_s` between the check and the row refuses the start (`switched_off`).
 - It is about the start only. When the renewals stop while a machine is on, Azure turns it off at the last time set, with the job it has; nothing here says so before.
 
 Anything not known refuses it, with a reason in the refusals: `switched_off`, `no_hold`, `azure_unreadable`, `tag_missing`, `power_changed`, `guard_*`, `github_login`, `github_unreadable`, `job_gone`, or one of the rules. Only that machine's action is dropped. When the reason is about the machine, it is left alone for 2 minutes and others get their turn, but a refusal for the daily limit (`max_usd`, also as the detail of `last_on`) holds it no longer than 00:00 UTC; when it is about GitHub, the job or idle time, the next decision tries again.

@@ -202,6 +202,10 @@ func TestGuardAfterARestart(t *testing.T) {
 func TestGuardReads(t *testing.T) {
 	l := guarded(t)
 	l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.GuardLeadS, s.Machines = 3600, s.Machines[:1] })
+	for range 9 {
+		l.e.srv.readGuards(t.Context())
+		l.e.advance(5 * time.Minute)
+	}
 	l.e.srv.readGuards(t.Context())
 	if n := len(l.e.srv.scaler.guard.seen); n != 1 {
 		t.Errorf("%d machines are remembered", n)
@@ -220,6 +224,50 @@ func TestGuardReads(t *testing.T) {
 			t.Error("asked Azure")
 		}
 	}
+}
+
+// The setting that a start was checked with is the one it is sent with.
+func TestGuardSetDuringAStart(t *testing.T) {
+	l := waiting(t)
+	l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.Machines = s.Machines[:1] })
+	l.renew(100)
+	changed := false
+	l.e.srv.scaler.checking = func(locked bool) {
+		if locked && !changed {
+			changed = true
+			l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.GuardLeadS, s.Machines = 3600, s.Machines[:1] })
+		}
+	}
+	l.minute()
+	l.wantSent()
+	if got := l.e.srv.scaler.refused[refusedKey{l.id[0], false}].why.Reason; !changed || got != refusedOff {
+		t.Errorf("changed %v, refused %q", changed, got)
+	}
+}
+
+// A machine that is added while starts are on is refused once, watched, and
+// taken when its time was renewed.
+func TestGuardAddsAMachine(t *testing.T) {
+	l := guarded(t)
+	l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.GuardLeadS, s.Machines = 3600, s.Machines[:1] })
+	l.e.srv.scaler.guard = guardState{}
+	l.exec(`DELETE FROM state WHERE key = 'scaler_guard'`)
+	l.e.srv.readGuards(t.Context())
+	l.e.advance(5 * time.Minute)
+	l.renew(100)
+	l.e.srv.readGuards(t.Context())
+	both := `{"scaler":{"machines":[{"machine_id":"` + l.id[0] + `","azure_id":"` + testVM(0) + `"},{"machine_id":"` + l.id[1] + `","azure_id":"` + testVM(1) + `"}]},"password":"` + testPassword + `"}`
+	if got := string(l.e.mustStatus(409, "PATCH", "/api/ui/settings", both)); !strings.Contains(got, "waiting to see") {
+		t.Fatal(got)
+	}
+	for i := range 4 {
+		l.e.advance(5 * time.Minute)
+		if i == 2 {
+			l.renew(100)
+		}
+		l.e.srv.readGuards(t.Context())
+	}
+	l.e.mustStatus(200, "PATCH", "/api/ui/settings", both)
 }
 
 func TestGuardGate(t *testing.T) {

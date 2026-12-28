@@ -527,7 +527,7 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 // is looked up and never sent blindly.
 func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *api.ScalerAction, requires string, jobID, hold int64, decided time.Time, original api.ScalerSettings, restrictedStop bool) (sent bool, readAt time.Time, why scaler.Refusal, err error) {
 	room := roomStop(row)
-	check := store.ScalerCheck{Hold: hold}
+	check := store.ScalerCheck{Hold: hold, GuardLeadS: original.GuardLeadS}
 	var jobs stopJobs
 	var fresh map[string][]runnerNow
 	var listAt time.Time

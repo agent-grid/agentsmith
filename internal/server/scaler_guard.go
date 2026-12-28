@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -214,9 +213,11 @@ func (s *Server) readGuards(ctx context.Context) {
 	g := &s.scaler.guard
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	for key := range g.seen {
-		if !slices.ContainsFunc(set.Machines, func(m api.ScalerMachine) bool { return strings.EqualFold(m.AzureID, key) }) {
-			delete(g.seen, key) // no longer listed; stored with the next read
+	// Not at once: one that is about to be listed (scalerGates) is seen here
+	// first, and has to be known still when it is tried again.
+	for key, seen := range g.seen {
+		if s.Now().Sub(seen.Read) > guardMoved {
+			delete(g.seen, key) // it proves nothing any more; stored with the next read
 		}
 	}
 }
