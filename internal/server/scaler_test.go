@@ -35,6 +35,10 @@ type scalerFixture struct {
 	drain  map[int]*api.DrainReport
 	// repoRunners: they are registered at acme/web itself, not at acme.
 	repoRunners bool
+	// noAccess: their group allows no watched repository.
+	noAccess bool
+	// managed: AgentSmith registered them, and the agents report this label.
+	managed string
 }
 
 func newScalerFixture(t *testing.T) *scalerFixture {
@@ -144,6 +148,9 @@ func (f *scalerFixture) beat() {
 		h.OS, h.Arch = "linux", "amd64"
 		h.UptimeS = uint64(f.uptime / time.Second)
 		r := api.RunnerState{RootHash: strings.Repeat("abcdef0123456789"[i:i+1], 12), Name: buildN(i) + "-a", GitHubRunnerID: int64(101 + i), Scope: f.scope(), Listener: !f.down[i], Busy: f.agent[i]}
+		if f.managed != "" {
+			r.Managed, r.Labels = true, []string{f.managed}
+		}
 		if code, out := f.e.heartbeat(f.token[i], api.Heartbeat{SentAt: f.e.now().Add(-f.ahead), Host: h, RunnersOK: true, Runners: []api.RunnerState{r}, Drain: f.drain[i]}); code != http.StatusOK {
 			f.t.Fatalf("heartbeat: %d %s", code, out)
 		}
@@ -226,6 +233,9 @@ func (f *scalerFixture) groups(at time.Time) {
 		return
 	}
 	g := store.RunnerGroup{ID: 7, Name: "ci", Repos: []string{"acme/web"}, Members: map[int64][]string{}, Names: map[int64]string{}, States: map[int64]store.RunnerState{}}
+	if f.noAccess {
+		g.Repos = []string{}
+	}
 	for i, n := range f.names {
 		if id := int64(101 + i); n != "" {
 			g.Members[id], g.Names[id], g.States[id] = f.labels[i], n, f.runner[i]

@@ -461,6 +461,11 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 	if f.work, err = s.Store.RunnerWork(ctx, now, now.Add(-in.Settings.Idle)); err != nil {
 		return in, err
 	}
+	// Before the open actions: a send that writes its row and ends in between is
+	// then in both, never in neither.
+	s.scaler.actMu.Lock()
+	acting := maps.Clone(s.scaler.acting)
+	s.scaler.actMu.Unlock()
 	if in.Open, in.Known, err = s.scalerOpen(ctx, now); err != nil {
 		return in, err
 	}
@@ -488,9 +493,6 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 		}
 	}
 	runners := map[string][]routing.Runner{} // machine id → runners, as its Slots
-	s.scaler.actMu.Lock()
-	acting := maps.Clone(s.scaler.acting)
-	s.scaler.actMu.Unlock()
 	for _, rm := range p.machines {
 		m, pending := f.machine(rm, listed[rm.row.ID]).After(in.Known[rm.row.ID])
 		m.WakeLabels = wake[m.ID]
@@ -689,11 +691,12 @@ func (f scalerFacts) listenerMiss(rm routeMachine, m scaler.Machine, route need,
 			return none
 		}
 		meets := route.meets(r.routing(m.ID))
-		if !r.routeKnown() {
-			was, recorded := served[r.key()]
-			if !recorded || r.listed || !m.Slots[i].Gone {
-				return none
-			}
+		was, recorded := served[r.key()]
+		recorded = recorded && !r.listed // GitHub's last word on it
+		if !r.routeKnown() && !(recorded && m.Slots[i].Gone) {
+			return none
+		}
+		if recorded {
 			meets = was
 		}
 		miss.Deferred = miss.Deferred || list.deferred
@@ -723,9 +726,10 @@ func (r routeRunner) key() string {
 	return strings.ToLower(r.scope) + "#" + strconv.FormatInt(r.githubID, 10) + "/" + r.rootHash
 }
 
-// routeKnown: its labels and, for an org runner, its access are known now.
+// routeKnown: its labels and, for an org runner, its access are known now. That
+// its group allows no watched repository is known too.
 func (r routeRunner) routeKnown() bool {
-	return r.unknown == "" && (strings.Contains(r.scope, "/") || len(r.repos) > 0)
+	return r.unknown == "" && (strings.Contains(r.scope, "/") || len(r.repos) > 0 || !r.accessAt.IsZero())
 }
 
 // routeFacts is which registrations of a shared machine serve each route that

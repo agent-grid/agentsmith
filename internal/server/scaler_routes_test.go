@@ -3,6 +3,7 @@
 package server
 
 import (
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -48,11 +49,16 @@ func TestLostRegistrationIsReplaced(t *testing.T) {
 			l.minute()
 			l.wantSent("start 1") // the first check keeps the job
 			l.quiet(20 * time.Second)
-			l.restart()
+			l.e.srv = l.restart() // it has no lists yet: its own first read is now
+			l.e.srv.renewAppToken(t.Context())
 			l.sync()
 			l.decideNow()
-			l.wantSent("start 1") // too soon for the second
+			l.wantSent("start 1")
 			l.quiet(40 * time.Second)
+			l.sync()
+			l.decideNow()
+			l.wantSent("start 1") // a minute after the first check, 40 s after the last read
+			l.quiet(20 * time.Second)
 			l.sync()
 			l.decideNow()
 			l.wantSent("start 1", "start 2")
@@ -70,28 +76,44 @@ func TestLostRegistrationIsReplaced(t *testing.T) {
 	}
 }
 
-// Without proof of what the lost registration served, the job waits for the
-// start's own deadline.
+// GitHub's last word on the lost registration decides. Without one the job
+// waits for the start's own deadline.
 func TestLostRegistrationWithoutProof(t *testing.T) {
-	for name, change := range map[string]func(*liveFixture){
-		"labels changed before it was lost": func(l *liveFixture) {
-			l.hub(func() { l.labels[0] = []string{"self-hosted", "linux", "docs"} })
+	docs := func(l *liveFixture) {
+		l.hub(func() { l.labels[0] = []string{"self-hosted", "linux", "docs"} })
+		l.minute()
+		l.lose(0)
+	}
+	for _, c := range []struct {
+		name        string
+		repoRunners bool
+		change      func(*liveFixture)
+	}{
+		{"labels changed before it was lost", false, docs},
+		{"labels changed, and its agent still reports the old ones", true, func(l *liveFixture) {
+			l.managed = "size-s"
+			docs(l)
+		}},
+		{"its group stopped allowing any watched repository", false, func(l *liveFixture) {
+			l.noAccess = true
 			l.minute()
 			l.lose(0)
-		},
-		"nothing recorded": func(l *liveFixture) {
+			l.minute()
+			l.noAccess = false
+		}},
+		{"nothing recorded", false, func(l *liveFixture) {
 			l.lose(0)
 			l.exec(`UPDATE state SET value_json = json_remove(value_json, '$.listener_routes') WHERE key = 'scaler'`)
-		},
-		"registered again under another id": func(l *liveFixture) {
+		}},
+		{"registered again under another id", false, func(l *liveFixture) {
 			l.hub(func() { l.names = append(l.names, l.names[0]); l.labels = append(l.labels, l.labels[0]) })
 			l.runner = append(l.runner, l.runner[0])
 			l.lose(0)
-		},
+		}},
 	} {
-		t.Run(name, func(t *testing.T) {
-			l := lostListener(t, false)
-			change(l)
+		t.Run(c.name, func(t *testing.T) {
+			l := lostListener(t, c.repoRunners)
+			c.change(l)
 			for range 4 {
 				l.minute()
 			}
@@ -102,6 +124,104 @@ func TestLostRegistrationWithoutProof(t *testing.T) {
 			l.wantSent("start 1", "start 2")
 			if rows := l.auto(); rows[0].Error == scaler.EndMissing {
 				t.Errorf("released early: %+v", rows[0])
+			}
+		})
+	}
+}
+
+// Another runner of the organization with the same name says nothing of one
+// that GitHub lists by its own id.
+func TestListedRunnerWithANamesake(t *testing.T) {
+	l := lostListener(t, false)
+	l.hub(func() { l.names = append(l.names, l.names[0]); l.labels = append(l.labels, []string{"docs"}) })
+	l.runner = append(l.runner, l.runner[0])
+	l.minute()
+	l.wantSent("start 1")
+	l.minute()
+	l.wantSent("start 1", "start 2")
+}
+
+// The registration is lost, and a decision is made, while the start is being
+// sent: its row is not written yet.
+func TestLostRegistrationWhileSending(t *testing.T) {
+	l := newLiveFixtureN(t, 3)
+	l.prices(.01, .02, .03)
+	l.live(false, false)
+	for i := range 3 {
+		l.off(i)
+	}
+	l.minute()
+	l.set(func(s *api.ScalerSettings) {
+		l.liveSet(s)
+		s.Machines[0].LinuxWakeLabels = []string{"size-s"}
+	})
+	l.job("queued", "", time.Hour)
+	done := false
+	l.e.srv.scaler.checking = func(inside bool) {
+		if inside || done {
+			return
+		}
+		done = true
+		l.lose(0)
+		l.groups(l.e.now())
+		l.e.advance(time.Second)
+		l.e.srv.decideNow(t.Context())
+	}
+	l.minute()
+	l.wantSent("start 1")
+	if !done {
+		t.Fatal("no decision in between")
+	}
+	l.up[0], l.down[0] = true, true
+	l.minute()
+	l.minute()
+	l.wantSent("start 1", "start 2")
+}
+
+func TestRouteFacts(t *testing.T) {
+	now := time.Unix(1750000000, 0)
+	route := newNeed("acme/web", sizeS)
+	needs := map[string]need{route.String(): route}
+	open := scaler.Open{Machine: "a", Requires: route.String()}
+	old := map[string]map[string]bool{route.String(): {"acme#7/one": true}}
+	good := routeRunner{scope: "acme", rootHash: "one", githubID: 7, repos: []string{"acme/web"}, labels: sizeS, listed: true}
+	for _, c := range []struct {
+		name   string
+		runner func(*routeRunner)
+		fresh  bool
+		open   func(*scaler.Open)
+		last   map[string]map[string]bool
+		want   map[string]bool
+	}{
+		{name: "listed", fresh: true, want: map[string]bool{"acme#7/one": true}},
+		{name: "listed, serves other work", fresh: true, runner: func(r *routeRunner) { r.labels = []string{"docs"} }, last: old, want: map[string]bool{"acme#7/one": false}},
+		{name: "listed, allowed nowhere", fresh: true, runner: func(r *routeRunner) { r.repos, r.accessAt = nil, now }, last: old, want: map[string]bool{"acme#7/one": false}},
+		{name: "listed, access not known", fresh: true, runner: func(r *routeRunner) { r.repos = nil }},
+		{name: "listed, access not known, recorded", fresh: true, runner: func(r *routeRunner) { r.repos = nil }, last: old, want: old[route.String()]},
+		{name: "on an old list", last: nil},
+		{name: "not listed", fresh: true, runner: func(r *routeRunner) { r.listed = false }},
+		{name: "not listed, recorded", fresh: true, runner: func(r *routeRunner) { r.listed, r.labels = false, []string{"docs"} }, last: old, want: old[route.String()]},
+		{name: "not listed, recorded, no start under way", fresh: true, runner: func(r *routeRunner) { r.listed = false }, open: func(o *scaler.Open) { o.Failed = true }, last: old},
+		{name: "not listed, recorded, a start for another route", fresh: true, runner: func(r *routeRunner) { r.listed = false }, open: func(o *scaler.Open) { o.Requires = "acme/web: docs" }, last: old},
+		{name: "not listed, recorded, a start of another machine", fresh: true, runner: func(r *routeRunner) { r.listed = false }, open: func(o *scaler.Open) { o.Machine = "b" }, last: old},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r, o := good, open
+			if c.runner != nil {
+				c.runner(&r)
+			}
+			if c.open != nil {
+				c.open(&o)
+			}
+			f := scalerFacts{now: now, lists: map[string]listRead{"acme": {at: now, fresh: c.fresh}}}
+			m := scaler.Machine{ID: "a", WakeLabels: []string{"size-s"}}
+			rm := routeMachine{runners: []routeRunner{r}}
+			if got := f.routeFacts(rm, m, needs, []scaler.Open{o}, c.last, false)[route.String()]; !maps.Equal(got, c.want) {
+				t.Errorf("got %v, want %v", got, c.want)
+			}
+			m.WakeLabels = []string{"docs"}
+			if got := f.routeFacts(rm, m, needs, []scaler.Open{o}, c.last, true); len(got) != 0 {
+				t.Errorf("a route that can't start it: %v", got)
 			}
 		})
 	}
