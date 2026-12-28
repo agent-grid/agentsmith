@@ -32,7 +32,8 @@ const laneProcesses = 2
 // afresh, less when Go takes more of them from its cache.
 var allowancesMS = []int{95_000, 60_000, 60_000, 145_000}
 
-// What a test without a weight counts for. 95% of the measured tests take less.
+// What a test without a weight counts for. About 94% of the measured tests take
+// no longer.
 // The timing report names new tests that take longer (race-test-timings.go).
 const unmeasuredMS = 3_000
 
@@ -128,8 +129,10 @@ func partition(input io.Reader, weights map[string]int) ([]weightedTests, error)
 			// pays the setup, so replace its measured elapsed time.
 			if len(sharedPerf.names) == 0 {
 				sharedPerf.weight = sharedPerfSetupMS
+			} else if weight, ok := weights[name]; ok {
+				sharedPerf.weight += weight
 			} else {
-				sharedPerf.weight += weights[name]
+				sharedPerf.weight += unmeasuredMS
 			}
 			sharedPerf.names = append(sharedPerf.names, name)
 		} else if weight, ok := weights[name]; ok {

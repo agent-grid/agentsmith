@@ -73,6 +73,26 @@ func TestSharedPerfSetupIsChargedOnlyOnce(t *testing.T) {
 	}
 }
 
+// In the shared group too, a user without a weight is not free. Only the first
+// one pays for the setup.
+func TestUnmeasuredSharedPerfUsersCount(t *testing.T) {
+	weights := map[string]int{sharedPerfUsers[1]: 10_000}
+	shards, err := partition(strings.NewReader(strings.Join(sharedPerfUsers, "\n")), weights)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := sharedPerfSetupMS + 10_000 + (len(sharedPerfUsers)-2)*unmeasuredMS
+	for i, shard := range shards {
+		if len(shard.names) != 0 {
+			if got := shard.weight - allowancesMS[i/laneProcesses]; got != want {
+				t.Fatalf("the shared group counts %d ms, want %d", got, want)
+			}
+			return
+		}
+	}
+	t.Fatal("the shared group was not placed")
+}
+
 // A test without a weight counts for unmeasuredMS where its hash puts it, and
 // the measured tests even that out.
 func TestUnmeasuredTestsAreBalanced(t *testing.T) {

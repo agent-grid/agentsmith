@@ -151,8 +151,9 @@ func summarize(input io.ReadSeeker, path string, failed bool, weights string) er
 			fmt.Printf("%8.3fs  %s (%s)\n", test.Seconds, test.Test, test.Outcome)
 		}
 		if weights != "" {
+			// Only a note: without it the report is still worth having.
 			if err := noteUnmeasured(result.Tests, weights); err != nil {
-				return err
+				fmt.Fprintln(os.Stderr, "could not look for tests without a weight:", err)
 			}
 		}
 	}
@@ -190,7 +191,7 @@ func noteUnmeasured(tests []timing, path string) error {
 	var slow []string
 	for _, test := range tests {
 		if _, ok := file.Weights[test.Test]; !ok && test.Outcome == "pass" && test.Seconds > unmeasuredSeconds {
-			slow = append(slow, fmt.Sprintf("%s (%.0f s)", test.Test, test.Seconds))
+			slow = append(slow, fmt.Sprintf("%s (%.1f s)", test.Test, test.Seconds))
 		}
 	}
 	if len(slow) != 0 {
