@@ -69,6 +69,12 @@ here=$(cd "$(dirname "$0")" && pwd)
 listed=$(go test -race $race_scope -list '^(Test|Fuzz|Example)' ./internal/server)
 patterns=$(printf '%s\n' "$listed" |
 	go run "$here/server-race-shards.go" "$here/server-race-weights.json" "$lane")
+# One filter per process below: a filter without a process would skip its tests.
+filters=$(printf '%s\n' "$patterns" | wc -l)
+if [ "$filters" -ne 2 ]; then
+	echo "the planner gave $((filters)) test filters for the 2 processes of lane $lane" >&2
+	exit 1
+fi
 
 # The server tests run mostly one after another in a process and use little more
 # than one core, so a lane runs its share in two processes side by side. Each has its
@@ -117,15 +123,17 @@ for pid in $pids; do
 	process=$((process + 1))
 	result=0
 	wait "$pid" || result=$?
-	# If a signal ended Go itself, its test binary may still run.
-	[ "$result" -le 128 ] || kill -s KILL -- "-$pid" 2>/dev/null || :
+	# 1 is a normal failure. If a signal ended Go itself (Go exits with 2 on
+	# some), its test binary may still run.
+	[ "$result" -le 1 ] || kill -s KILL -- "-$pid" 2>/dev/null || :
 	pids=${pids#" $pid"}
 	echo "Server race tests, lane $lane, process $process of 2"
 	if [ -z "$timings" ]; then
 		cat "$raw/$process"
 	else
-		# The log gets a summary, and the output of failed tests only. The
-		# timing report is uploaded, never the raw output.
+		# The log gets a summary. If the process failed, it also gets the
+		# package's own messages and the output of failed and unfinished tests.
+		# The timing report is uploaded, never the raw output.
 		report=$timings
 		[ "$report" = /dev/null ] || report=${timings%.json}-$process.json
 		if ! go run "$here/race-test-timings.go" "$report" "$result" <"$raw/$process"; then
