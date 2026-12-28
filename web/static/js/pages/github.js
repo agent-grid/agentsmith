@@ -829,9 +829,12 @@ export function githubCard(ctx, store, adv) {
   // A flow this session started survives a page reload as status only (the
   // code is never stored in the browser).
   // A reload mid-flow: the server shows this session its code again (never
-  // the device code), so the code screen comes back as it was. A flow whose
-  // code can't be shown (still starting, or from an older server) is
-  // cancelled, and Connect GitHub shows instead of a dead waiting state.
+  // the device code), so the code screen comes back as it was. This includes
+  // a flow started while an app is connected (Connect with this app): the
+  // code screen or the confirm step comes back, and the old connection stays
+  // active until the confirm. A flow whose code can't be shown (still
+  // starting, or from an older server) is cancelled, and Connect GitHub (or
+  // the connected card) shows instead of a dead waiting state.
   const resume = async () => {
     let s;
     try { s = await api.githubDeviceStatus(); } catch { return; /* keep the idle view */ }
@@ -848,7 +851,8 @@ export function githubCard(ctx, store, adv) {
     }
     if (s.user_code) { paintCode(s); return; }
     try { await api.githubDeviceCancel(); } catch { /* idempotent */ }
-    paintIdle('');
+    // A connected card keeps its connection; only the idle view changes.
+    if (cardState(st) === 'connected') paintConnected(); else paintIdle('');
   };
 
   const view = cardState(st);
