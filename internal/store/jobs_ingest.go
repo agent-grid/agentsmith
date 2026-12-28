@@ -143,6 +143,32 @@ func JobRunFailureKey(id int64) string {
 	return "github_run_failures/" + strconv.FormatInt(id, 10)
 }
 
+// RunJobsWait is how long after it began an open run without jobs counts as
+// unread. GitHub lists a run before it creates its jobs: mostly 2 to 5 s, but
+// 171 s was measured too. One without jobs for longer is stuck or held.
+const RunJobsWait = 10 * time.Minute
+
+// RunWithoutJobs reports whether run is open and jobs, as read at now, have none
+// of its current attempt, which began under RunJobsWait before: they are still
+// to come. When a run is started again, GitHub also lists the jobs of the
+// attempts before, and copies of those that need not run again (SPEC.md §6
+// "Re-run copies"): neither counts. A job of a later attempt that has no start
+// time could be a copy.
+func RunWithoutJobs(run github.Run, jobs []github.Job, now time.Time) bool {
+	if run.Status == "completed" || slices.ContainsFunc(jobs, func(j github.Job) bool {
+		return max(j.Attempt, 1) == max(run.Attempt, 1) && (run.Attempt <= 1 || j.Started != nil && !j.Started.Before(j.Created))
+	}) {
+		return false
+	}
+	began := run.Created
+	if run.Started != nil && run.Started.After(began) {
+		began = *run.Started
+	}
+	return began.IsZero() || now.Sub(began) < RunJobsWait
+}
+
+// SavePollJobs stores the jobs of run that were read at now. A run whose jobs
+// are still to come (RunWithoutJobs), also since it was let go, stays unread.
 func (s *Store) SavePollJobs(ctx context.Context, repo string, run github.Run, jobs []github.Job, now time.Time) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -151,9 +177,13 @@ func (s *Store) SavePollJobs(ctx context.Context, repo string, run github.Run, j
 	defer tx.Rollback()
 	attempt := max(run.Attempt, 1)
 	repo = strings.ToLower(repo)
-	var current bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM runs WHERE id=? AND repo=? AND updated_at=? AND run_attempt=? AND status=?)`,
-		run.ID, repo, run.Updated.Unix(), attempt, run.Status).Scan(&current); err != nil || !current {
+	var released int64
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(released_at,0) FROM runs WHERE id=? AND repo=? AND updated_at=? AND run_attempt=? AND status=?`,
+		run.ID, repo, run.Updated.Unix(), attempt, run.Status).Scan(&released)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
 	for _, job := range jobs {
@@ -170,8 +200,16 @@ func (s *Store) SavePollJobs(ctx context.Context, repo string, run github.Run, j
 	if err := matchJobUsage(ctx, tx, usageOfRun, run.ID); err != nil {
 		return err
 	}
+	synced := any(run.Updated.Unix())
+	if released > 0 && (run.Started == nil || Time(released).After(*run.Started)) {
+		at := Time(released)
+		run.Started = &at
+	}
+	if RunWithoutJobs(run, jobs, now) {
+		synced = nil
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE runs SET jobs_synced_updated_at=?,jobs_synced_attempt=?,jobs_read_at=?
-		WHERE id=? AND updated_at=? AND run_attempt=?`, run.Updated.Unix(), attempt, now.Unix(), run.ID, run.Updated.Unix(), attempt); err != nil {
+		WHERE id=? AND updated_at=? AND run_attempt=?`, synced, attempt, now.Unix(), run.ID, run.Updated.Unix(), attempt); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM state WHERE key=?", JobRunFailureKey(run.ID)); err != nil {
@@ -736,7 +774,8 @@ type UnreadRun struct {
 const runUnread = `(jobs_synced_updated_at IS NOT updated_at OR jobs_synced_attempt IS NOT run_attempt)`
 
 // UnreadRuns lists the unread runs of the watched repositories, the longest
-// unread first: those not read at their updated_at and attempt, and those read
+// unread first: those not read at their updated_at and attempt, those whose
+// jobs GitHub has not created yet (RunWithoutJobs), and those read
 // over QueueStaleAfter before the queue was, or in the future. GitHub does not promise that
 // updated_at moves when a job is queued, so the jobs of the latter are not
 // known either, whatever confirmed them since.
@@ -788,7 +827,7 @@ func (s *Store) MarkRunUnread(ctx context.Context, repo string, runID int64) err
 type QueueRun struct {
 	Run github.Run
 	// Waiting: one of its stored jobs has not started. Unread: its jobs were
-	// not read at the run's updated_at and attempt.
+	// not read at the run's updated_at and attempt, or are still to come.
 	Waiting, Unread bool
 	// JobsReadAt is when GitHub was last asked for its jobs; zero: never.
 	JobsReadAt time.Time

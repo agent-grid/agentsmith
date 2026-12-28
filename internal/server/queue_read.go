@@ -94,6 +94,11 @@ func queueJobReads(perRead int) int { return max(4, perRead/3) }
 // that is no longer one run's trouble.
 const queueFailedRuns = 3
 
+// queueJobsWait is how long a read waits before it asks once more for the jobs
+// of runs that GitHub lists without them. Half of them have jobs after 1 s, and
+// nine in ten after 5 s; the starts of this read wait too.
+const queueJobsWait = 3 * time.Second
+
 // queueOverdue is how long an open run may go without a read before it comes
 // ahead of the runs that wait.
 const queueOverdue = 10 * time.Minute
@@ -429,6 +434,7 @@ func (c *queueCycle) run(repos []string) bool {
 	failed := map[int64]bool{}
 	defer func() { jobs.queueFailed = failed }()
 	inRow, read := 0, 0
+	var early []openRun // their jobs are still to come
 	for len(open) > 0 && c.more() {
 		group := open[:c.fits(open)]
 		open = open[len(group):]
@@ -465,6 +471,10 @@ func (c *queueCycle) run(repos []string) bool {
 				c.finished = append(c.finished, openRun{repo: o.repo, run: run, listed: true})
 			} else if err == nil {
 				err = st.SavePollJobs(c.ctx, o.repo, run, a.jobs, c.now)
+				// Once for each attempt: a run that is stuck costs no wait at every read.
+				if o.stored.JobsReadAt.Before(o.lastRead()) && store.RunWithoutJobs(run, a.jobs, c.now) {
+					early = append(early, openRun{repo: o.repo, stored: o.stored, run: run, listed: true})
+				}
 			}
 			if err != nil {
 				return c.fail(o.repo, "read workflow jobs", err)
@@ -472,6 +482,40 @@ func (c *queueCycle) run(repos []string) bool {
 			inRow, read = 0, read+1
 		}
 	}
+	return c.readEarly(early)
+}
+
+// readEarly asks once more for the jobs of runs that GitHub listed without
+// them. One that still has none is unread, which holds every stop, until a
+// later read. So is one that this read does not get to or that GitHub fails to
+// give now: the read itself has succeeded.
+func (c *queueCycle) readEarly(runs []openRun) bool {
+	if len(runs) == 0 {
+		return true
+	}
+	if c.more() {
+		c.server.jobs.wait(c.req, queueJobsWait)
+	}
+	still := len(runs)
+	for left := runs; len(left) > 0 && c.more(); {
+		group := left[:c.fits(left)]
+		left = left[len(group):]
+		for i, a := range c.fetch(group) {
+			if refusesAll(a.err) {
+				return c.fail(group[i].repo, "read workflow jobs", a.err)
+			}
+			if a.err != nil {
+				continue
+			}
+			if err := c.server.Store.SavePollJobs(c.ctx, group[i].repo, a.run, a.jobs, c.now); err != nil {
+				return c.fail(group[i].repo, "store workflow jobs", err)
+			}
+			if !store.RunWithoutJobs(a.run, a.jobs, c.now) {
+				still--
+			}
+		}
+	}
+	c.server.Log.Info("GitHub listed open runs without jobs", "runs", len(runs), "still_without", still)
 	return true
 }
 

@@ -186,8 +186,8 @@ func TestLinuxStopEmptyJobs(t *testing.T) {
 		body string
 		want string
 	}{
-		{"complete", 2 * time.Minute, `{"total_count":0,"jobs":[]}`, ""},
-		{"new run", time.Minute, `{"total_count":0,"jobs":[]}`, "work_waits"},
+		{"complete", 10 * time.Minute, `{"total_count":0,"jobs":[]}`, ""},
+		{"new run", 10*time.Minute - time.Second, `{"total_count":0,"jobs":[]}`, "work_waits"},
 		{"missing", time.Hour, `{"total_count":0}`, "github_unreadable"},
 		{"null", time.Hour, `{"total_count":0,"jobs":null}`, "github_unreadable"},
 		{"no count", time.Hour, `{"jobs":[]}`, "github_unreadable"},
