@@ -48,7 +48,7 @@ func (s *Server) followStart(ctx context.Context, a api.ScalerAction) {
 	var ended time.Time
 	switch {
 	case r.State == store.StartFailed:
-		state, code = store.StartFailed, a.Error
+		state, code = store.StartFailed, r.Error // a may be from before the answer
 	case r.Operation != "":
 		op, over, e := s.stopOperation(ctx, store.StopRequest{AzureID: r.AzureID, Operation: r.Operation})
 		switch {
