@@ -57,6 +57,9 @@ type guardSeen struct {
 
 // next is g after clock was read at now.
 func (g guardSeen) next(clock string, now time.Time) guardSeen {
+	// Only the wall clock: the monotonic one that time.Now adds hides that the
+	// clock was set back, and stands still while the host sleeps.
+	now = now.Round(0)
 	h, m := int(clock[0]-'0')*10+int(clock[1]-'0'), int(clock[2]-'0')*10+int(clock[3]-'0')
 	y, mo, d := now.UTC().Date()
 	due := time.Date(y, mo, d, h, m, 0, 0, time.UTC)
@@ -81,6 +84,8 @@ func (g guardSeen) next(clock string, now time.Time) guardSeen {
 // why is what is wrong with g now, "" for nothing.
 func (g guardSeen) why(now time.Time, lead time.Duration) string {
 	switch {
+	case now.Before(g.Read): // the clock was set back since
+		return guardWaiting
 	case g.Due.Sub(now) < lead:
 		return guardShort
 	case !g.Moved.IsZero() && now.Sub(g.Moved) <= guardMoved:

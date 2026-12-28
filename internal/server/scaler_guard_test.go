@@ -32,7 +32,8 @@ func TestGuardSeen(t *testing.T) {
 		"too little left":                     {[]read{{600, "1050"}, {605, "1100"}}, 605, guardShort},
 		"just enough left":                    {[]read{{600, "1050"}, {605, "1105"}}, 605, ""},
 		"passes during the checks":            {[]read{{600, "1050"}, {605, "1105"}}, 606, guardShort},
-		"over midnight":                       {[]read{{1430, "0130"}, {1435, "0145"}}, 1435, ""},
+		"due after midnight":                  {[]read{{1330, "2350"}, {1335, "0005"}}, 1335, ""},
+		"read after midnight":                 {[]read{{1435, "0130"}, {1445, "0145"}}, 1445, ""},
 		"passed, and is due again tomorrow":   {[]read{{600, "1030"}, {605, "1035"}, {636, "1035"}}, 636, guardStale},
 		"passed, then renewed":                {[]read{{600, "1030"}, {605, "1035"}, {636, "1035"}, {641, "1300"}}, 641, guardWaiting},
 		"moved back":                          {[]read{{600, "1300"}, {605, "1315"}, {610, "1200"}}, 610, guardWaiting},
@@ -41,7 +42,7 @@ func TestGuardSeen(t *testing.T) {
 		"longer lead":                         {[]read{{600, "1140"}, {605, "1605"}}, 605, ""},
 		"clock set back":                      {[]read{{600, "1300"}, {605, "1315"}, {500, "1330"}}, 500, guardWaiting},
 		"nobody looked for 41 minutes":        {[]read{{600, "1300"}, {605, "1315"}, {646, "1400"}}, 646, guardWaiting},
-		"clock set back after the last read":  {[]read{{600, "1300"}, {605, "1315"}}, 500, ""},
+		"clock set back after the last read":  {[]read{{600, "1300"}, {605, "1315"}}, 500, guardWaiting},
 		"read again at once, nothing changed": {[]read{{600, "1300"}, {605, "1315"}, {605, "1315"}}, 605, ""},
 	} {
 		var g guardSeen
@@ -52,6 +53,15 @@ func TestGuardSeen(t *testing.T) {
 		if got != c.want {
 			t.Errorf("%s: %q, want %q (%+v)", name, got, c.want, g)
 		}
+	}
+}
+
+// time.Now carries a monotonic reading, with which a clock that was set back, or
+// a host that slept, would not be seen.
+func TestGuardWallClock(t *testing.T) {
+	g := guardSeen{}.next("1200", time.Now())
+	if g = g.next("1200", time.Now()); g.Read != g.Read.Round(0) || g.Since != g.Since.Round(0) {
+		t.Errorf("monotonic: %v, %v", g.Read, g.Since)
 	}
 }
 
