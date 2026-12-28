@@ -115,6 +115,7 @@ const REASON = {
   last_on: 'the last one on for its jobs',
   // The server's last check before it sends (internal/server/scaler_act.go).
   switched_off: 'switched off',
+  no_hold: 'nobody holds new jobs back from it',
   azure_unreadable: 'Azure can\'t be read',
   tag_missing: 'the machine lacks the tag in Azure',
   power_changed: 'its power state changed meanwhile',

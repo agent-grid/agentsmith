@@ -27,7 +27,8 @@ var ErrScalerSwitchedOff = errors.New("the scaler may not do this now")
 
 // SendScalerAction writes, right before Azure is asked, that a starts or stops
 // its machine at now: a new row, or one more try of its row. The settings must
-// still allow it in the same transaction.
+// still allow it in the same transaction, and a stop needs its hold there
+// (ErrNoHold).
 func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.ScalerAction, check ScalerCheck) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -74,6 +75,11 @@ func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.Scal
 		Unix(now), row.Tries, row.ID)); err != nil {
 		return err
 	}
+	if a.Action == "stop" {
+		if err := holdForStop(ctx, tx, check.Hold, a.MachineID, row.ID, now); err != nil {
+			return err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
@@ -87,8 +93,20 @@ func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.Scal
 func (s *Store) CancelUnsentStop(ctx context.Context, now time.Time, sent, before api.ScalerAction, reason string) error {
 	const match = " WHERE id=? AND kind='auto' AND action='stop' AND stage='sent' AND ended_at=0 AND tries=? AND tried_at=?"
 	if before.ID == 0 {
-		return oneRow(s.DB.ExecContext(ctx, `UPDATE scaler_actions SET stage='',sent_at=0,tried_at=0,tries=0,
-			ended_at=?,refused=?,detail='slow'`+match, Unix(now), reason, sent.ID, sent.Tries, nullZero(sent.TriedAt)))
+		tx, err := s.DB.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+		if err := oneRow(tx.ExecContext(ctx, `UPDATE scaler_actions SET stage='',sent_at=0,tried_at=0,tries=0,
+			ended_at=?,refused=?,detail='slow'`+match, Unix(now), reason, sent.ID, sent.Tries, nullZero(sent.TriedAt))); err != nil {
+			return err
+		}
+		// Nothing was sent under its hold: the next try may use it.
+		if _, err := tx.ExecContext(ctx, `UPDATE scaler_holds SET action_id = 0 WHERE action_id = ?`, sent.ID); err != nil {
+			return err
+		}
+		return tx.Commit()
 	}
 	return oneRow(s.DB.ExecContext(ctx, `UPDATE scaler_actions SET stage=?,tried_at=?,tries=?,error=?`+match,
 		before.Stage, nullZero(before.TriedAt), before.Tries, before.Error, before.ID, sent.Tries, nullZero(sent.TriedAt)))
