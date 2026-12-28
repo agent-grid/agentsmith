@@ -717,21 +717,9 @@ func (b *githubBudget) used(now time.Time) int {
 	return count
 }
 
-// requestsUsed is what the server has used of its caps with cred.
-func (s *Server) requestsUsed(ctx context.Context, cred pollCredential) (*api.GitHubRequests, error) {
-	if !cred.usable() {
-		return nil, nil
-	}
-	b, err := s.readGitHubBudget(ctx, cred.BudgetKey)
-	if err != nil {
-		return nil, err
-	}
-	limit, err := s.hourlyLimit(ctx, cred)
-	if err != nil {
-		return nil, err
-	}
-	now := s.Now().UTC()
-	return &api.GitHubRequests{Sync: b.used(now), SyncCap: limit, Queue: b.fastUsed(now), QueueCap: cred.queueLimit(limit)}, nil
+// requestsUsed is what b counts of its credential's caps; limit is the hourlyLimit.
+func (b *githubBudget) requestsUsed(now time.Time, cred pollCredential, limit int) *api.GitHubRequests {
+	return &api.GitHubRequests{Sync: b.used(now), SyncCap: limit, Queue: b.fastUsed(now), QueueCap: cred.queueLimit(limit)}
 }
 
 // pause is a pause of the poller: GitHub's (limitPause, at the

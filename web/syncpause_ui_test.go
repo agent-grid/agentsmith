@@ -84,7 +84,7 @@ console.log([
   ...sp.requestsUsed({ requests_per_hour: 400, requests_used: { sync: 1212, sync_cap: 4000, queue: 0, queue_cap: 3000 } }).map(r => r.join(": ")),
   sp.requestsUsed({ requests_per_hour: 400 }).length,
 ].join("\n"));`)
-	if want := "Sync requests, last hour: 1,212 of 4,000\nQueue read requests, last hour: 0 of 3,000\n0"; out != want {
+	if want := "Sync requests, 1 h: 1,212 of 4,000\nQueue read requests, 1 h: 0 of 3,000\n0"; out != want {
 		t.Fatalf("got\n%s\nwant\n%s", out, want)
 	}
 }

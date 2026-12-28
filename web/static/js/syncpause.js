@@ -12,8 +12,8 @@ export function requestsUsed(g) {
   const u = g.requests_used;
   if (!u) return [];
   return [
-    ['Sync requests, last hour', `${fmtNum(u.sync)} of ${fmtNum(u.sync_cap)}`],
-    ['Queue read requests, last hour', `${fmtNum(u.queue)} of ${fmtNum(u.queue_cap)}`],
+    ['Sync requests, 1 h', `${fmtNum(u.sync)} of ${fmtNum(u.sync_cap)}`],
+    ['Queue read requests, 1 h', `${fmtNum(u.queue)} of ${fmtNum(u.queue_cap)}`],
   ];
 }
 

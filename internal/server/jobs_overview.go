@@ -176,11 +176,17 @@ func (s *Server) githubStatus(ctx context.Context) (api.GitHubStatus, error) {
 	status.Source = "" // now, not that of the last cycle
 	if status.Configured {
 		status.Source = cred.Source
+		var b githubBudget // one row, so no lock: a page never waits for a request being counted
+		if _, err = s.Store.GetState(ctx, cred.BudgetKey, &b); err != nil {
+			return status, err
+		}
+		limit, err := s.hourlyLimit(ctx, cred)
+		if err != nil {
+			return status, err
+		}
+		status.RequestsUsed = b.requestsUsed(s.Now().UTC(), cred, limit)
 	}
 	if status.TokenSource, err = s.tokenSourceView(ctx); err != nil {
-		return status, err
-	}
-	if status.RequestsUsed, err = s.requestsUsed(ctx, cred); err != nil {
 		return status, err
 	}
 	status.WatchedRepos = len(store.CanonicalJobRepos(settings.WatchedRepos))

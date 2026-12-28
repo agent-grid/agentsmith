@@ -740,11 +740,11 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"note":              Str("The slowed state in words."),
 		"requests_per_hour": Int("Cap on AgentSmith's own GitHub requests in effect, at the last sync. Not a count: that is requests_used."),
 		"requests_used": Obj(map[string]Schema{
-			"sync":      Int("By the full sync, discovery and setup."),
+			"sync":      Int("By the full sync and discovery. Can be above sync_cap, which does not stop discovery."),
 			"sync_cap":  Int("The cap for sync."),
 			"queue":     Int("By the queue read between syncs and the scaler's checks."),
 			"queue_cap": Int("The cap for queue, on top of sync_cap."),
-		}, "sync", "sync_cap", "queue", "queue_cap"),
+		}, "sync", "sync_cap", "queue", "queue_cap").With("description", "AgentSmith's own requests of the last 61 minutes with the credential in use, next to its caps. Without 304 answers, and without requests sent with another token, by AgentSmith or by other tools."),
 		"queue_read_at": timeS("When waiting and running jobs were last read from GitHub, by the fast read between syncs or by a sync. Waits are measured to this time."),
 		"queue_age_s":   Int("How long ago queue_read_at was, in seconds."),
 		"queue_stale":   Bool("That read is more than 90 seconds old, or there is none: do not act on the waiting or running jobs. Absent otherwise."),

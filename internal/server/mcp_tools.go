@@ -204,14 +204,7 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 		out.QueueTrend = append(out.QueueTrend, mcp.QueueDay{Day: q.Day, JobsStarted: q.JobsStarted, N: q.N,
 			P50S: mcp.Seconds(q.P50S), P95S: mcp.Seconds(q.P95S), P99S: mcp.Seconds(q.P99S), Over5m: q.Over5m, Over5mPct: mcp.PctPtr(q.Over5mPct), Partial: q.Partial})
 	}
-	// Configured: there is a credential that can poll now (SPEC.md §4.1.1).
-	if cred, err := s.pollingCredential(ctx); err == nil {
-		ov.GitHub.Configured = cred.usable()
-		out.GitHub = mcpSync(ov.GitHub, s.Now())
-		if cred.usable() {
-			out.GitHub.Credential = cred.Source
-		}
-	}
+	out.GitHub.Credential = ov.GitHub.Source // that can poll now, as Configured (SPEC.md §4.1.1)
 	if att, err := s.attention(ctx); err == nil {
 		out.AttentionCount = ptr(len(att.Items))
 	} else if ctx.Err() != nil {

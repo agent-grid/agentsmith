@@ -1423,7 +1423,8 @@ type GitHubStatus struct {
 	PollIntervalS   int `json:"poll_interval_s,omitempty"`
 	RequestsPerHour int `json:"requests_per_hour,omitempty"`
 	// RequestsUsed is how much of its caps this server has used with Source.
-	// Computed on every read; absent without a usable credential.
+	// Computed on every read, while RateRemaining and RequestsPerHour can be the
+	// last sync's, so its caps are in it. Absent without a usable credential.
 	RequestsUsed *GitHubRequests `json:"requests_used,omitempty"`
 	// SlowedBy says why the next sync comes later than PollIntervalS, at
 	// NextSyncAt: GitHubPauseReserve (GitHub's remaining count is falling) or
@@ -1444,10 +1445,12 @@ type GitHubStatus struct {
 }
 
 // GitHubRequests counts the server's own GitHub requests of the last 61 minutes
-// (SPEC.md §3.1 "Own request budget"). One that GitHub answered 304 is free and
-// not in it, nor is anything that other tools send with the same login.
+// (SPEC.md §3.1 "Own request budget"), sent with the credential that it syncs
+// with. One that GitHub answered 304 is free and not in it. Nor is anything sent
+// with another token, by this server or by other tools, even of the same login.
 type GitHubRequests struct {
-	// Sync is the full sync's, with discovery and setup, and SyncCap its cap.
+	// Sync is the full sync's, with discovery and all else that is not in Queue.
+	// Discovery doesn't stop at SyncCap, so Sync can be above it.
 	Sync    int `json:"sync"`
 	SyncCap int `json:"sync_cap"`
 	// Queue is the fast queue read's, with the scaler's checks. QueueCap is its

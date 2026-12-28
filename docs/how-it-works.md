@@ -430,7 +430,7 @@ flowchart TB
 - With a [GitHub App token source](github-app.md) the App's installation has a budget and a cap of its own, `github_app_requests_per_hour` (default 4,000), and none of a user login's limits. Its token is renewed 5 minutes before it expires; when that fails the login takes over once it has expired, with a warning.
 - A run whose jobs sync failed is retried later, with growing back-off.
 - Older re-runs can be missed outside the rolling listing window.
-- Status (`last_success_at`, `next_retry_at`, `last_error`, `rate_remaining`) is shown on Overview. So are AgentSmith's own requests of the last hour next to their caps (`requests_used`), which tells whether AgentSmith or another tool uses up a login's limit.
+- Status (`last_success_at`, `next_retry_at`, `last_error`, `rate_remaining`) is shown on Overview. So are the requests that AgentSmith's syncs and queue reads made in the last hour, next to their caps (`requests_used`). If a login's limit runs low and these are small, look at what else uses that login: other tools, or a separate provision token of the same person.
 
 **When something goes offline**
 
