@@ -25,12 +25,13 @@ func TestJobDetail(t *testing.T) {
 	created := e.now().Add(-10 * time.Minute)
 	at := func(d time.Duration) int64 { return created.Add(d).Unix() }
 	for _, r := range []struct {
-		id    int
-		actor string
-		fork  any
-	}{{1, "dependabot[bot]", 1}, {2, "", nil}} {
-		exec(`INSERT INTO runs (id, repo, event, status, actor, fork_pr, created_at, updated_at) VALUES (?, 'acme/web', 'pull_request', 'completed', ?, ?, ?, ?)`,
-			r.id, r.actor, r.fork, at(0), at(0))
+		id     int
+		status string
+		actor  string
+		fork   any
+	}{{1, "completed", "dependabot[bot]", 1}, {2, "in_progress", "", nil}} {
+		exec(`INSERT INTO runs (id, repo, event, status, actor, fork_pr, created_at, updated_at) VALUES (?, 'acme/web', 'pull_request', ?, ?, ?, ?, ?)`,
+			r.id, r.status, r.actor, r.fork, at(0), at(0))
 	}
 	job := func(id, run, attempt int, status, conclusion string, started, completed any) {
 		t.Helper()

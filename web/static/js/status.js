@@ -80,7 +80,7 @@ export function unconfirmedCell(job) {
       `Had ${running ? 'run' : 'waited'} ${fmtDur(s)}`, h('span', { class: 'vh' }, `, ${when}`));
   }
   const word = running ? 'Running?' : 'Waiting?';
-  return h('span', { class: 'muted unconfirmed', title: `${word.slice(0, -1)} as last seen, ${unconfirmedSince(job)}: GitHub has not confirmed this job in its last three syncs, so it may have finished.` },
+  return h('span', { class: 'muted unconfirmed', title: `${word.slice(0, -1)} as last seen, ${unconfirmedSince(job)}: GitHub has not confirmed this job in its last three syncs, or its workflow run has finished since, so it may be over.` },
     `${word} · ${job.confirmed_at ? `as of ${confirmedWhen(job)}` : 'never confirmed'}`);
 }
 

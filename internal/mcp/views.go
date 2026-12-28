@@ -606,7 +606,8 @@ type JobRow struct {
 	// were chosen by someone outside the repo.
 	ForkPR bool `json:"fork_pr,omitempty"`
 	// Unconfirmed: an open job whose state GitHub has not confirmed within
-	// the last three syncs (SPEC.md §3.1 "Unconfirmed jobs").
+	// the last three syncs, or whose run has finished since it was read
+	// (SPEC.md §3.1 "Unconfirmed jobs").
 	Unconfirmed bool  `json:"unconfirmed,omitempty"`
 	ConfirmedAt *Time `json:"confirmed_at,omitempty"`
 	// LastKnown: unconfirmed because no sync is current, but open at the last one.
@@ -895,7 +896,7 @@ var JobRowSchema = Obj(map[string]Schema{
 	"machine":  machineRefSchema, "runner_name": Untrusted(""),
 	"url":     Str("GitHub job page, built from ids."),
 	"fork_pr": Bool("From a fork's pull request: its text was written outside the repo."),
-	"unconfirmed": Bool("An open job GitHub has not confirmed within the last three syncs (or GitHub is not syncing): " +
+	"unconfirmed": Bool("An open job GitHub has not confirmed within the last three syncs (or GitHub is not syncing), or whose run has finished since it was read: " +
 		"its status may be out of date and it may have finished. Never counted as running or queued now."),
 	"last_known": Bool("An unconfirmed job that was open at the last successful sync, while no sync is current: counted in the numbers marked stale."),
 	"probably_finished_at": timeS("Probably finished, waiting for GitHub to confirm: when the job's runner went idle after the job started, as its agent reported, while status still says in_progress. " +

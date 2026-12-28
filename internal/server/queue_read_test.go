@@ -31,9 +31,11 @@ type queueHub struct {
 	paths     []string // every request, path and query
 	fail      func(path string) bool
 	missing   func(path string) bool // answers 404
+	refuse    func(path string) bool // answers 403, too many requests
 	remaining int
 	reset     time.Time         // zero: no header
 	tick      func(path string) // on every request, before its answer
+	gate      func(path string) // on every request, before others are held up
 	morePages bool              // a list by status always has a next page
 	byCreated bool              // a list with created=from..to leaves out the runs outside it, as GitHub does
 }
@@ -43,7 +45,52 @@ type hubRun struct {
 	jobs []github.Job
 }
 
+// hubGate has every request take d on the server's clock. Job lists take it
+// together, wide at a time: one is answered once wide of them are open, or after
+// 3 s if no more come. So a server that asks for them one by one gets a clock
+// that shows it.
+type hubGate struct {
+	wide int
+	pass func() // moves the clock
+
+	mu   sync.Mutex
+	open int
+	full chan struct{}
+}
+
+func (g *hubGate) wait(path string) {
+	if !strings.HasSuffix(path, "/jobs") {
+		g.pass()
+		return
+	}
+	g.mu.Lock()
+	if g.open++; g.open == 1 {
+		g.full = make(chan struct{})
+	}
+	full := g.full
+	release := func() { g.open = 0; g.pass(); close(full) }
+	if g.open == g.wide {
+		release()
+	}
+	g.mu.Unlock()
+	select {
+	case <-full:
+	case <-time.After(3 * time.Second):
+		g.mu.Lock()
+		if g.full == full && g.open > 0 {
+			release()
+		}
+		g.mu.Unlock()
+	}
+}
+
 func (h *queueHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.mu.Lock()
+	gate := h.gate
+	h.mu.Unlock()
+	if gate != nil {
+		gate(r.URL.Path)
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.paths = append(h.paths, r.URL.Path+"?"+r.URL.RawQuery)
@@ -53,6 +100,10 @@ func (h *queueHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(h.remaining))
 	if !h.reset.IsZero() {
 		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(h.reset.Unix(), 10))
+	}
+	if h.refuse != nil && h.refuse(r.URL.Path) {
+		http.Error(w, "You have exceeded a secondary rate limit", http.StatusForbidden)
+		return
 	}
 	if h.fail != nil && h.fail(r.URL.Path) {
 		http.Error(w, "down", http.StatusInternalServerError)
@@ -169,6 +220,20 @@ type queueEnv struct {
 	hub *queueHub
 	now time.Time
 	t0  time.Time
+	// clock guards now while requests are open: several move and read it.
+	clock sync.Mutex
+}
+
+// pass moves the clock on, for the hub's ticks.
+func (e *queueEnv) pass(d time.Duration) {
+	e.clock.Lock()
+	defer e.clock.Unlock()
+	e.now = e.now.Add(d)
+}
+
+// slow has every request take d, and up to four job lists take it together.
+func (e *queueEnv) slow(d time.Duration) {
+	e.hub.edit(func() { e.hub.gate = (&hubGate{wide: queueParallel, pass: func() { e.pass(d) }}).wait })
 }
 
 // queueTest is a server that watches repos on a queueHub, with a personal
@@ -184,7 +249,11 @@ func queueTest(t *testing.T, repos ...string) *queueEnv {
 func newQueueEnv(t *testing.T, repos ...string) *queueEnv {
 	t.Helper()
 	e := &queueEnv{T: t, s: jobTestServer(t, false), hub: &queueHub{runs: map[string][]*hubRun{}, remaining: 4200}, now: jobTestNow, t0: jobTestNow}
-	e.s.Now = func() time.Time { return e.now }
+	e.s.Now = func() time.Time {
+		e.clock.Lock()
+		defer e.clock.Unlock()
+		return e.now
+	}
 	fake := testutil.NewServer(t, e.hub)
 	t.Cleanup(fake.Close)
 	e.s.jobs.githubBase = fake.URL
@@ -515,11 +584,12 @@ func TestSlowQueueReadsAreNeverStale(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.s.jobs.requestLimit = 1 << 20
-	const runs = 8 // with the two lists, 40 s at 4 s a request
+	const runs = 32 // with the two lists, 40 s at 4 s a request, four job lists at a time
 	for id := range int64(runs) {
 		e.hub.add("acme/web", id+1, e.t0.Add(time.Second), "queued", selfHosted, "queued")
 	}
-	e.hub.edit(func() { e.hub.paths, e.hub.tick = nil, func(string) { e.now = e.now.Add(4 * time.Second) } })
+	e.hub.edit(func() { e.hub.paths = nil })
+	e.slow(4 * time.Second)
 	start, longest := e.t0.Add(time.Minute), time.Duration(0)
 	for i := range 6 {
 		before := *e.status().Queue
@@ -585,7 +655,7 @@ func TestFastReadDuringAFullSync(t *testing.T) {
 	e.hub.edit(func() {
 		e.hub.paths = nil
 		e.hub.tick = func(path string) {
-			e.now = e.now.Add(2 * time.Second)
+			e.pass(2 * time.Second)
 			if !due && strings.Contains(path, "created=") {
 				due, e.s.jobs.queueStart = true, time.Now().Add(-time.Hour)
 			}
@@ -621,7 +691,7 @@ func (e *queueEnv) slowFull(start time.Time, on func(path string)) {
 	due := false
 	e.hub.edit(func() {
 		e.hub.tick = func(path string) {
-			e.now = e.now.Add(time.Second)
+			e.pass(time.Second)
 			switch {
 			case !due && strings.Contains(path, "created="):
 				due, e.s.jobs.queueStart = true, time.Now().Add(-time.Hour)
@@ -697,7 +767,7 @@ func TestFailedReadInAFullSyncHidesNoJob(t *testing.T) {
 			}
 			reached++
 			failed = failed || reached == 1+queueFailedRuns
-			return reached > 1 && reached <= 1+queueFailedRuns
+			return reached <= 1+queueFailedRuns && !strings.HasSuffix(path, "/runs/4/jobs") // run 4 comes first
 		}
 	})
 	e.slowFull(start, func(string) {})
@@ -1189,7 +1259,7 @@ func TestQueueReadRequestsPerHour(t *testing.T) {
 			base, _, _ := e.hub.counts()
 			hour, lists, most, longest := 0, 0, 0, time.Duration(0)
 			// Each request takes 300 ms on the server's clock.
-			e.hub.edit(func() { e.hub.tick = func(string) { e.now = e.now.Add(300 * time.Millisecond) } })
+			e.hub.edit(func() { e.hub.tick = func(string) { e.pass(300 * time.Millisecond) } })
 			step := time.Duration(tc.intervalS) * time.Second
 			for at := step; at <= time.Hour+15*time.Minute; at += step {
 				for len(events) > 0 && events[0].at <= at {

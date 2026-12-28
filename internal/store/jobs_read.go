@@ -516,13 +516,23 @@ func (s *Store) jobFreshness(ctx context.Context) (freshness, error) {
 
 // known in SQL: open job j is confirmed, or last known while stale. It was
 // read since confirmedFrom, and its run's jobs were not read since without it:
-// GitHub then no longer lists it.
+// GitHub then no longer lists it. Nor has its run
+// finished without its jobs being read since (endedUnread): it is over then.
 func (f freshness) known(j string) string {
 	if f.lastSuccess.IsZero() {
 		return "0"
 	}
 	return `(` + j + `.status<>'completed' AND COALESCE(` + j + `.synced_at>=` + strconv.FormatInt(Unix(f.confirmedFrom), 10) +
-		` AND ` + j + `.synced_at>=COALESCE((SELECT r.jobs_read_at FROM runs r WHERE r.id=` + j + `.run_id),0),0))`
+		` AND ` + j + `.synced_at>=COALESCE((SELECT r.jobs_read_at FROM runs r WHERE r.id=` + j + `.run_id),0),0)
+		AND NOT ` + endedUnread(j) + `)`
+}
+
+// endedUnread in SQL: the run of job j has finished, and its jobs were not read
+// since (upsertPollRun clears jobs_synced_updated_at then). The fast queue read
+// leaves some to the full sync. An open job of such a run is over, only its end
+// is not known yet.
+func endedUnread(j string) string {
+	return `EXISTS (SELECT 1 FROM runs r WHERE r.id=` + j + `.run_id AND r.status='completed' AND r.jobs_synced_updated_at IS NULL)`
 }
 
 // earlier in SQL: j is confirmed by a read before the last successful sync.
