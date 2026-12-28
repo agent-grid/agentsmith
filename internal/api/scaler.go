@@ -39,6 +39,9 @@ type ScalerMachine struct {
 	AzureID   string `json:"azure_id,omitempty"` // the full resource id of its VM
 	Region    string `json:"region,omitempty"`
 	OS        string `json:"os,omitempty"` // linux, windows or macos
+	// LinuxWakeLabels limits starts, never the work a running machine can do.
+	// Absent keeps the original policy. An empty list is invalid.
+	LinuxWakeLabels []string `json:"linux_wake_labels,omitempty"`
 }
 
 // ScalerAzure is how the server signs in to Azure. The two files stay on the
@@ -99,7 +102,7 @@ type ScalerStatus struct {
 }
 
 // ScalerAlert is something that needs a person. Code is job_lost, no_effect,
-// vm_gone, start_slow, stop_slow, stop_late, limit_reached, last_on_budget, azure_sign_in,
+// vm_gone, start_slow, stop_slow, stop_late, stop_check_slow, limit_reached, last_on_budget, azure_sign_in,
 // certificate, cant_read, jobs_stale, queue_not_read, runners_stale or
 // starts_held.
 type ScalerAlert struct {

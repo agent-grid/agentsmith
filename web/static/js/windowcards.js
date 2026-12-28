@@ -6,7 +6,8 @@ import { h, fmtDur, fmtNum, fmtPct, isNum, na } from './dom.js';
 import { icon } from './status.js';
 import * as kit from './kit/index.js';
 import { mono, dots, line, fig, figures, row, facts } from './cardparts.js';
-import { pctl, PCTL_ABOUT } from './pctl.js';
+import { staleQueue } from './stale.js';
+import { pctl, samplesFor, tooFew, PCTL_ABOUT } from './pctl.js';
 import { providerName, OWN_NO_AGENT, OWN_NO_AGENT_HELP } from './providers.js';
 import { fleetGroups, outOfReach, unlabelledGroups, WAIT_WARN_S } from './waiting.js';
 
@@ -26,18 +27,14 @@ const PERCENTILES = [
   { p: 95, card: true, shade: 'high' },
   { p: 99, card: true, shade: 'high' },
 ];
-// The fewest jobs of which one can be past the percentile: 20 for p5 and p95,
-// 100 for p99. With fewer it would be one job's value under a big name.
-const jobsFor = p => (p === 50 ? 1 : Math.ceil(100 / Math.min(p, 100 - p)));
 
 const dur = v => (isNum(v) ? mono(fmtDur(v)) : na());
 
 // The durations of kind ('duration' or 'queue') in Overview.jobs: every number
 // that enough of the n jobs back, and few(p), why another is a dash.
 function lengths(j, kind, n) {
-  const at = p => (n >= jobsFor(p) && isNum(j[`${kind}_p${p}_s`]) ? j[`${kind}_p${p}_s`] : null);
-  const cell = p => (at(p) === null && n > 0 && n < jobsFor(p)
-    ? h('span', { class: 'na', title: `Needs ${jobsFor(p)} jobs` }, h('span', { 'aria-hidden': 'true' }, '–'), h('span', { class: 'sr' }, `needs ${jobsFor(p)} jobs`)) : dur(at(p)));
+  const at = p => (n >= samplesFor(p) && isNum(j[`${kind}_p${p}_s`]) ? j[`${kind}_p${p}_s`] : null);
+  const cell = p => (at(p) === null && n > 0 && n < samplesFor(p) ? tooFew(p) : dur(at(p)));
   return { at, cell, mean: j[`${kind}_mean_s`] };
 }
 
@@ -95,6 +92,7 @@ function queueTile(j) {
 // null: under a runner filter that none of those runners can take them, else
 // that some wait.
 function waitingWords(d) {
+  if (staleQueue(d.github)) return null;
   const fleet = fleetGroups(d.waiting), away = outOfReach(d.waiting), bare = unlabelledGroups(d.waiting), old = d.github.stale;
   if (away.length && away.length === fleet.length && !bare.length) return old ? 'Waiting jobs needed other runners' : 'Waiting jobs need other runners';
   if (!bare.length && !fleet.some(g => g.cause !== 'idle_match')) return null;

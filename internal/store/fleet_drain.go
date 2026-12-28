@@ -1036,7 +1036,7 @@ func (s *Store) DrainIntervals(ctx context.Context, from, to time.Time) ([]Drain
 
 func drainIntervals(ctx context.Context, db queryer, from, to time.Time, machine string) ([]DrainInterval, error) {
 	q := `SELECT machine_id, requested_at, ended_at FROM drains
-        WHERE requested_at < ? AND (ended_at IS NULL OR ended_at > ?)`
+		WHERE requested_at < ? AND (ended_at IS NULL OR ended_at > ?)`
 	args := []any{Unix(to), Unix(from)}
 	if machine != "" {
 		q += " AND machine_id = ?"

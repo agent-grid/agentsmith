@@ -29,6 +29,8 @@ type fakePower struct {
 	sent   []string          // "start 1", "deallocate 2"
 	quiet  bool              // a start or stop is accepted and does nothing
 	during func(call string) // while a call runs
+
+	beforePost func() error // sign-in after a successful power read
 }
 
 func (p *fakePower) name(id string) string { return id[strings.LastIndex(id, "vm-")+3:] }
@@ -44,9 +46,17 @@ func (p *fakePower) Read(ctx context.Context, id string) (azureVM, error) {
 	return vm, err
 }
 
-func (p *fakePower) act(call, id string, power azurePowerState) error {
+func (p *fakePower) act(call, id string, power azurePowerState, dispatched func()) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.beforePost != nil {
+		if err := p.beforePost(); err != nil {
+			return err
+		}
+	}
+	if dispatched != nil {
+		dispatched()
+	}
 	p.sent = append(p.sent, call+" "+p.name(id))
 	err := p.fail[call]
 	var pe *azureError
@@ -58,11 +68,11 @@ func (p *fakePower) act(call, id string, power azurePowerState) error {
 	return err
 }
 
-func (p *fakePower) Start(_ context.Context, id string) error {
-	return p.act("start", id, vmRunning)
+func (p *fakePower) Start(_ context.Context, id string, dispatched func()) error {
+	return p.act("start", id, vmRunning, dispatched)
 }
-func (p *fakePower) Deallocate(_ context.Context, id string) error {
-	return p.act("deallocate", id, vmDeallocated)
+func (p *fakePower) Deallocate(_ context.Context, id string, dispatched func()) error {
+	return p.act("deallocate", id, vmDeallocated, dispatched)
 }
 func (p *fakePower) CertExpires() (ends time.Time) {
 	p.set(func() { ends = p.ends })
@@ -94,20 +104,21 @@ type liveFixture struct {
 	// runs answers for the runs that the poller reads; nil: there are none.
 	runs *queueHub
 	gh   struct {
-		down   bool
-		job    map[int64]string // status at the fresh read, else as stored
-		runs   string           // status of every run
-		labels map[int64][]string
-		busy   map[int64]bool
-		gone   map[int64]bool
-		reads  int // of the runner list
-		asked  int // all requests
-		during func()
-		noJobs bool                                     // a job can't be read
-		noRuns bool                                     // a run can't be read
-		stuck  bool                                     // a job is never answered
-		hang   map[int]chan struct{}                    // reads that wait, by number
-		groups func(http.ResponseWriter, *http.Request) // answers for the runner groups
+		down     bool
+		job      map[int64]string // status at the fresh read, else as stored
+		runs     string           // status of every run
+		labels   map[int64][]string
+		busy     map[int64]bool
+		gone     map[int64]bool
+		reads    int // of the runner list
+		asked    int // all requests
+		during   func()
+		stopRead func(http.ResponseWriter, *http.Request)
+		noJobs   bool                                     // a job can't be read
+		noRuns   bool                                     // a run can't be read
+		stuck    bool                                     // a job is never answered
+		hang     map[int]chan struct{}                    // reads that wait, by number
+		groups   func(http.ResponseWriter, *http.Request) // answers for the runner groups
 	}
 }
 
@@ -133,7 +144,7 @@ func newLiveFixtureN(t *testing.T, n int) *liveFixture {
 	if err := e.st.PutSecret(t.Context(), store.SecretGitHubTokenURL, string(record)); err != nil {
 		t.Fatal(err)
 	}
-	e.freeze()
+	e.freezeAtNoon()
 	e.srv.renewAppToken(t.Context())
 	e.srv.scaler.newPower = func(api.ScalerAzure) (machinePower, error) { return l.az, nil }
 	l.scalerFixture = newScalerFixtureOn(t, e, n)
@@ -165,6 +176,8 @@ func (l *liveFixture) github(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch p := r.URL.Path; {
+	case l.gh.stopRead != nil && (p == "/repos/acme/web/actions/runs" || p == "/repos/acme/web/actions/runs/1/jobs"):
+		l.gh.stopRead(w, r)
 	case p == "/orgs/acme/actions/runners":
 		l.gh.reads++
 		if hang := l.gh.hang[l.gh.reads]; hang != nil {

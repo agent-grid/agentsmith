@@ -285,17 +285,37 @@ func (c *Client) Runners(ctx context.Context, repo string) ([]Runner, error) {
 	}, func(runner Runner) int64 { return runner.ID })
 }
 
+// CheckedRepoRunners keeps the presence of each status field for the
+// shared send gate, with the same pagination checks as an organization.
+func (c *Client) CheckedRepoRunners(ctx context.Context, repo string) ([]OrgRunner, error) {
+	return c.checkedRunners(ctx, c.endpoint(repo, "/actions/runners"))
+}
+
+func (c *Client) checkedRunners(ctx context.Context, u *url.URL) ([]OrgRunner, error) {
+	if u == nil {
+		return nil, ErrDecode
+	}
+	u.RawQuery = "per_page=100"
+	return readPages(ctx, c, u, false, func(body struct {
+		Items []OrgRunner `json:"runners"`
+		Total *int        `json:"total_count"`
+	}) ([]OrgRunner, *int) {
+		return body.Items, body.Total
+	}, func(r OrgRunner) int64 { return r.ID }, true)
+}
+
 func pages[T, B any](ctx context.Context, c *Client, u *url.URL, cached bool, items func(B) ([]T, *int), id func(T) int64) ([]T, error) {
 	return readPages(ctx, c, u, cached, items, id, false)
 }
 
-func readPages[T, B any](ctx context.Context, c *Client, u *url.URL, cached bool, items func(B) ([]T, *int), id func(T) int64, groupInventory bool) ([]T, error) {
+func readPages[T, B any](ctx context.Context, c *Client, u *url.URL, cached bool, items func(B) ([]T, *int), id func(T) int64, strict bool) ([]T, error) {
 	first := u
 	var out []T
 	var expected *int
 	ids := make(map[int64]bool)
 	for seen := map[string]bool{}; u != nil; {
-		if seen[u.String()] || (groupInventory && (len(seen) == 100 || u.Path != first.Path ||
+		if seen[u.String()] || (strict && (len(seen) == 100 || u.Path != first.Path ||
+			u.Query().Get("status") != first.Query().Get("status") || u.Query().Get("filter") != first.Query().Get("filter") ||
 			u.Query().Get("visible_to_repository") != first.Query().Get("visible_to_repository"))) {
 			return nil, ErrPagination
 		}
@@ -306,7 +326,7 @@ func readPages[T, B any](ctx context.Context, c *Client, u *url.URL, cached bool
 			return nil, err
 		}
 		page, total := items(body)
-		if groupInventory && (page == nil || len(page) > 100 || total == nil || *total < 0 || *total > 10000 || len(out)+len(page) > *total) {
+		if strict && (page == nil || len(page) > 100 || total == nil || *total < 0 || *total > 10000 || len(out)+len(page) > *total) {
 			return nil, ErrPagination
 		}
 		if total != nil {

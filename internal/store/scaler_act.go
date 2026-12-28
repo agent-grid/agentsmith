@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"reflect"
 	"slices"
 	"time"
 
@@ -27,7 +28,7 @@ var ErrScalerSwitchedOff = errors.New("the scaler may not do this now")
 // SendScalerAction writes, right before Azure is asked, that a starts or stops
 // its machine at now: a new row, or one more try of its row. The settings must
 // still allow it in the same transaction.
-func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.ScalerAction) error {
+func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.ScalerAction, check ScalerCheck) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -37,12 +38,22 @@ func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.Scal
 	if err != nil {
 		return err
 	}
+	if check.Policy != nil && !reflect.DeepEqual(*check.Policy, set) {
+		return ErrScalerSwitchedOff
+	}
 	on := set.StartEnabled
 	if a.Action == "stop" {
 		on = set.StopEnabled
 	}
-	if !on || !slices.ContainsFunc(set.Machines, func(m api.ScalerMachine) bool { return m.MachineID == a.MachineID && m.AzureID == a.AzureID }) {
+	if !on || !slices.ContainsFunc(set.Machines, func(m api.ScalerMachine) bool {
+		return m.MachineID == a.MachineID && m.AzureID == a.AzureID && slices.Equal(m.LinuxWakeLabels, check.WakeLabels)
+	}) {
 		return ErrScalerSwitchedOff
+	}
+	if a.Action == "stop" && check.WakeLabels != nil {
+		if err := check.recheckStop(ctx, tx, a.MachineID, now, set.IdleS); err != nil {
+			return err
+		}
 	}
 	// No other one of this machine.
 	var others int
@@ -68,6 +79,19 @@ func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.Scal
 	}
 	*a = row
 	return nil
+}
+
+// CancelUnsentStop runs only when the caller still knows it did not make
+// the call. Never erase a previous attempt or overwrite a later transition.
+// Keep the first row as a refusal so the action history has no gap.
+func (s *Store) CancelUnsentStop(ctx context.Context, now time.Time, sent, before api.ScalerAction, reason string) error {
+	const match = " WHERE id=? AND kind='auto' AND action='stop' AND stage='sent' AND ended_at=0 AND tries=? AND tried_at=?"
+	if before.ID == 0 {
+		return oneRow(s.DB.ExecContext(ctx, `UPDATE scaler_actions SET stage='',sent_at=0,tried_at=0,tries=0,
+			ended_at=?,refused=?,detail='slow'`+match, Unix(now), reason, sent.ID, sent.Tries, nullZero(sent.TriedAt)))
+	}
+	return oneRow(s.DB.ExecContext(ctx, `UPDATE scaler_actions SET stage=?,tried_at=?,tries=?,error=?`+match,
+		before.Stage, nullZero(before.TriedAt), before.Tries, before.Error, before.ID, sent.Tries, nullZero(sent.TriedAt)))
 }
 
 // ConfirmScalerAction: Azure says that the machine is on, or off since at the

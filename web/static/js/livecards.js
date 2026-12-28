@@ -1,8 +1,9 @@
-// The Overview's "Live now" cards: Machines online, Busy runners, Waiting for
-// a runner, Running (SPEC.md §7). A card is a number and its figures; the
+// The Overview's "Live now" cards: Machines online, Busy runners, Jobs waiting,
+// Jobs running (SPEC.md §7). A card is a number and its figures; the
 // breakdowns are rows in its info button. No sentences, no toggles, and no
-// fact twice in one card.
-import { h, fmtDur, fmtNum, isNum } from './dom.js';
+// fact twice in one card. The agents report the first two live; the job counts
+// are GitHub's as of its last read, so the two can differ (#733).
+import { h, ago, fmtDur, fmtNum, isNum } from './dom.js';
 import { icon, stopMarkDetail } from './status.js';
 import * as kit from './kit/index.js';
 import { mono, dots, line, fig, figures, row, facts } from './cardparts.js';
@@ -125,6 +126,7 @@ function machinesButton(n, word, names) {
 // one the counts are of.
 function machinesTile(d, { machines, inScope }) {
   const m = d.machines, up = m.total > 0 && m.online === m.total;
+  const idle = d.live_runners ? d.live_runners.idle_machines : null, rest = idle === null ? 0 : Math.max(0, m.online - m.busy - idle);
   const down = x => x.status === 'offline' && !drainHolds(x);
   const button = (word, test) => {
     const n = m[word];
@@ -138,11 +140,13 @@ function machinesTile(d, { machines, inScope }) {
     // The list has no filter that leaves draining machines out.
     hrefNote: m.draining ? `opens the ${fmtNum(m.online + m.draining)} machines that are not offline: draining ones are listed too` : null, tone: up ? 'ok' : null,
     sub: [
+      // Of the online machines: draining ones are in neither figure.
+      isNum(m.busy) && m.online ? figures([fig('busy', fmtNum(m.busy), 'with busy runners'), idle === null ? null : fig('idle', fmtNum(idle), 'all idle'), rest ? fig('not-idle', fmtNum(rest), 'not confirmed idle', 'muted') : null]) : null,
       button('offline', x => down(x) && !x.stopped),
       button('draining', drainHolds),
       button('stopped', x => down(x) && x.stopped),
     ],
-    info: ['Online: a heartbeat in the last 30 s.', 'A draining machine counts only as draining.'],
+    info: ['Online: a heartbeat in the last 30 s.', 'All idle: a runner online, and none on the machine busy or of unknown state. The machine may do other work, so this does not mean it is safe to turn off.', rest ? 'Not confirmed idle: no runner online, a runner check that failed, or a busy runner outside the filter.' : null, 'A draining machine counts only as draining.'].filter(Boolean),
   });
 }
 
@@ -160,7 +164,7 @@ function runnersTile(d, ls, kinds, known, queueHref) {
     sub: figures([fig('idle', fmtNum(Math.max(0, r.online - r.busy)), 'idle', null, MACHINES), fig('offline', fmtNum(r.offline), 'offline', r.offline && !r.online ? 'high' : null, MACHINES),
       held ? fig('held', fmtNum(held), 'held on purpose', 'muted', MACHINES) : null,
       fig('no-runner', known && (kinds.length || !missing) ? fmtNum(none) : null, `${none === 1 ? 'job' : 'jobs'} ${old ? 'had ' : ''}no runner`, none ? 'high' : null, queueHref)]),
-    info: ['Runners with a job, of those online.', facts([
+    info: ['Runners with a job, of those online, as their agents report. GitHub\'s job counts can be older.', facts([
       ...(kinds.length && w ? IDLE.map(([k, what]) => (w[k] ? row(k, what, mono(fmtNum(w[k]))) : null)) : []),
       r.stopped ? row('stopped', 'Stopped on purpose', mono(fmtNum(r.stopped))) : null,
       r.draining ? row('draining', 'Draining', mono(fmtNum(r.draining))) : null,
@@ -172,6 +176,20 @@ function runnersTile(d, ls, kinds, known, queueHref) {
   });
 }
 
+// Where a job count comes from, and what its last read left open: jobs an
+// earlier read brought, and jobs in neither count. An old count has the stale
+// mark for its age instead.
+function readLine(ls, earlier, age = true) {
+  const old = ls.stale || ls.staleWaits;
+  const parts = dots([!old && age && ls.readAt ? ['GitHub read ', ago(ls.readAt)] : null,
+    !old && earlier && earlier.jobs ? `${fmtNum(earlier.jobs)} read earlier` : null,
+    ls.unconfirmed ? `${fmtNum(ls.unconfirmed)} not confirmed` : null]);
+  return [parts.length ? h('div', { class: 'stat-line muted', 'data-scope': 'job-read' }, parts) : null,
+    ls.unread ? h('div', { class: 'stat-line muted', 'data-scope': 'unread' }, ls.unread) : null];
+}
+const JOBS_SCOPE = 'GitHub\'s number counts the watched repos, or the selected ones. A runner filter does not apply.';
+const UNCONFIRMED = 'Not confirmed: GitHub\'s last read did not show these jobs. They are in neither job count.';
+
 // Jobs are last known while ls.stale is set (stale.js); without any sync
 // nothing is known of them. ls.staleWaits: only the queue read is behind.
 // ls.pending: jobs held by their concurrency group, in no other figure here.
@@ -181,16 +199,19 @@ function runnersTile(d, ls, kinds, known, queueHref) {
 function waitingTile(ls, kinds, known, queueHref, jobsHref) {
   const old = ls.stale || ls.staleWaits;
   return kit.statTile({
-    label: 'Waiting for a runner', value: known ? ls.waiting : null, tone: known && ls.waiting ? toneOf(ls.oldest) : null,
+    id: 'Waiting for a runner', label: 'Jobs waiting', value: known ? ls.waiting : null, tone: known && ls.waiting ? toneOf(ls.oldest) : null,
     href: ls.allQueued || !ls.waiting ? queueHref : jobsHref, hrefNote: ls.allQueued || !ls.waiting ? null : 'opens all jobs of the last 7 days: some wait in another state',
     stale: old ? staleMark(old) : null,
     sub: !known ? null : [ls.waiting && ls.oldest !== null ? line('Oldest ', waited(ls.oldest)) : null,
       ls.pending > 0 ? h('div', { class: 'stat-line muted', 'data-scope': 'pending' }, mono(fmtNum(ls.pending)), ' waiting their turn') : null,
-      ls.unread ? h('div', { class: 'stat-line muted', 'data-scope': 'unread' }, ls.unread) : null],
-    info: ['Jobs of the last 72 h that no runner has started.', facts([...kindRows(kinds, ls), ls.waitingEarlier ? row('earlier', 'Read earlier', lastRead(ls.waitingEarlier)) : null]), kinds.length ? FITS : null].filter(Boolean),
+      ...readLine(ls, ls.waitingEarlier)],
+    info: ['Jobs of the last 72 h that no runner has started.', facts([...kindRows(kinds, ls), ls.waitingEarlier ? row('earlier', 'Read earlier', lastRead(ls.waitingEarlier)) : null]), kinds.length ? FITS : null, JOBS_SCOPE, ls.unconfirmed ? UNCONFIRMED : null].filter(Boolean),
   });
 }
 
+// n busy runners that could be on these jobs. more: beside others that are;
+// next to GitHub's own number it would read as added to that one.
+export const mayBe = (n, more) => `${fmtNum(n)} ${more ? 'more' : `busy ${n === 1 ? 'runner' : 'runners'}`} may be on these`;
 const ONE = { agent: 'With agent', 'no-agent': 'Without agent', elsewhere: 'Elsewhere' };
 function runningTile(ls, known, jobsHref) {
   const { running: n, onFleet = 0, onOwn = 0, finished = 0 } = ls;
@@ -202,11 +223,20 @@ function runningTile(ls, known, jobsHref) {
   // All of them in one place: the number is on the card already.
   const all = n > 0 && parts.find(p => p[1] === n);
   const done = finished ? fig('finished', fmtNum(finished), 'likely done', 'muted', `${jobsHref}&status=likely_done`) : null;
+  // The agents report more busy runners than GitHub showed jobs on them
+  // (liveState), so GitHub's number is not the headline. Theirs is, when they
+  // are all the jobs there are; else no total is known, only that it is more.
+  const agents = ls.behind === 'all', some = ls.behind === 'some';
+  const from = ls.scoped ? 'busy runners fleet-wide' : 'busy runners';
+  const showed = !agents && !some ? null : line(h('a', { class: 'stat-link', href: running }, 'GitHub showed ', mono(fmtNum(n))), !old && ls.readAt ? [', ', ago(ls.readAt)] : null);
   return kit.statTile({
-    label: 'Running', value: known ? n : null, href: running, stale: old ? staleMark(old) : null,
-    sub: !known ? null : [all ? line(n === 1 ? ONE[all[0]] : `All ${ONE[all[0]].toLowerCase()}`) : null,
-      figures([...(all || !n ? [] : parts.filter(p => p[0] !== 'elsewhere' || p[1] > 0).map(p => fig(p[0], fmtNum(p[1]), p[2], null, p[3]))), done])],
-    info: ['Jobs in progress on any runner.', ls.runningEarlier ? facts([row('earlier', 'Read earlier', lastRead(ls.runningEarlier))]) : null,
+    id: 'Running', label: 'Jobs running', value: !known ? null : agents ? ls.sure : some ? h('span', { class: 'stat-words' }, 'More than GitHub showed') : n,
+    href: agents ? MACHINES : running, hrefNote: agents ? BY_MACHINE : null, stale: old && !agents ? staleMark(old) : null,
+    sub: !known ? null : [agents ? line(`From ${from}`) : null, some ? line(h('a', { class: 'stat-link', href: MACHINES }, mono(fmtNum(ls.sure)), ` from ${from}`)) : null, some && ls.maybe ? line(mayBe(ls.maybe, true)) : ls.behind === 'maybe' ? line(mayBe(ls.sure + ls.maybe)) : null, showed, agents && old ? line(staleMark(old)) : null,
+      all ? line(n === 1 ? ONE[all[0]] : `All ${ONE[all[0]].toLowerCase()}`) : null,
+      figures([...(all || !n ? [] : parts.filter(p => p[0] !== 'elsewhere' || p[1] > 0).map(p => fig(p[0], fmtNum(p[1]), p[2], null, p[3]))), done]),
+      ...readLine(ls, ls.runningEarlier, !showed)],
+    info: ['Jobs in progress on any runner, as of GitHub\'s last read. When the busy runners outnumber the jobs GitHub showed on them, the card says so. A busy runner can also be on a job of a repo that isn\'t watched.', JOBS_SCOPE, ls.unconfirmed ? UNCONFIRMED : null, ls.runningEarlier ? facts([row('earlier', 'Read earlier', lastRead(ls.runningEarlier))]) : null,
       'Likely done: its runner went idle, GitHub still shows it running. Not in the number.'].filter(Boolean),
   });
 }

@@ -55,17 +55,7 @@ func (c *Client) orgRunnerEndpoint(org string, id int64) *url.URL {
 // changed while it was read.
 // https://docs.github.com/en/rest/actions/self-hosted-runners#list-self-hosted-runners-for-an-organization
 func (c *Client) OrgRunners(ctx context.Context, org string) ([]OrgRunner, error) {
-	u := c.orgEndpoint(org, "/actions/runners")
-	if u == nil {
-		return nil, ErrDecode
-	}
-	u.RawQuery = "per_page=100"
-	return readPages(ctx, c, u, false, func(body struct {
-		Items []OrgRunner `json:"runners"`
-		Total *int        `json:"total_count"`
-	}) ([]OrgRunner, *int) {
-		return body.Items, body.Total
-	}, func(r OrgRunner) int64 { return r.ID }, true)
+	return c.checkedRunners(ctx, c.orgEndpoint(org, "/actions/runners"))
 }
 
 func (c *Client) OrgRunner(ctx context.Context, org string, id int64) (out OrgRunner, err error) {

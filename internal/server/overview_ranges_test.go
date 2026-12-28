@@ -39,8 +39,7 @@ func TestOfferedWindows(t *testing.T) {
 }
 
 // Longer Overview windows (SPEC.md §5.2): job numbers cover the whole
-// window; the sample-based fields are exactly the 7-day answer (samples are
-// kept 7 days), never padded with zeros for the older part; the daily queue
+// window; utilization and coverage are exactly the 7-day answer. The daily queue
 // trend covers every day of the window, with gaps before job history starts.
 func TestOverviewLongWindows(t *testing.T) {
 	s := sharedPerfServer(t)
@@ -61,8 +60,21 @@ func TestOverviewLongWindows(t *testing.T) {
 		if ov.Window != w || ov.SampleWindow != "7d" {
 			t.Fatalf("%s: window %q, sample_window %q", w, ov.Window, ov.SampleWindow)
 		}
-		if !sameJSON(t, ov.Timeseries, week.Timeseries) || !sameJSON(t, ov.UtilizationPct, week.UtilizationPct) || ov.CoveragePct != week.CoveragePct {
+		if !sameJSON(t, ov.UtilizationPct, week.UtilizationPct) || ov.CoveragePct != week.CoveragePct {
 			t.Fatalf("%s: the sample-based fields are not the 7-day answer", w)
+		}
+		if !ov.Timeseries[0].T.Equal(now.Add(-overviewWindows[w])) {
+			t.Fatalf("%s: chart starts at %v", w, ov.Timeseries[0].T)
+		}
+		for _, p := range ov.Timeseries {
+			if !p.T.Add(time.Duration(ov.ChartStepS)*time.Second).After(week.Timeseries[0].T) &&
+				(p.OnlineRunners != nil || p.BusyRunners != nil || p.CPUPct != nil || p.WaitingJobs != nil || p.IdleCantTake != nil || p.WaitingOldestS != nil) {
+				t.Fatalf("%s: no archive, yet got readings at %v", w, p.T)
+			}
+		}
+		// This fixture has the same hourly grid and starts in the raw week.
+		if w == "14d" && !sameJSON(t, ov.Timeseries[len(ov.Timeseries)-len(week.Timeseries):], week.Timeseries) {
+			t.Fatal("14d: the last week differs from the 7d answer")
 		}
 		if ov.Jobs.Count < week.Jobs.Count || ov.RunnerMinutes.Total < week.RunnerMinutes.Total {
 			t.Fatalf("%s: %d jobs, %v min; 7d has %d, %v", w, ov.Jobs.Count, ov.RunnerMinutes.Total, week.Jobs.Count, week.RunnerMinutes.Total)
@@ -214,7 +226,7 @@ func TestOverviewLiveShapedTimings(t *testing.T) {
 	}
 }
 
-// The same sample bucket gives the same outside-the-fleet number at 7d and
+// The same interval gives the same outside-the-fleet runtime at 7d and
 // at 30d (Codex review of #214): with a clock half past the second, hosted
 // jobs created exactly on the 72-hour lookback and on the series' start,
 // running into it, count the same in both.
@@ -246,13 +258,19 @@ func TestOverviewOutsideSeriesSameAt7dAnd30d(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(week.Timeseries) == 0 || week.Timeseries[0].OutsideBusyRunners == nil || *week.Timeseries[0].OutsideBusyRunners == 0 {
-		t.Fatalf("7d: no outside runners in the first bucket: %+v", week.Timeseries[:1])
+	if len(week.Timeseries) != 168 || len(month.Timeseries) != 240 || deref(week.Timeseries[0].OutsideBusyRunners) != 1.5 {
+		t.Fatalf("7d: want 90 outside minutes in the first hour, got %d weekly and %d monthly points", len(week.Timeseries), len(month.Timeseries))
 	}
-	for i := range week.Timeseries {
-		a, b := week.Timeseries[i].OutsideBusyRunners, month.Timeseries[i].OutsideBusyRunners
-		if (a == nil) != (b == nil) || (a != nil && *a != *b) {
-			t.Fatalf("bucket %d (%s): 7d %v, 30d %v outside runners", i, week.Timeseries[i].T.Format(time.RFC3339), deref(a), deref(b))
+	for i, p := range month.Timeseries[23*8:] {
+		var sum float64
+		for _, hour := range week.Timeseries[i*3 : i*3+3] {
+			if hour.OutsideBusyRunners == nil {
+				t.Fatalf("7d: missing job history at %v", hour.T)
+			}
+			sum += *hour.OutsideBusyRunners
+		}
+		if !p.T.Equal(week.Timeseries[i*3].T) || deref(p.OutsideBusyRunners) != sum/3 {
+			t.Fatalf("%v: 7d %v, 30d %v outside runners", p.T, sum/3, deref(p.OutsideBusyRunners))
 		}
 	}
 }

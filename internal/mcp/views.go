@@ -264,6 +264,8 @@ type FleetSummary struct {
 	GitHub          SyncState   `json:"github"`
 	ServerVersion   string      `json:"server_version"`
 	AttentionCount  *int        `json:"attention_count,omitempty"`
+	// Fleet-wide starts and stops in this window.
+	MachineTiming *MachineTimingSummary `json:"machine_timing,omitempty"`
 	// Repos is the project filter applied (SPEC §7.1); FleetWide lists the
 	// fields it doesn't narrow. Both absent without one.
 	Repos     []string `json:"repos,omitempty"`
@@ -627,6 +629,8 @@ type MachineDetail struct {
 	Series          []SeriesPt   `json:"series"`
 	Runners         []RunnerView `json:"runners"`
 	RecentJobs      []JobRow     `json:"recent_jobs"`
+	// Recent observed actions, independent of the sample window.
+	MachineTiming []MachineTiming `json:"machine_timing,omitempty"`
 	// RunnersTotal counts every runner; Runners is one page of them, from
 	// the runner offset in cursor. NextCursor continues the runner list.
 	RunnersTotal int    `json:"runners_total"`
@@ -667,6 +671,7 @@ var (
 
 // FleetSummarySchema is fleet_summary's outputSchema.
 var FleetSummarySchema = Obj(map[string]Schema{
+	"machine_timing":    timingSummarySchema,
 	"jobs_frozen_since": jobsFrozenSchema,
 	"as_of":             asOfSchema,
 	"window":            Str("The window used."),
@@ -902,6 +907,7 @@ var JobRowSchema = Obj(map[string]Schema{
 
 // MachineDetailSchema is get_machine's outputSchema.
 var MachineDetailSchema = Obj(map[string]Schema{
+	"machine_timing":    Arr(machineTimingSchema, "Latest 12 starts and stops in 90 days. Missing steps are unknown."),
 	"jobs_frozen_since": jobsFrozenSchema,
 	"as_of":             asOfSchema,
 	"window":            Str("The window used."),

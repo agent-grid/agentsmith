@@ -96,9 +96,12 @@ func TestScalerAlerts(t *testing.T) {
 func TestScalerLastOnBudget(t *testing.T) {
 	l := newLiveFixture(t)
 	// Leave 30 seconds before midnight after twelve passes of 61 seconds each.
+	// The jump there is always over a day: the App token of the start is then
+	// due, whatever the time of day. After a jump of under 55 minutes it was not
+	// yet, and expired during the passes, which no token loop runs beside here.
 	now := l.e.now().UTC()
 	until := 12*61*time.Second + 30*time.Second
-	midnight := now.Add(until).Truncate(24 * time.Hour).Add(24 * time.Hour)
+	midnight := now.Add(until).Truncate(24 * time.Hour).Add(48 * time.Hour)
 	l.e.advance(midnight.Sub(now) - until)
 	l.e.srv.renewAppToken(t.Context())
 	l.hub(func() { l.labels[1] = []string{"self-hosted", "linux", "size-m", "keep-off"} })
@@ -298,4 +301,62 @@ func TestScalerAlertsOfAStop(t *testing.T) {
 	l.wantAlerts("job_lost 1")
 	l.e.advance(25 * time.Hour)
 	l.wantAlerts()
+}
+
+// The daily limit counts from 00:00 UTC: a start that it refuses up to midnight
+// is made by the first decision after it, for what yesterday cost is not today's.
+func TestScalerStartAfterMidnight(t *testing.T) {
+	for name, c := range map[string]struct {
+		limit  float64
+		before func(l *liveFixture, midnight time.Time)
+	}{
+		// 1 was on for the last ten hours of the day, 1 USD.
+		"recorded hours": {1.05, func(l *liveFixture, midnight time.Time) {
+			for h := 1; h <= 10; h++ {
+				l.exec(`INSERT INTO machine_hours (machine_id, hour, on_s, idle_s) VALUES (?, ?, 3600, 0)`,
+					l.id[0], midnight.Add(-time.Duration(h)*time.Hour).Unix())
+			}
+		}},
+		// 2 is on and busy, and none of its hours are recorded: it counts as on
+		// since 00:00, over 2.60 USD by the end of the day.
+		"hours not recorded": {2.7, func(l *liveFixture, _ time.Time) {
+			l.on(1)
+			l.az.power(1, vmRunning)
+			l.hub(func() { l.agent[1], l.runner[1].Busy = true, true })
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			l := newLiveFixture(t)
+			// Leave 30 seconds before midnight after six passes of 61 seconds each.
+			// The jump is over a day, as in TestScalerLastOnBudget.
+			now := l.e.now().UTC()
+			until := 6*61*time.Second + 30*time.Second
+			midnight := now.Add(until).Truncate(24 * time.Hour).Add(48 * time.Hour)
+			l.e.advance(midnight.Sub(now) - until)
+			l.e.srv.renewAppToken(t.Context())
+			l.live(false, false)
+			l.off(0)
+			l.off(1)
+			c.before(l, midnight)
+			l.minute()
+			l.prices(0.1, 0.11) // 1 is the cheaper one
+			l.limit(c.limit)
+			l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.Step = 1 })
+			l.job("queued", "", time.Hour)
+			for range 5 {
+				l.minute()
+				if got := l.rows(); !slices.Equal(got, []string{"start - max_usd"}) {
+					t.Fatalf("rows %q at %s", got, l.e.now().UTC())
+				}
+			}
+			l.wantSent()
+			l.quiet(midnight.Sub(l.e.now()))
+			l.wantSent()
+			l.minute()
+			l.wantSent("start 1")
+			l.minute()
+			l.wantSent("start 1") // once
+		})
+	}
 }
