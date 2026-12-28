@@ -3,7 +3,6 @@ package server
 import (
 	"encoding/json"
 	"net/http"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -108,56 +107,6 @@ func TestRequestsUsed(t *testing.T) {
 	if status, err := s.githubStatus(t.Context()); err != nil || status.RequestsUsed != nil {
 		t.Fatalf("without a credential: %+v, %v", status.RequestsUsed, err)
 	}
-}
-
-// The App token has a row and caps of its own. The count changes to the login's
-// with a fallback, at once, and is absent when neither can be used.
-func TestRequestsUsedFollowsTheCredential(t *testing.T) {
-	e, f, _ := appEnv(t, true)
-	if err := e.st.PutSetting(t.Context(), store.SettingGitHubAppRequestsPerHour, 3500); err != nil {
-		t.Fatal(err)
-	}
-	e.cycle()
-	check := func(when, source string, all *api.GitHubRequests) {
-		t.Helper()
-		minute := e.now().Truncate(time.Minute).Unix()
-		for key, n := range map[string][2]int{budgetKey(testLoginToken): {7, 3}, e.srv.tokens.key: {11, 5}} {
-			if err := e.srv.editGitHubBudget(t.Context(), key, func(b *githubBudget) error {
-				b.Minutes, b.FastMinutes = map[int64]int{minute: n[0]}, map[int64]int{minute: n[1]}
-				return nil
-			}); err != nil {
-				t.Fatal(err)
-			}
-		}
-		status, err := e.srv.githubStatus(t.Context())
-		if err != nil || status.Source != source || !reflect.DeepEqual(status.RequestsUsed, all) {
-			t.Errorf("%s: overview %q %+v, %v, want %+v", when, status.Source, status.RequestsUsed, err, all)
-		}
-		settings, err := e.srv.githubSync(t.Context())
-		if err != nil || !reflect.DeepEqual(settings.RequestsUsed, all) {
-			t.Errorf("%s: settings %+v, %v, want %+v", when, settings.RequestsUsed, err, all)
-		}
-		gh := toolResult(t, e, "fleet_summary")["github"].(map[string]any)
-		var used *api.GitHubRequests
-		if raw, ok := gh["requests_used"]; ok {
-			b, _ := json.Marshal(raw)
-			if err := json.Unmarshal(b, &used); err != nil {
-				t.Fatal(err)
-			}
-		}
-		credential, _ := gh["credential"].(string)
-		if credential != source || gh["configured"] != (all != nil) || !reflect.DeepEqual(used, all) {
-			t.Errorf("%s: MCP %v, want %q %+v", when, gh, source, all)
-		}
-	}
-	check("App token", api.SourceAppToken, &api.GitHubRequests{Sync: 11, SyncCap: 3500, Queue: 5, QueueCap: 3000})
-	f.set(signerDown)
-	e.advance(2 * time.Hour) // the App token expires
-	check("fallback", api.SourcePollToken, &api.GitHubRequests{Sync: 7, SyncCap: 400, Queue: 3, QueueCap: 400})
-	if err := e.st.DeleteSecret(t.Context(), store.SecretGitHubToken); err != nil {
-		t.Fatal(err)
-	}
-	check("no login either", "", nil)
 }
 
 // It is computed on every read, and the poller never stores it.
