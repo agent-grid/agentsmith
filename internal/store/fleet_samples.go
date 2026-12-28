@@ -178,7 +178,7 @@ func (s *Store) SeriesBuckets(ctx context.Context, machineID string, since time.
 
 // JanitorResult counts what one janitor pass deleted.
 type JanitorResult struct {
-	Samples, QueueSamples, DroppedRunners, JobUsage, ScalerActions, Sessions, JoinTokens int64
+	Samples, QueueSamples, DroppedRunners, JobUsage, ScalerActions, ScalerStops, Sessions, JoinTokens int64
 }
 
 // Janitor archives expiring samples and deletes dropped runners older than SampleRetention, job
@@ -194,6 +194,8 @@ func (s *Store) Janitor(ctx context.Context, now time.Time) (JanitorResult, erro
 		{`DELETE FROM dropped_runners WHERE dropped_at < ?`, Unix(now.Add(-SampleRetention)), &out.DroppedRunners},
 		{`DELETE FROM job_usage WHERE job_id IS NULL AND ended_ms < ?*1000`, Unix(now.Add(-JobUsageUnmatchedRetention)), &out.JobUsage},
 		{`DELETE FROM scaler_actions WHERE at < ?1 AND ended_at < ?1 AND NOT (kind = 'auto' AND ended_at = 0)`, Unix(now.Add(-ScalerRetention)), &out.ScalerActions},
+		// One that may still work, or that may yet be sent, stays.
+		{`DELETE FROM scaler_stops WHERE created_at < ?1 AND ended_at < ?1 AND state NOT IN ('permit', 'possibly_sent')`, Unix(now.Add(-ScalerRetention)), &out.ScalerStops},
 		{`DELETE FROM sessions WHERE expires_at <= ?`, Unix(now), &out.Sessions},
 		// Short codes stay a day past expiry so the dashboard can still say
 		// who used one; long tokens go as soon as they are dead.

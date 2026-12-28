@@ -108,7 +108,8 @@ func (s *Store) ScalerHolds(ctx context.Context) ([]ScalerHold, error) {
 // is not over: it may still turn the machine off. The first reason stays.
 func (s *Store) ReleaseHold(ctx context.Context, id int64, now time.Time, reason string) error {
 	res, err := s.DB.ExecContext(ctx, `UPDATE scaler_holds SET phase = 'release', release_at = ?, reason = ? WHERE id = ? AND phase = 'hold'
-		AND NOT EXISTS (SELECT 1 FROM scaler_actions a WHERE a.id = scaler_holds.action_id AND a.ended_at = 0)`, Unix(now), reason, id)
+		AND NOT EXISTS (SELECT 1 FROM scaler_actions a WHERE a.id = scaler_holds.action_id AND a.ended_at = 0)
+		AND NOT EXISTS (SELECT 1 FROM scaler_stops r WHERE r.hold_id = scaler_holds.id AND r.state = 'possibly_sent')`, Unix(now), reason, id)
 	if err != nil {
 		return err
 	}
@@ -132,9 +133,9 @@ func (s *Store) CloseHold(ctx context.Context, id int64, now time.Time) error {
 
 // holdForStop ties the stop to the hold it is sent under, in the transaction
 // that writes the stop. Without a hold of this machine that is still wanted and
-// was asked for in the last HoldSendFor, there is no stop.
+// was asked for in the last HoldSendFor, there is no stop, and never a second one.
 func holdForStop(ctx context.Context, tx *sql.Tx, hold int64, machine string, action int64, now time.Time) error {
-	res, err := tx.ExecContext(ctx, `UPDATE scaler_holds SET action_id = ?1 WHERE id = ?2 AND machine_id = ?3 AND phase = 'hold' AND since BETWEEN ?4 AND ?5 AND action_id IN (0, ?1)`,
+	res, err := tx.ExecContext(ctx, `UPDATE scaler_holds SET action_id = ?1 WHERE id = ?2 AND machine_id = ?3 AND phase = 'hold' AND since BETWEEN ?4 AND ?5 AND action_id = 0`,
 		action, hold, machine, Unix(now.Add(-HoldSendFor)), Unix(now))
 	if err != nil {
 		return err

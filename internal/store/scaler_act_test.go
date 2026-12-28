@@ -128,6 +128,14 @@ func TestScalerActionRecordedOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := s.SendScalerAction(ctx, now, &a, ScalerCheck{Hold: h.ID}); !errors.Is(err, ErrNoPermit) || a.ID != 0 {
+		t.Fatalf("sent without a permit: %+v, %v", a, err)
+	}
+	r, err := s.PermitStop(ctx, "m1", "", h.ID, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.RequestID = r.ID
 	if err := s.SendScalerAction(ctx, now, &a, ScalerCheck{Hold: h.ID}); err != nil || a.ID == 0 || a.Tries != 1 {
 		t.Fatalf("%+v, %v", a, err)
 	}
@@ -138,8 +146,8 @@ func TestScalerActionRecordedOnce(t *testing.T) {
 	}
 	set.StopEnabled = false
 	put()
-	if err := s.SendScalerAction(ctx, now, &a, ScalerCheck{}); !errors.Is(err, ErrScalerSwitchedOff) || a.Tries != 1 {
-		t.Errorf("sent again while off: %+v, %v", a, err)
+	if err := s.SendScalerAction(ctx, now, &a, ScalerCheck{}); !errors.Is(err, ErrNoPermit) || a.Tries != 1 {
+		t.Errorf("sent again: %+v, %v", a, err)
 	}
 	for i := range 3 {
 		if _, _, err := s.ConfirmScalerAction(ctx, a, now.Add(time.Duration(i+1)*time.Minute)); err != nil {
