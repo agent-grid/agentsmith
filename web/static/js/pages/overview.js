@@ -190,8 +190,8 @@ const SCALER_WORDS = {
   runners_stale: "GitHub's runner list is too old: no start, no stop",
   starts_held: 'No GitHub request left for a start: jobs wait',
   guard_ends: 'to be turned off by Azure soon, also during a job: shutdown time not renewed',
-  guard_silent: 'off, and the shutdown time in Azure is no longer renewed',
-  guard_unread: 'shutdown time in Azure not readable: nobody knows whether it is renewed',
+  guard_silent: 'off now, shutdown time not renewed',
+  guard_unread: "shutdown time in Azure can't be read",
   guard_missing: 'may not be turned off by Azure if AgentSmith stopped',
 };
 

@@ -620,8 +620,8 @@ func (s *Server) guardAlerts(ctx context.Context, set api.ScalerSettings, now ti
 	due := over.first
 	var soon time.Time
 	if g := late; len(g.machines) > 0 {
-		text = append(text, fmt.Sprintf("Azure turns off %s, with any job there, from %s on: %s not being renewed. Repair the loop that renews it, or move the time on in Azure.",
-			g.subject(), utcClock(g.first), g.pick("its shutdown time is", "their shutdown times are")))
+		text = append(text, fmt.Sprintf("Azure turns off %s, with any job there, from %s on: %s not being renewed. Repair the loop that renews %s, or move the time on in Azure.",
+			g.subject(), utcClock(g.first), g.pick("its shutdown time is", "their shutdown times are"), g.pick("it", "them")))
 		ends = append(ends, g.machines...)
 		earliest(&soon, g.first)
 	}
