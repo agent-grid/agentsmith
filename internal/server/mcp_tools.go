@@ -190,7 +190,7 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 		Agents:        mcp.AgentDrift{Behind: ov.Agents.Behind, Ahead: ov.Agents.Ahead, Rejected: ov.Agents.Rejected},
 		Draining:      []mcp.DrainLine{},
 		GitHub:        mcpSync(ov.GitHub, s.Now()),
-		OpenJobs:      mcpOpenJobs(ov.GitHub, s.Now()),
+		OpenJobs:      mcpOpenJobs(ov.GitHub, s.Now(), at),
 		ServerVersion: api.Version,
 		Repos:         cleanRepos(ov.Repos),
 		FleetWide:     mcpFleetWide(ov.FleetWide),
@@ -339,8 +339,10 @@ func mcpGroupLabels(set []string) (labels []string, more int) {
 }
 
 // mcpOpenJobs says whether the reply's open jobs are current (SPEC.md §3.1).
-// now is the time the read's age is counted to.
-func mcpOpenJobs(g api.GitHubStatus, now time.Time) mcp.OpenJobs {
+// now is the time the read's age is counted to. g is read before the jobs of
+// the reply, which has only those created up to until: complete_as_of is never
+// newer than either, also when a read ends while the reply is built.
+func mcpOpenJobs(g api.GitHubStatus, now, until time.Time) mcp.OpenJobs {
 	out := mcp.OpenJobs{Stale: g.Stale, AsOf: mcp.TimePtr(g.LastSuccessAt), NextRetryAt: mcp.TimePtr(g.NextRetryAt), PauseReason: g.PauseReason, Note: slowedNote(g),
 		ReadStale: store.QueueStale(g.Queue, now)}
 	if g.Queue != nil && g.Queue.ReadAt != nil {
@@ -348,6 +350,15 @@ func mcpOpenJobs(g api.GitHubStatus, now time.Time) mcp.OpenJobs {
 	}
 	if q := g.Queue; q != nil {
 		out.RunsUnread, out.ListCapped, out.NeverSynced = q.RunsUnread, q.ListCapped, q.NeverSynced
+	}
+	if !g.Stale {
+		if at := store.QueueCompleteAsOf(g.Queue, now); at != nil && at.After(until) {
+			if now.Sub(until) <= store.QueueStaleAfter {
+				out.CompleteAsOf = mcp.TimePtr(&until)
+			}
+		} else {
+			out.CompleteAsOf = mcp.TimePtr(at)
+		}
 	}
 	return out
 }

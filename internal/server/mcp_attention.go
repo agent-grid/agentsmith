@@ -219,7 +219,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 		return out, err
 	}
 	burstSaid := false // github_sync_stale says that no on-demand VM starts
-	out.JobsFrozenSince, out.OpenJobs = status.JobsFrozenSince(), mcpOpenJobs(status, now)
+	out.JobsFrozenSince, out.OpenJobs = status.JobsFrozenSince(), mcpOpenJobs(status, now, now)
 	settings, err := s.Store.Settings(ctx)
 	if err != nil {
 		return out, err
