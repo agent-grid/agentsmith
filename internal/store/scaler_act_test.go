@@ -324,3 +324,42 @@ func TestShortStartReleasesTheRestAtSend(t *testing.T) {
 	start("b", ErrScalerClaimed, "1", "2")
 	start("b", nil, "2")
 }
+
+// While Azure says that the VM of a start does not run, no runner on a list
+// ends that start: it still holds its place, and the machine may cost money.
+func TestAStoppedVMKeepsItsStartOpen(t *testing.T) {
+	for name, tc := range map[string]struct {
+		request, power string
+		ends           bool
+	}{
+		"stopped":         {"r1", "stopped", false},
+		"not read":        {"r1", "unknown", false},
+		"running":         {"r1", "running", true},
+		"never looked at": {"r1", "", true},
+		"no enrolled one": {"", "stopped", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := openTokens(t)
+			ctx, now := t.Context(), time.Unix(1750000000, 0)
+			if err := s.RecordScaler(ctx, now, "", 1, []api.ScalerAction{{At: now, MachineID: "a", Action: "start", Kind: api.ScalerAuto, Stage: ScalerConfirmed}}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.DB.Exec(`UPDATE scaler_actions SET confirmed_at=?, start_request=?, start_power=?`, now.Unix(), tc.request, tc.power); err != nil {
+				t.Fatal(err)
+			}
+			for _, how := range []string{scaler.EndMissing, scaler.EndOn} {
+				var prev string
+				if err := s.DB.QueryRow(`SELECT value_json FROM state WHERE key=?`, stateScaler).Scan(&prev); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.RecordScaler(ctx, now, prev, 2, nil, map[int64]ScalerEnd{1: {How: how}}); err != nil {
+					t.Fatal(err)
+				}
+				var ended bool
+				if err := s.DB.QueryRow(`SELECT ended_at<>0 FROM scaler_actions`).Scan(&ended); err != nil || ended != tc.ends {
+					t.Fatalf("%s: ended %v, want %v: %v", how, ended, tc.ends, err)
+				}
+			}
+		})
+	}
+}
