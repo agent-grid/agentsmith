@@ -139,12 +139,18 @@ func activeBindings(ctx context.Context, q queryer) (map[string]binding, error) 
 	return out, rows.Err()
 }
 
-func addBinding(ctx context.Context, tx *sql.Tx, m Restriction, since, version int64, digest, key []byte) (ExclusionResult, error) {
+func addBinding(ctx context.Context, tx *sql.Tx, m Restriction, since, version int64, digest, key []byte, origin exclusionOrigin) (ExclusionResult, error) {
 	id, err := powerRequestID()
 	if err != nil {
 		return ExclusionResult{}, err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO scaler_exclusions(id,machine_id,azure_id,since,acquired,digest,request) VALUES(?,?,?,?,?,?,?)`, id, m.MachineID, m.AzureID, since, version, digest, key)
+	reason := m.Reason
+	if origin.recorded == 0 {
+		reason = ""
+	} // upgrade, no acquisition notice
+	_, err = tx.ExecContext(ctx, `INSERT INTO scaler_exclusions(id,machine_id,azure_id,since,acquired,digest,request,
+		by_uid,by_name,reason,recorded) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, id, m.MachineID, m.AzureID, since, version, digest, key,
+		origin.uid, origin.name, reason, origin.recorded)
 	return ExclusionResult{MachineID: m.MachineID, AzureID: m.AzureID, ExclusionID: id}, err
 }
 
@@ -160,7 +166,7 @@ func migrateExclusions(ctx context.Context, tx *sql.Tx) error {
 	}
 	for _, m := range r.Machines {
 		if m.HandsOff {
-			if _, err := addBinding(ctx, tx, m, r.Since[m.MachineID], r.Version, nil, nil); err != nil {
+			if _, err := addBinding(ctx, tx, m, r.Since[m.MachineID], r.Version, nil, nil, exclusionOrigin{uid: -1}); err != nil {
 				return err
 			}
 		}
@@ -213,7 +219,7 @@ func replayAcquisition(ctx context.Context, tx *sql.Tx, p HandsOff, proofs []Acq
 	return hits, nil
 }
 
-func bindNew(ctx context.Context, tx *sql.Tx, old, r HandsOffRecord, proofs []Acquisition, key []byte, apply bool) ([]ExclusionResult, error) {
+func bindNew(ctx context.Context, tx *sql.Tx, old, r HandsOffRecord, proofs []Acquisition, key []byte, apply bool, origin exclusionOrigin) ([]ExclusionResult, error) {
 	var out []ExclusionResult
 	for _, m := range r.Machines {
 		if !m.HandsOff {
@@ -232,7 +238,7 @@ func bindNew(ctx context.Context, tx *sql.Tx, old, r HandsOffRecord, proofs []Ac
 		}
 		var result ExclusionResult
 		if apply {
-			result, err = addBinding(ctx, tx, m, r.Since[m.MachineID], r.Version, digest, key)
+			result, err = addBinding(ctx, tx, m, r.Since[m.MachineID], r.Version, digest, key, origin)
 			if err != nil {
 				return nil, err
 			}

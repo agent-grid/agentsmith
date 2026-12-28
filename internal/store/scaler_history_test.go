@@ -223,7 +223,10 @@ func TestExclusionBatch(t *testing.T) {
 	if err != nil || len(got.Affected) != 2 || got.Status[0].ExpectedPower != "stopped" {
 		t.Fatal(err)
 	}
-	checkNoticeDefaults(t, s, 2)
+	var recorded int
+	if err := s.DB.QueryRow("SELECT count(*) FROM scaler_exclusions WHERE recorded=? AND reason='maintenance'", now.Unix()).Scan(&recorded); err != nil || recorded != 2 {
+		t.Fatal("both acquisitions must be recorded", err)
+	}
 	changed := a
 	changed.ExpectedPower = "deallocated"
 	if _, err := s.SetHandsOff(ctx, p, false, now, changed, b); !errors.Is(err, ErrProof) {
