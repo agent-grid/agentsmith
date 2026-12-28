@@ -37,6 +37,8 @@ func TestGuardSeen(t *testing.T) {
 		"passed, then renewed":                {[]read{{600, "1030"}, {605, "1035"}, {636, "1035"}, {641, "1300"}}, 641, guardWaiting},
 		"moved back":                          {[]read{{600, "1300"}, {605, "1315"}, {610, "1200"}}, 610, guardWaiting},
 		"moved back, then renewed":            {[]read{{600, "1300"}, {605, "1315"}, {610, "1200"}, {625, "1215"}}, 625, ""},
+		"moved back to before now":            {[]read{{600, "1300"}, {605, "1315"}, {610, "0900"}}, 610, guardWaiting},
+		"longer lead":                         {[]read{{600, "1140"}, {605, "1605"}}, 605, ""},
 		"clock set back":                      {[]read{{600, "1300"}, {605, "1315"}, {500, "1330"}}, 500, guardWaiting},
 		"nobody looked for 41 minutes":        {[]read{{600, "1300"}, {605, "1315"}, {646, "1400"}}, 646, guardWaiting},
 		"clock set back after the last read":  {[]read{{600, "1300"}, {605, "1315"}}, 500, ""},

@@ -2552,9 +2552,9 @@ What was decided is checked again on what is read right before, and only then se
 | `guard_waiting` | the time was not seen to move forward yet, and it is watched for 40 minutes at most. That is so after the setting was turned on, after the time was moved back, after the server's clock was set back, and when nobody looked for over 40 minutes. It ends with the next renewal and is no fault, so no alert says it |
 | `guard_stale` | it is watched for longer, and was not seen to move forward in the last 40 minutes; or the time passed without being renewed |
 
-- A schedule holds only a time of day and nothing dependable about when it was changed, so one that nobody renews looks good again every day. The proof that the loop works is that the time moved forward. The same time a day later is no move.
+- A schedule holds only a time of day and nothing dependable about when it was changed, so one that nobody renews looks good again every day. The proof that the loop works is that the time moved forward. The same time a day later is no move, nor is a jump of more than 6 hours: that is a time put back to before now.
 - The loop has to renew machines that are off too, about every 15 minutes: one renewal may fail, not two.
-- The times of all listed machines are read every 5 minutes, also in a dry run, and right before a start (at most a minute old at the call). A move counts from the read before it. What was seen is kept in the server's state, so a restart does not begin anew. A machine that is added while starts are on is looked at when that is refused, and again when it is tried again within 40 minutes.
+- The times of all listed machines are read every 5 minutes, also in a dry run, and right before a start (at most a minute old at the last look, after which the call to Azure may take 20 seconds). A move counts from the read before it. What was seen is kept in the server's state, so a restart does not begin anew. A machine that is added while starts are on is looked at when that is refused, and again when it is tried again within 40 minutes.
 - A change of `guard_lead_s` between the check and the row refuses the start (`switched_off`).
 - It is about the start only. When the renewals stop while a machine is on, Azure turns it off at the last time set, with the job it has; nothing here says so before.
 

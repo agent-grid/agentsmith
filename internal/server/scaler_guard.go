@@ -18,6 +18,7 @@ import (
 const (
 	guardEvery = 5 * time.Minute  // between two reads of every listed machine's time
 	guardFresh = time.Minute      // how old a read may be right before a start
+	guardJump  = 6 * time.Hour    // a move further on is somebody's change, not a renewal
 	guardMoved = 40 * time.Minute // since the time last moved: one renewal of a loop of 15 minutes may fail, not two
 
 	stateGuard = "scaler_guard"
@@ -66,7 +67,8 @@ func (g guardSeen) next(clock string, now time.Time) guardSeen {
 	gap := now.Sub(g.Read)
 	switch {
 	case gap < 0 || gap > guardMoved, // the clock was set back, or nobody looked for too long
-		clock != g.Clock && due.Before(g.Due): // moved back by somebody
+		clock != g.Clock && due.Before(g.Due),          // moved back by somebody
+		clock != g.Clock && due.Sub(g.Due) > guardJump: // the same, to before now: so it is due tomorrow
 		out.Since, out.Moved = now, time.Time{}
 	case clock != g.Clock:
 		out.Moved = g.Read

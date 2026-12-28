@@ -310,6 +310,9 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 		text := "%s can't be read, so it is never %s: %s."
 		if !ok && r.Reason != guardWaiting { // that one ends by itself, or becomes guard_stale
 			why, ok = guardWords[r.Reason]
+			if r.Detail != "" {
+				why += " (" + r.Detail + ")"
+			}
 			text = "%s can't be %s: %s."
 		}
 		if !ok || r.MachineID == "" || odd[r.MachineID] || signIn && r.Reason == refusedAzure {
