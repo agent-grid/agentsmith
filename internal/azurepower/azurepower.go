@@ -62,6 +62,8 @@ const (
 	CodeRateLimited = "rate_limited"
 	// CodeConflict: the VM is in a state that does not allow it now.
 	CodeConflict = "conflict"
+	// CodeLocked: a read-only lock is on the VM or above it. Only of a stop.
+	CodeLocked = "locked"
 	// CodeUnavailable: no usable answer.
 	CodeUnavailable = "unavailable"
 	// CodeInvalid: not the resource id of one VM, so nothing was sent; or

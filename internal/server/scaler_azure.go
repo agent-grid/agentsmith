@@ -40,6 +40,7 @@ const (
 	azureNotFound    = azurepower.CodeNotFound
 	azureInvalid     = azurepower.CodeInvalid
 	azureUnavailable = azurepower.CodeUnavailable
+	azureLocked      = azurepower.CodeLocked
 )
 
 // machinePower reads, starts and deallocates one VM, named by its full resource

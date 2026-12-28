@@ -95,9 +95,14 @@ az role assignment create --assignee <client-id> --role "AgentSmith VM power" \
   --scope /subscriptions/<subscription-id>/resourceGroups/<group>/providers/Microsoft.Compute/virtualMachines/build-1
 ```
 
-The dashboard also reads the operation that a deallocate began, at `/subscriptions/<subscription-id>/providers/Microsoft.Compute/locations/<location>/operations/<id>`. Azure may refuse that with this role. Then the VM's power state decides, which is enough (when the read fails for another reason, the stop stays open until it works again); a stop that Azure gave up on just stays open until the VM is off. To allow it, assign a second role with only `Microsoft.Compute/locations/operations/read` on the subscription. This has not been tried against Azure yet.
+The dashboard also reads the operation that a deallocate began, at `/subscriptions/<subscription-id>/providers/Microsoft.Compute/locations/<location>/operations/<id>`. This role is enough for that (tried against Azure). If Azure refuses it all the same, or has no such record any more, the VM's power state decides; when the read fails for another reason, the stop stays open until it works again.
 
-Checked against Azure with a read-only run: the certificate sign-in is accepted, the read with instance view (`GET` on the VM with `$expand=instanceView`) works with this role, and a VM or resource group without the assignment is refused with `403 AuthorizationFailed`. Whether the read also works without the `instanceView/read` right has not been tried, and Microsoft's pages don't say; it is a read-only right, so it stays in the role. Start and deallocate have not been tried against Azure yet.
+Checked against Azure with a read-only run: the certificate sign-in is accepted, the read with instance view (`GET` on the VM with `$expand=instanceView`) works with this role, and a VM or resource group without the assignment is refused with `403 AuthorizationFailed`. Whether the read also works without the `instanceView/read` right has not been tried, and Microsoft's pages don't say; it is a read-only right, so it stays in the role. Start and deallocate work with it too, tried on a throwaway VM:
+
+- Azure accepts a deallocate also while the VM starts, while another deallocate is under way, and when the VM is off already.
+- The VM service repeats our request id, in what it accepts and in what it refuses (`OperationNotAllowed`, `NotFound`). Azure Resource Manager in front of it does not: `AuthorizationFailed`, `InvalidAuthenticationToken` and `ScopeLocked` (a read-only lock) come without it. The dashboard counts these three as refused too; any other refusal without the id leaves the stop open.
+
+`TestLive` in `internal/azurepower` asks these questions again. It is skipped unless its settings are given; use a throwaway VM only.
 
 Don't use `Virtual Machine Contributor`: it can also delete and reconfigure. A machine without the assignment can be listed in the settings, but the dashboard can't read it and so never stops or starts it.
 
@@ -119,6 +124,7 @@ The scaler checks jobs and runners again before stopping. If these checks take t
 | `forbidden` | Signed in, but the role is not assigned on this VM |
 | `not_found` | No VM with this resource id |
 | `conflict` | The VM is busy with another operation, or in a state that does not allow this one |
+| `locked` | A read-only lock is on the VM, its resource group or the subscription, so a stop is refused |
 | `rate_limited` | Azure asks for fewer requests |
 | `unavailable` | No usable answer from Azure. A start or stop may have happened all the same: the dashboard reads the VM to find out |
 | `invalid` | Not the full resource id of one VM (`/subscriptions/…/resourceGroups/…/providers/Microsoft.Compute/virtualMachines/…`), so nothing was sent; or Azure called the request itself wrong |
