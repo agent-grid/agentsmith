@@ -120,7 +120,15 @@ func TestIncompleteReadsAreSaid(t *testing.T) {
 		if err := e.s.Store.PutSetting(t.Context(), store.SettingBurst, burstDryRun()); err != nil {
 			t.Fatal(err)
 		}
-		if it := e.attn(mcp.KindQueueIncomplete)[0]; !strings.Contains(it.Summary, "half of a daily limit") {
+		if it := e.attn(mcp.KindQueueIncomplete)[0]; !strings.Contains(it.Summary, "would be kept for them only until half of a daily limit") {
+			t.Errorf("said %q", it.Summary)
+		}
+		b := burstDryRun()
+		b.Pools = nil // nothing is kept
+		if err := e.s.Store.PutSetting(t.Context(), store.SettingBurst, b); err != nil {
+			t.Fatal(err)
+		}
+		if it := e.attn(mcp.KindQueueIncomplete)[0]; strings.Contains(it.Summary, "On-demand") {
 			t.Errorf("said %q", it.Summary)
 		}
 		// The read is too old: the item for that says it.
@@ -158,5 +166,138 @@ func TestIncompleteReadsAreSaid(t *testing.T) {
 			t.Fatalf("the run is not named: %+v", e.status().Queue)
 		}
 		said(e, false, "the run is named")
+	})
+	// On a login the read runs every 120 s, so queue_read_stale is listed as
+	// info at the end of every cycle. An item that went away with it would come
+	// back as a new one each time.
+	t.Run("a login", func(t *testing.T) {
+		for kind, setUp := range map[string]func(*queueEnv){
+			mcp.KindQueueIncomplete: func(e *queueEnv) { e.cutLists(1) },
+			mcp.KindRunUnread: func(e *queueEnv) {
+				for i := range 6 {
+					e.hub.add("acme/web", int64(i+1), e.t0.Add(time.Second), "queued", selfHosted, "queued")
+				}
+				e.hub.edit(func() { e.hub.fail = func(p string) bool { return strings.HasSuffix(p, "/runs/1/jobs") } })
+			},
+		} {
+			e := queueTest(t, "acme/web")
+			setUp(e)
+			stale := 0
+			for m := 2; m <= 40; m += 2 {
+				if m%6 == 0 {
+					e.now = e.t0.Add(time.Duration(m)*time.Minute - time.Second)
+					e.full()
+				}
+				e.read(time.Duration(m) * time.Minute)
+				if got := e.status().Queue.IntervalS; got != 120 {
+					t.Fatalf("interval %d", got)
+				}
+				for _, after := range []time.Duration{5 * time.Second, 50 * time.Second, 85 * time.Second, 119 * time.Second} {
+					e.now = e.t0.Add(time.Duration(m)*time.Minute + after)
+					stale += len(e.attn(mcp.KindQueueReadStale))
+					for _, k := range []string{mcp.KindQueueIncomplete, mcp.KindRunUnread} {
+						want := 0
+						if k == kind && m >= 18 {
+							want = 1
+						}
+						if m == 14 || m == 16 { // 15 minutes are over within one of these cycles
+							continue
+						}
+						its := e.attn(k)
+						if len(its) != want {
+							t.Fatalf("%d min and %s: %s %+v, want %d", m, after, k, its, want)
+						}
+						if want == 1 && k == mcp.KindQueueIncomplete && !strings.Contains(its[0].Summary, "list of open runs is not read in full") {
+							t.Fatalf("%d min and %s: %q", m, after, its[0].Summary)
+						}
+					}
+				}
+			}
+			if stale < 15 { // else this proves nothing
+				t.Errorf("%s: queue_read_stale listed at the end of %d of 20 cycles", kind, stale)
+			}
+		}
+	})
+	// open is an environment with a row of 20 minutes.
+	open := func(t *testing.T) *queueEnv {
+		e := queueTest(t, "acme/web")
+		e.appPace()
+		e.cutLists(1)
+		reads(e, 1, 21)
+		said(e, true, "20 minutes")
+		return e
+	}
+	t.Run("a full sync gets what was missing", func(t *testing.T) {
+		e := queueTest(t, "acme/web")
+		e.appPace()
+		e.hub.add("acme/web", 1, e.t0.Add(time.Second), "queued", selfHosted, "queued")
+		e.hub.edit(func() { e.hub.fail = func(p string) bool { return strings.HasSuffix(p, "/runs/1/jobs") } })
+		for m := 1; m <= 3; m++ {
+			e.read(time.Duration(m) * time.Minute)
+		}
+		if e.status().Queue.IncompleteSince == nil {
+			t.Fatal("no row")
+		}
+		e.hub.edit(func() { e.hub.fail = nil })
+		e.now = e.now.Add(20 * time.Second)
+		e.full()
+		if q := e.status().Queue; e.holds() != "" || q.IncompleteSince != nil {
+			t.Errorf("held %q, queue %+v", e.holds(), q)
+		}
+	})
+	t.Run("a full sync that begins no row", func(t *testing.T) {
+		e := queueTest(t, "acme/web")
+		e.appPace()
+		e.read(time.Minute)
+		e.now = e.now.Add(2 * time.Minute) // the lists are too old by now
+		e.full()
+		if q := e.status().Queue; e.holds() == "" || q.IncompleteSince != nil {
+			t.Errorf("held %q, queue %+v", e.holds(), q)
+		}
+	})
+	t.Run("another credential", func(t *testing.T) {
+		e := open(t)
+		if err := e.s.Store.PutSecret(t.Context(), store.SecretGitHubToken, "asa_TESTTOKEN2"); err != nil {
+			t.Fatal(err)
+		}
+		e.now = e.now.Add(10 * time.Second)
+		e.full()
+		if q := e.status().Queue; q.NeverSynced || e.holds() == "" || q.IncompleteSince != nil {
+			t.Fatalf("held %q, queue %+v", e.holds(), q)
+		}
+		said(e, false, "the other credential's row")
+	})
+	t.Run("the server was off", func(t *testing.T) {
+		e := open(t)
+		e.now = e.now.Add(3 * time.Hour)
+		e.full()
+		if q := e.status().Queue; e.holds() == "" || q.IncompleteSince != nil {
+			t.Fatalf("held %q, queue %+v", e.holds(), q)
+		}
+		said(e, false, "after 3 hours without a read")
+	})
+	t.Run("the clock was set back", func(t *testing.T) {
+		e := open(t)
+		e.t0 = e.t0.Add(-time.Hour)
+		reads(e, 21, 22)
+		if q := e.status().Queue; q.IncompleteSince == nil || q.IncompleteSince.After(e.now) {
+			t.Fatalf("queue %+v", q)
+		}
+		said(e, false, "the time starts again")
+	})
+	t.Run("the sync has a problem of its own", func(t *testing.T) {
+		e := open(t)
+		var st api.GitHubStatus
+		if _, err := e.s.Store.GetState(t.Context(), "github_status", &st); err != nil {
+			t.Fatal(err)
+		}
+		st.LastError = "GitHub HTTP 403"
+		if err := e.s.Store.PutState(t.Context(), "github_status", st); err != nil {
+			t.Fatal(err)
+		}
+		if len(e.attn(mcp.KindGitHubSyncStale)) != 1 {
+			t.Fatal("not listed")
+		}
+		said(e, false, "github_sync_stale says it")
 	})
 }

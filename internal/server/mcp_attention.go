@@ -233,6 +233,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 	}
 	// A credential removed after a sync leaves the job data frozen; without
 	// any sync yet, GitHub is simply not set up.
+	syncSaid := false
 	if (cred.Source != api.SourceNone || status.LastSuccessAt != nil) && len(store.CanonicalJobRepos(settings.WatchedRepos)) > 0 {
 		code := ""
 		if status.LastError != "" {
@@ -243,6 +244,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 		}
 		// The rule jobs_frozen_since follows, so a frozen reply has its item.
 		if status.Stale || code == mcp.SyncErrRateLimited || code == mcp.SyncErrPermission || code == mcp.SyncErrAuth {
+			syncSaid = true
 			ev := mcp.Evidence{SyncError: code, PauseReason: status.PauseReason}
 			summary := "GitHub has not been polled successfully yet; job numbers are empty or stale."
 			if status.LastSuccessAt != nil {
@@ -283,8 +285,12 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 		// While the read is stale or paused that item says it, and every run is
 		// unread. While it fails, the runs are named too: GitHub may fail to give
 		// just their jobs, and the item for the read does not say which (#673).
+		// That a login's reads get too old before each next one is no such reason:
+		// an item that went away with it would come back as new in every cycle.
+		stale := queueReadStale(status, now)
+		overdue := stale != nil && stale.Severity != mcp.SeverityInfo
 		failing := status.Queue.Failed && status.Queue.PauseReason == "" && !status.Queue.NeverSynced
-		if status.Queue.RunsUnread > 0 && !s.Cfg.Demo && (failing || !store.QueueStale(status.Queue, now) && queueReadStale(status, now) == nil) {
+		if status.Queue.RunsUnread > 0 && !s.Cfg.Demo && (failing || status.Queue.ReadAt != nil && !status.Queue.NeverSynced && !overdue) {
 			unread, err := s.Store.UnreadRuns(ctx)
 			if err != nil {
 				return out, err
@@ -296,8 +302,10 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 				}
 			}
 		}
-		if it := queueIncomplete(status, settings.Burst.Mode, now); it != nil && !said && !s.Cfg.Demo {
-			add(*it)
+		if !syncSaid && !overdue && !said && !s.Cfg.Demo {
+			if it := queueIncomplete(status.Queue, settings.Burst, now); it != nil {
+				add(*it)
+			}
 		}
 	}
 
@@ -758,21 +766,25 @@ func runUnread(r store.UnreadRun, now time.Time) mcp.AttentionItem {
 }
 
 // queueIncomplete is the item for reads that succeed and leave something out
-// each time. nil while github_sync_stale or queue_read_stale says more.
-func queueIncomplete(status api.GitHubStatus, burst string, now time.Time) *mcp.AttentionItem {
-	q := status.Queue
-	if status.Stale || q.IncompleteSince == nil || now.Sub(*q.IncompleteSince) < attnQueueIncompleteAfter || queueReadStale(status, now) != nil {
+// each time. nil while queue_read_stale warns, which says more.
+func queueIncomplete(q *api.QueueRead, b api.BurstSettings, now time.Time) *mcp.AttentionItem {
+	if q.IncompleteSince == nil || now.Sub(*q.IncompleteSince) < attnQueueIncompleteAfter {
 		return nil
 	}
-	why := store.QueueHoldsStops(q, now)
-	if why == "" { // a full sync has read what was missing
-		return nil
-	}
+	// What the read left out, not how old it is by now: with a login's 120 s
+	// every read gets too old before the next one.
+	then := *q
+	then.Stale = false
+	why := cmp.Or(store.QueueHoldsStops(&then, *q.ReadAt), "the jobs of an open run, or a repository's list of open runs, were read too long ago")
 	it := mcp.AttentionItem{ID: mcp.KindQueueIncomplete, Kind: mcp.KindQueueIncomplete, Severity: mcp.SeverityWarning, Since: mcp.TimePtr(q.IncompleteSince),
 		Next: mcp.Next{Tool: "fleet_summary", Args: map[string]string{}}}
-	it.Summary = fmt.Sprintf("No read of the waiting jobs was complete for %s: %s. Jobs may wait that are not known, so no machine is stopped until a read is complete.", humanDur(now.Sub(*q.IncompleteSince)), why)
-	if burst != api.BurstOff {
-		it.Summary += " On-demand VMs are kept for them only until half of a daily limit is used."
+	it.Summary = fmt.Sprintf("No fast read of the waiting jobs was complete for %s: %s. Jobs may wait that are not known, so no machine is stopped until a read is complete.", humanDur(now.Sub(*q.IncompleteSince)), why)
+	if b.Mode != api.BurstOff && len(b.Pools) > 0 {
+		kept := "are"
+		if b.Mode == api.BurstDryRun {
+			kept = "would be"
+		}
+		it.Summary += " On-demand VMs " + kept + " kept for them only until half of a daily limit is used."
 	}
 	return &it
 }

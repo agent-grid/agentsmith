@@ -200,7 +200,7 @@ func (s *Server) fastRead(ctx context.Context, now time.Time) (time.Duration, er
 		return delay, err
 	}
 	s.queueWasRead(ctx, now, &q)
-	s.noteIncomplete(ctx, now, q)
+	s.noteIncomplete(ctx, now, true)
 	at := s.Now().UTC().Truncate(time.Second)
 	if err := s.recordQueueSample(ctx, at); err != nil && ctx.Err() == nil {
 		s.Log.Warn("could not record queue sample")
@@ -226,24 +226,30 @@ func (s *Server) queueWasRead(ctx context.Context, readAt time.Time, q *api.Queu
 	} else {
 		q.Failed, q.LastError, q.FailedSince = false, "", nil
 	}
+	// Nothing was read for so long, as with the server off: no row goes on over
+	// that.
+	if q.ReadAt != nil && readAt.Sub(*q.ReadAt) >= attnQueueIncompleteAfter {
+		q.IncompleteSince = nil
+	}
 	q.ReadAt = &readAt
 	if err := s.Store.SaveQueueRead(ctx, *q); err != nil && ctx.Err() == nil {
 		s.Log.Warn("could not store the queue read")
 	}
 }
 
-// noteIncomplete stores since when no fast read was complete. The read of q,
-// begun at readAt, is stored already: what it lacks is worked out from there.
-func (s *Server) noteIncomplete(ctx context.Context, readAt time.Time, q api.QueueRead) {
-	got, err := s.Store.QueueRead(ctx)
+// noteIncomplete stores since when no read was complete. The read that began at
+// readAt is stored already: what it lacks is worked out from there. Only a fast
+// read begins the row. A full sync ends it when it got what was missing.
+func (s *Server) noteIncomplete(ctx context.Context, readAt time.Time, fast bool) {
+	q, err := s.Store.QueueRead(ctx)
 	if err != nil {
 		return
 	}
 	since := q.IncompleteSince
 	switch {
-	case store.QueueHoldsStops(&got, s.Now()) == "":
+	case store.QueueHoldsStops(&q, s.Now()) == "":
 		since = nil
-	case since == nil || store.Ahead(*since, readAt): // or the clock was set back
+	case fast && (since == nil || store.Ahead(*since, readAt)): // or the clock was set back
 		since = &readAt
 	}
 	if since == q.IncompleteSince {
