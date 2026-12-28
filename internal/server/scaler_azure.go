@@ -21,6 +21,7 @@ type (
 	azurePowerState = azurepower.Power
 	azureStop       = azurepower.StopAnswer
 	azureOperation  = azurepower.OperationState
+	azureSchedule   = azurepower.Schedule
 )
 
 const (
@@ -47,9 +48,11 @@ const (
 // id. A nil error of Start means accepted, not done: Read says when it is. It
 // calls dispatched synchronously once at the first management POST, never for
 // sign-in or a failure before that POST. DeallocateOnce sends at most one
-// request, after look said yes; Operation says what became of it.
+// request, after look said yes; Operation says what became of it. Schedule only
+// reads when Azure itself turns the VM off.
 type machinePower interface {
 	Read(ctx context.Context, vmID string) (azureVM, error)
+	Schedule(ctx context.Context, vmID string) (azureSchedule, error)
 	Start(ctx context.Context, vmID string, dispatched func()) error
 	StartOnce(ctx context.Context, vmID, requestID string, look func() bool) azureStop
 	DeallocateOnce(ctx context.Context, vmID, requestID string, look func() bool) azureStop
@@ -169,6 +172,10 @@ func (s *Server) scalerGates(ctx context.Context, next api.ScalerSettings) error
 	for _, r := range rows {
 		names[r.ID] = r.DisplayName
 	}
+	aside, err := s.setAside(ctx, next.Machines) // once given back, its start checks it
+	if err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	type answer struct {
@@ -191,6 +198,16 @@ func (s *Server) scalerGates(ctx context.Context, next api.ScalerSettings) error
 				answers <- answer{i, no("azure_read", "Azure can't read %s: %s.", names[m.MachineID], powerCode(err))}
 			case vm.Power == vmUnknown:
 				answers <- answer{i, no("azure_read", "Azure does not say whether %s is on.", names[m.MachineID])}
+			case next.StartEnabled && next.GuardLeadS > 0 && !aside[m.MachineID]:
+				if why, detail := s.newStartGuard(power, m.AzureID, next).check(ctx); why != "" {
+					words := guardWords[why]
+					if detail != "" {
+						words += " (" + detail + ")"
+					}
+					answers <- answer{i, no("guard", "%s can't be started: %s.", names[m.MachineID], words)}
+					return
+				}
+				answers <- answer{i, nil}
 			default:
 				answers <- answer{i, nil}
 			}

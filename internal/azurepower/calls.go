@@ -19,9 +19,11 @@ const (
 	opRead op = iota
 	opStart
 	opDeallocate
+	opSchedule
 )
 
-// call is a request on one VM: its resource id, then suffix and query.
+// call is a request on one VM: its resource id, then suffix and query. That of
+// opSchedule goes to scheduleID instead.
 type call struct {
 	method, suffix, query string
 }
@@ -37,6 +39,7 @@ var calls = map[op]call{
 	opRead:       {http.MethodGet, "", "&$expand=instanceView"},
 	opStart:      {http.MethodPost, "/start", ""},
 	opDeallocate: {http.MethodPost, "/deallocate", ""},
+	opSchedule:   {http.MethodGet, "", ""},
 }
 
 // readPauses are the waits before a read is sent again: three sends at most.
@@ -54,6 +57,9 @@ func (c *Client) do(ctx context.Context, o op, vmID string, dst any, dispatched 
 		return &Error{Code: CodeCredential, Definite: true}
 	}
 	address := c.management + vmID + k.suffix + "?api-version=" + computeVersion + k.query
+	if o == opSchedule {
+		address = c.management + scheduleID(vmID) + "?api-version=" + scheduleVersion
+	}
 	if k.method != http.MethodGet {
 		return c.once(ctx, k.method, address, dst, dispatched)
 	}

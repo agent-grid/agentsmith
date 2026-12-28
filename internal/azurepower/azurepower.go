@@ -1,5 +1,5 @@
 // Package azurepower reads, starts and deallocates Azure VMs that already
-// exist: plain HTTPS to two hosts, no SDK. It signs in with a certificate.
+// exist, and reads when Azure itself turns one off: plain HTTPS to two hosts, no SDK. It signs in with a certificate.
 // It holds no policy and can't create, delete or change a VM; the caller
 // decides which VM and when (docs/azure-power.md).
 package azurepower
@@ -71,7 +71,7 @@ const (
 	CodeInvalid = "invalid"
 )
 
-// Error is every failure of Read, Start and Operation. It holds a fixed code
+// Error is every failure of Read, Schedule, Start and Operation. It holds a fixed code
 // and nothing of the request or the answer.
 type Error struct {
 	Code string

@@ -31,6 +31,7 @@ func TestCalls(t *testing.T) {
 		opRead:       {"GET", "", "&$expand=instanceView"},
 		opStart:      {"POST", "/start", ""},
 		opDeallocate: {"POST", "/deallocate", ""},
+		opSchedule:   {"GET", "", ""},
 	}
 	if !reflect.DeepEqual(calls, want) {
 		t.Fatalf("calls = %v, want %v", calls, want)

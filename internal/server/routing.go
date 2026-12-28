@@ -63,6 +63,9 @@ type routeRunner struct {
 	unknown string
 	// ghLabels are labels when GitHub gave them, else nil.
 	ghLabels []string
+	// renamed: the scaler's own read of the list has its name under another id
+	// (useList), so it may have registered again and its id says nothing.
+	renamed bool
 	// listed: GitHub's list of its scope has it, online and busy as it was then.
 	listed, ghOnline, ghBusy bool
 }

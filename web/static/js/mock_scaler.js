@@ -10,7 +10,7 @@ const NAMES = ['build-1', 'build-2', 'build-3', 'build-4'];
 const machineID = name => `m-scaler-${name.slice(-1)}`;
 
 export const SCALER_DEFAULT = { mode: 'off', stop_enabled: false, start_enabled: false, azure: { tenant_id: '', client_id: '', cert_file: '', key_file: '' },
-  machines: [], tag: '', wait_s: 120, idle_s: 600, max_on: 0, step: 2, hold_labels: [], min_on: [], assumed_start_s: 0 };
+  machines: [], tag: '', wait_s: 120, idle_s: 600, max_on: 0, step: 2, hold_labels: [], min_on: [], assumed_start_s: 0, guard_lead_s: 0 };
 
 const LISTED = { ...SCALER_DEFAULT, mode: 'dry_run', tag: 'autoscale=on', max_on: 3, hold_labels: ['keep-on'],
   azure: { tenant_id: ID, client_id: ID, cert_file: '/home/agentsmith/azure-power/cert.pem', key_file: '/home/agentsmith/azure-power/key.pem' },

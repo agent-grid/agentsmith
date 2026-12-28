@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/github"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
@@ -32,6 +33,12 @@ type scalerFixture struct {
 	uptime time.Duration // as the agents say; 0: they do not
 	cred   string        // what the runner lists were read with
 	drain  map[int]*api.DrainReport
+	// repoRunners: they are registered at acme/web itself, not at acme.
+	repoRunners bool
+	// noAccess: their group allows no watched repository.
+	noAccess bool
+	// managed: AgentSmith registered them, and the agents report this label.
+	managed string
 }
 
 func newScalerFixture(t *testing.T) *scalerFixture {
@@ -140,7 +147,10 @@ func (f *scalerFixture) beat() {
 		h := testHost(buildN(i))
 		h.OS, h.Arch = "linux", "amd64"
 		h.UptimeS = uint64(f.uptime / time.Second)
-		r := api.RunnerState{RootHash: strings.Repeat("abcdef0123456789"[i:i+1], 12), Name: buildN(i) + "-a", GitHubRunnerID: int64(101 + i), Scope: "acme", Listener: !f.down[i], Busy: f.agent[i]}
+		r := api.RunnerState{RootHash: strings.Repeat("abcdef0123456789"[i:i+1], 12), Name: buildN(i) + "-a", GitHubRunnerID: int64(101 + i), Scope: f.scope(), Listener: !f.down[i], Busy: f.agent[i]}
+		if f.managed != "" {
+			r.Managed, r.Labels = true, []string{f.managed}
+		}
 		if code, out := f.e.heartbeat(f.token[i], api.Heartbeat{SentAt: f.e.now().Add(-f.ahead), Host: h, RunnersOK: true, Runners: []api.RunnerState{r}, Drain: f.drain[i]}); code != http.StatusOK {
 			f.t.Fatalf("heartbeat: %d %s", code, out)
 		}
@@ -189,9 +199,43 @@ func (f *scalerFixture) queueState(q api.QueueRead) {
 	f.exec(`UPDATE runs SET jobs_read_at = MAX(COALESCE(jobs_read_at, 0), ?) WHERE jobs_synced_updated_at = updated_at`, q.ReadAt.Unix())
 }
 
+// scope is where the runners are registered.
+func (f *scalerFixture) scope() string {
+	if f.repoRunners {
+		return "acme/web"
+	}
+	return "acme"
+}
+
 func (f *scalerFixture) groups(at time.Time) {
 	f.t.Helper()
+	if f.repoRunners {
+		list := []github.Runner{}
+		for i, n := range f.names {
+			if n == "" {
+				continue
+			}
+			r := github.Runner{ID: int64(101 + i), Name: n, OS: "Linux", Status: map[bool]string{false: "offline", true: "online"}[f.runner[i].Online], Busy: f.runner[i].Busy}
+			for _, l := range f.labels[i] {
+				r.Labels = append(r.Labels, struct {
+					Name string `json:"name"`
+				}{l})
+			}
+			list = append(list, r)
+		}
+		f.exec(`DELETE FROM github_runner_groups`) // from before repoRunners was set
+		if err := f.e.st.SaveGitHubRunners(f.t.Context(), "acme/web", list, at); err != nil {
+			f.t.Fatal(err)
+		}
+		if err := f.e.st.PutState(f.t.Context(), runnerPollStatusKey+"acme/web", runnerPollStatus{CheckedAt: at}); err != nil {
+			f.t.Fatal(err)
+		}
+		return
+	}
 	g := store.RunnerGroup{ID: 7, Name: "ci", Repos: []string{"acme/web"}, Members: map[int64][]string{}, Names: map[int64]string{}, States: map[int64]store.RunnerState{}}
+	if f.noAccess {
+		g.Repos = []string{}
+	}
 	for i, n := range f.names {
 		if id := int64(101 + i); n != "" {
 			g.Members[id], g.Names[id], g.States[id] = f.labels[i], n, f.runner[i]
