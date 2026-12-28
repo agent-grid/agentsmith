@@ -479,15 +479,18 @@ const (
 	jobGone  jobState = iota // over, or it has a runner, or asks for something else
 	jobHeld                  // its run waits for a concurrency group or an approval
 	jobReady                 // it can be given to a runner right now
+	jobTaken                 // like jobGone, and a runner has it
 )
 
-// jobSaid is what GitHub said of a job. One that is gone is no demand until it is
+// jobSaid is what GitHub said of a job. One that is gone or taken is no demand until it is
 // on a list that was read later; one that is held only starts nothing until
 // then, and still holds back the one machine it needs. That it is ready serves
 // decisions for scalerAskAge.
 type jobSaid struct {
-	at    time.Time
-	state jobState
+	at       time.Time
+	state    jobState
+	got      time.Time // when the answer was there
+	requires string
 }
 
 // jobSaidReady: GitHub said within scalerAskAge that the job waits.
@@ -590,7 +593,7 @@ func (s *Server) askJob(ctx context.Context, client *github.Client, p waitPictur
 	s.scaler.actMu.Lock()
 	defer s.scaler.actMu.Unlock()
 	maps.DeleteFunc(s.scaler.said, func(_ int64, a jobSaid) bool { return at.Sub(a.at) > waitingHorizon })
-	s.scaler.said[id] = jobSaid{at, state}
+	s.scaler.said[id] = jobSaid{at, state, s.Now(), w.Requires}
 	return state, job, nil
 }
 

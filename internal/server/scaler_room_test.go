@@ -96,7 +96,7 @@ func TestScalerRoomHeldEvidence(t *testing.T) {
 	check := func(age time.Duration, earlier, want bool) {
 		t.Helper()
 		at := now.Add(-age)
-		s.scaler.said[id] = jobSaid{at, jobHeld}
+		s.scaler.said[id] = jobSaid{at: at, state: jobHeld}
 		for i := range p.queued {
 			if p.queued[i].ID == id {
 				p.queued[i].ReadAt, p.queued[i].EarlierRead = at, earlier
@@ -124,7 +124,7 @@ func TestScalerRoomHeldEvidence(t *testing.T) {
 	check(-at, false, true)
 	check(-at, true, false)
 	// A newer read of the queue has the job waiting again: the answer is over.
-	s.scaler.said[id] = jobSaid{now, jobHeld}
+	s.scaler.said[id] = jobSaid{at: now, state: jobHeld}
 	for i := range p.queued {
 		p.queued[i].ReadAt, p.queued[i].EarlierRead = now.Add(time.Second), false
 	}

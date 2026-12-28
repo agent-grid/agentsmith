@@ -998,7 +998,10 @@ func (s *Server) jobWaits(ctx context.Context, client *github.Client, repo strin
 	if job.ID != id || job.Status == "" {
 		return jobGone, errors.New("GitHub did not identify the waiting job and its status")
 	}
-	if job.Status != "queued" || job.RunnerID != nil && *job.RunnerID != 0 || job.RunnerName != "" {
+	switch given := job.RunnerID != nil && *job.RunnerID != 0 || job.RunnerName != ""; {
+	case job.Status == "in_progress", job.Status == "queued" && given:
+		return jobTaken, nil
+	case job.Status != "queued":
 		return jobGone, nil
 	}
 	if job.RunID <= 0 || len(job.Labels) == 0 || newNeed(repo, job.Labels).String() != requires {

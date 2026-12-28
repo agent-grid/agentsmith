@@ -74,6 +74,7 @@ type scalerLast struct {
 	Excluded        map[string][]string           `json:"excluded_routes,omitempty"`
 	HandsOffVersion int64                         `json:"hands_off_version,omitempty"`
 	Misses          map[int64]scaler.ListenerMiss `json:"listener_misses,omitempty"`
+	Returned        map[int64]bool                `json:"listener_returned,omitempty"`
 	Routes          scaler.RouteFacts             `json:"listener_routes,omitempty"`
 	At              time.Time                     `json:"at"`
 	Stale           bool                          `json:"stale"`
@@ -176,7 +177,7 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 	}
 
 	next := scalerLast{Excluded: in.ExcludedRoutes(), HandsOffVersion: in.HandsOffVersion, At: now.UTC(), Stale: d.Stale, On: d.On, USDToday: in.Spend.USD, DryRunUSD: in.DryRunUSD, ClockBackAt: last.ClockBackAt, USDLimit: settings.VMLimit.USDPerDay,
-		Misses: d.Misses, Routes: in.Routes, LastOnRules: lastOnRules(settings.Scaler),
+		Misses: d.Misses, Returned: d.Returned, Routes: in.Routes, LastOnRules: lastOnRules(settings.Scaler),
 		NoPrice: nonNil(in.Spend.NoPrice), NotRecorded: nonNil(in.Spend.NotRecorded),
 		Machines: []api.ScalerMachineStatus{}, Refusals: []api.ScalerRefusal{}, OnSince: onSince,
 		Ready: readySince(last, now, in.Stale, p.queued), WrongPool: []api.ScalerWrongPool{}}
@@ -397,7 +398,7 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 	in = scaler.Input{Now: now, Stale: p.queue.Stale, StopsHeld: p.stopsHeld(now), Settings: scaler.Settings{
 		Starts: set.StartEnabled, Stops: set.StopEnabled, Wait: second(set.WaitS), Idle: second(set.IdleS), StartTime: second(set.AssumedStart),
 		MaxOn: set.MaxOn, Step: set.Step, MaxUSDPerDay: settings.VMLimit.USDPerDay, MinOn: map[string]int{}}}
-	in.Misses = last.Misses
+	in.Misses, in.Returned = last.Misses, last.Returned
 	needs := map[string]need{}
 	ambiguous := map[string]bool{}
 	add := func(n need) string {
@@ -412,6 +413,11 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 	}
 	ready := readySince(last, now, in.Stale, p.queued)
 	said := s.jobsSaid()
+	for _, a := range said {
+		if a.state == jobTaken && !a.got.After(s.Now()) { // later than now: the clock was set back
+			in.Taken = append(in.Taken, scaler.Taken{Requires: a.requires, At: a.got})
+		}
+	}
 	roomUncertain := p.read == nil || p.readDown()
 	var oldest time.Time
 	since := map[string]time.Time{}

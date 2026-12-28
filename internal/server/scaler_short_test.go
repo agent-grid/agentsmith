@@ -270,3 +270,83 @@ func TestReleasedStartWithOneOfTwoRunners(t *testing.T) {
 		})
 	}
 }
+
+// The runner had the first job, and is offline from before the deadline on. It
+// was back, so the start did not fail, also when the server restarted since.
+func TestStartWhoseRunnerWasBack(t *testing.T) {
+	for name, off := range map[string]bool{"decisions": false, "mode off": true} {
+		t.Run(name, func(t *testing.T) {
+			shared := func(s *api.ScalerSettings) { s.Machines[0].LinuxWakeLabels = []string{"size-s"} }
+			l, first, second := halfBack(t, shared)
+			l.minute()
+			l.exec(`UPDATE jobs SET status = 'completed', conclusion = 'success', completed_at = ? WHERE id = ?`, l.e.now().Unix(), first)
+			l.hub(func() { l.agent[0], l.runner[0].Busy, l.runner[0].Online = false, false, false })
+			l.minute()
+			if a := l.auto()[0]; a.EndedAt != nil {
+				t.Fatalf("over before the deadline: %+v", a)
+			}
+			l.restart()
+			want, why := scaler.EndOn, scaler.ErrShort
+			if off {
+				l.set(func(s *api.ScalerSettings) { l.liveSet(s); shared(s); s.Mode = api.ScalerOff })
+				want, why = scaler.EndDone, ""
+			}
+			for range 12 {
+				l.minute()
+			}
+			rows := l.auto()
+			if a := rows[0]; a.Ended != want || a.Error != why || slices.Contains(a.Takes, strconv.FormatInt(second, 10)) != off {
+				t.Errorf("start %+v", a)
+			}
+			if off {
+				l.wantSent("start 1")
+			} else {
+				l.wantSent("start 1", "start 2")
+			}
+		})
+	}
+}
+
+// Only GitHub's answer that a runner has the job reserves a runner, from when
+// the answer was there.
+func TestJobTakenByItsAnswer(t *testing.T) {
+	for state, want := range map[string]bool{"in_progress": true, "queued": false, "completed": false} {
+		l := idling(t)
+		id := l.job("queued", "", time.Hour)
+		l.hub(func() { l.gh.job[id] = state })
+		settings, err := l.e.st.Settings(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		input := func() scaler.Input {
+			t.Helper()
+			p, err := l.e.srv.waitingPicture(t.Context(), l.e.now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			in, err := l.e.srv.scalerInput(t.Context(), l.e.now(), p, settings, scalerLast{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return in
+		}
+		in := input()
+		i := slices.IndexFunc(in.Demand, func(w scaler.Demand) bool { return w.ID == strconv.FormatInt(id, 10) })
+		p, err := l.e.srv.waitingPicture(t.Context(), l.e.now())
+		if err != nil || i < 0 {
+			t.Fatal(err, in.Demand)
+		}
+		client, _ := l.e.srv.scalerClient(t.Context())
+		if _, _, err := l.e.srv.askJob(t.Context(), client, p, in.Demand[i]); err != nil {
+			t.Fatal(err)
+		}
+		got := input().Taken
+		if want != (len(got) == 1) || want && (got[0].Requires != in.Demand[i].Requires || !got[0].At.Equal(l.e.now())) {
+			t.Errorf("%s: %+v", state, got)
+		}
+		l.e.advance(-time.Hour) // the clock is set back: the answer is from later than now
+		if got := input().Taken; len(got) != 0 {
+			t.Errorf("%s: an answer from the future counts: %+v", state, got)
+		}
+	}
+}
