@@ -106,6 +106,15 @@ func TestHandsoffRoute(t *testing.T) {
 	m.Covers = []string{"other"}
 	in := Input{Now: t0, Settings: rules(), HandsOffVersion: 1, Machines: []Machine{off("reserved", 1), m}, Demand: []Demand{waits("1", time.Hour)}}
 	in.Machines[0].HandsOff = true
+	// With starts disabled the last runner for "other" still has to
+	// stay on. Only remove the pool-wide wait, never that safety check.
+	if r := Recheck(in, m.ID, true, ""); r.Reason != LastOn || r.Requires != "other" {
+		t.Fatalf("last runner lost its protection: %+v", r)
+	}
+	in.Settings.Starts, in.Settings.Stops = true, true
+	if r := Recheck(in, m.ID, true, ""); r.Reason != "" {
+		t.Fatalf("unrelated runner still held: %+v", r)
+	}
 	if a := Decide(in).Actions; len(a) != 1 || !a[0].Stop || a[0].Machine != "unrelated" {
 		t.Fatal(a)
 	}
@@ -115,5 +124,8 @@ func TestHandsoffRoute(t *testing.T) {
 	in.Machines = append(in.Machines, off("alternative", 3))
 	if !in.LongWait(in.Demand[0]) || len(in.ExcludedRoutes()) != 0 {
 		t.Fatal(in.ExcludedRoutes())
+	}
+	if r := Recheck(in, m.ID, true, ""); r.Reason != WorkWaits {
+		t.Fatalf("ordinary route should hold stops again: %+v", r)
 	}
 }

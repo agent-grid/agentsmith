@@ -306,8 +306,17 @@ func TestHandsoffSettle(t *testing.T) {
 		l.inventory()
 		l.az.set(func() { l.az.operation = ref; l.az.quiet = true; l.az.state = azureOperationOpen })
 		l.minute()
-		row := l.auto()[0]
 		ctx := t.Context()
+		// Request ids belong to the local receipt. The dashboard omits
+		// them, so using its row here would test only an empty id.
+		receipt, err := l.e.st.ReadHandsOff(ctx)
+		if err != nil || len(receipt.Starts) != 1 || receipt.Starts[0].RequestID == "" {
+			t.Fatalf("missing local request: %v %+v", err, receipt.Starts)
+		}
+		row := receipt.Starts[0]
+		if l.auto()[0].RequestID != "" {
+			t.Fatal("dashboard leaked the request id")
+		}
 		settle := func(apply bool) error { return settleStart(ctx, l.e.st, l.az, row.RequestID, l.e.now(), apply) }
 		if settle(true) == nil {
 			t.Fatal("early")
