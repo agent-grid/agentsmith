@@ -114,7 +114,11 @@ func TestMachineTimingViews(t *testing.T) {
 	if r := history()[4]; !r.CancelledWaiting || r.WaitS == nil || *r.WaitS != 980 {
 		t.Fatalf("cancelled while queued: %+v", r)
 	}
-	exec("UPDATE jobs SET completed_at=created_at WHERE id=1")
+	exec("UPDATE jobs SET released_at=? WHERE id=1", sent.Unix()+50)
+	if r := history()[4]; !r.CancelledWaiting || r.WaitS == nil || *r.WaitS != 30 {
+		t.Fatalf("let go, then cancelled while queued: %+v", r)
+	}
+	exec("UPDATE jobs SET completed_at=created_at,released_at=NULL WHERE id=1")
 	if r := history()[4]; r.WaitS != nil {
 		t.Fatalf("no wait recorded: %+v", r)
 	}

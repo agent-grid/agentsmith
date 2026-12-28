@@ -24,7 +24,7 @@ type Capability struct {
 	// are there for their unknown labels. They are never in Runners.
 	PossibleUnknown, PossibleUnknownBusy int
 	// Waiting jobs ask for the set now; Oldest is when the oldest of them
-	// was created (zero with none).
+	// began to wait (zero with none).
 	Waiting int
 	Oldest  time.Time
 	// WaitingRunners are the Runners able to serve a repo whose jobs wait:

@@ -191,7 +191,11 @@ type jobReader interface {
 }
 
 func queryJobs(ctx context.Context, db jobReader, q JobQuery, rules []api.ProviderRule, fresh freshness, outside bool) ([]JobRecord, error) {
-	out, err := queryJobRows(ctx, db, q, rules, fresh, outside, false)
+	out, err := []JobRecord{}, error(nil)
+	// A page that goes on from a job let go has read all the others.
+	if !q.LetGo || q.openOnly() || q.CursorTime.IsZero() || !q.CursorTime.Before(q.From.Truncate(time.Second)) {
+		out, err = queryJobRows(ctx, db, q, rules, fresh, outside, false)
+	}
 	if err != nil || !q.LetGo || q.From.IsZero() || q.openOnly() || q.CompletedNewestFirst || !q.StartedFrom.IsZero() || q.Limit > 0 && len(out) >= q.Limit {
 		return out, err
 	}
