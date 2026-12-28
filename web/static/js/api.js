@@ -19,6 +19,8 @@ const MOCK_KEY = 'agentsmith.mock';
 // created: Settings opens on Create token's Created view;
 // costs: made-up prices, mock_costs.js;
 // scaleroff to scalerfail: the states of the scaler's Settings card, mock_scaler.js;
+// alarms, alarmsgroup, alarmsfail: Settings → Alarms set up, looking for the
+// group, and with a check that failed, mock_alarms.js;
 // burston to burstfail: the states of the on-demand VMs, mock_burst.js;
 // windows: the fleet plus a Windows machine, which has no load average;
 // ownrunners: every job without an agent ran on the operator's own runners;
@@ -200,6 +202,12 @@ export const api = {
   // used to register runners).
   setToken: (token, kind = 'poll') => call('PUT', `/api/ui/settings/github-token${qs({ kind })}`, { token, kind }),
   clearToken: (kind = 'poll', password = '') => call('DELETE', `/api/ui/settings/github-token${qs({ kind })}`, { password }),
+  // Alarms (SPEC.md §3.11): every answer is the AlarmStatus.
+  alarms: () => call('GET', '/api/ui/alarms'),
+  setAlarmToken: token => call('PUT', '/api/ui/alarms/token', { token }),
+  removeAlarmToken: password => call('DELETE', '/api/ui/alarms/token', { password }),
+  openAlarmGroup: () => call('POST', '/api/ui/alarms/group', {}),
+  testAlarms: () => call('POST', '/api/ui/alarms/test', {}),
   createJoinToken: req => call('POST', '/api/ui/join-tokens', req),
   joinTokenStatus: id => call('GET', `/api/ui/join-tokens/${encodeURIComponent(id)}`),
   revokeJoinToken: id => call('DELETE', `/api/ui/join-tokens/${encodeURIComponent(id)}`, {}),

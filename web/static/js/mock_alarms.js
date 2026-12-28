@@ -1,0 +1,29 @@
+// Settings → Alarms without a server: ?mock=alarms is set up, alarmsgroup waits
+// for the group, alarmsfail has a check that failed. Elsewhere it starts empty,
+// and a group is found after two looks.
+const FAKE = 'https://t.me/example_alarms_bot?startgroup=MOCKCODENOTREAL0000000000';
+const at = ms => new Date(Date.now() + ms).toISOString();
+let st = null, looks = 0;
+
+export function alarms(method, path, body, scenario, refuse) {
+  st ||= scenario.startsWith('alarms') ? { available: true, missing: '', bot: 'example_alarms_bot', group: 'CI alarms', last_sent_at: at(-3600e3), last_check: { at: at(-240e3), problem: '' } }
+    : { available: true, missing: 'token' };
+  if (scenario === 'alarmsgroup' && !looks++) Object.assign(st, { missing: 'group', group: '', last_sent_at: undefined, last_check: undefined, setup: { link: FAKE, expires_at: at(540e3) } });
+  if (scenario === 'alarmsfail') st.last_check = { at: at(-240e3), problem: 'group' };
+  const route = `${method} ${path.replace('/api/ui/alarms', '')}`;
+  if (route === 'PUT /token') {
+    if (!/^\d{5,20}:[\w-]{20,}$/.test((body.token || '').trim())) refuse(400, 'bad_request', 'That is not a bot token. Copy only the token from @BotFather\'s message.');
+    st = { available: true, missing: 'group', bot: 'example_alarms_bot' };
+  } else if (route === 'DELETE /token') {
+    if (!body.password || body.password === 'wrong') refuse(401, 'wrong_password', 'Wrong admin password.');
+    st = { available: true, missing: 'token' };
+  } else if (route === 'POST /group') {
+    looks = 0;
+    st.setup = { link: FAKE, expires_at: at(600e3) };
+  } else if (route === 'POST /test') {
+    Object.assign(st, { missing: '', last_sent_at: at(0), last_check: { at: at(0), problem: '' } });
+  } else if (st.setup && scenario !== 'alarmsgroup' && ++looks > 1) {
+    st = { available: true, missing: 'test', bot: st.bot, group: 'CI alarms', last_check: { at: at(0), problem: '' } };
+  }
+  return structuredClone(st);
+}

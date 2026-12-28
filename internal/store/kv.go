@@ -21,6 +21,8 @@ const (
 	// SecretGitHubTokenURL is the credential sent to server.json's
 	// github_token_url, never to GitHub.
 	SecretGitHubTokenURL = "github_token_url_credential"
+	// SecretTelegram is the bot's token of the channel for alarms (SPEC.md §3.11).
+	SecretTelegram = "telegram_bot_token"
 )
 
 // Setting keys. The value of each is JSON.
@@ -44,6 +46,7 @@ const (
 	SettingVMLimit                  = "vm_limit"              // api.VMLimit
 	SettingScaler                   = "scaler"                // api.ScalerSettings
 	SettingMCPOperate               = "mcp_operate"           // bool, defaults to false
+	SettingAlarms                   = "alarms"                // the server's alarmSettings
 	SettingAdminPassword            = "admin_password_bcrypt" // string (a hash, not a secret value)
 	// SettingGitHubAppCandidate is a GitHub App Client ID pasted in Settings
 	// and not yet connected (public identifiers only, never a secret).

@@ -1,0 +1,36 @@
+package api
+
+import "time"
+
+// The channel for alarms (SPEC.md §3.11).
+
+// AlarmStatus is the answer of every /api/ui/alarms request. It never holds the
+// token or the address of the group.
+type AlarmStatus struct {
+	Available bool `json:"available"` // false: a demo or development server, which never sends
+	// Missing is the one thing to do next: token, group or test; "" when nothing is.
+	Missing string      `json:"missing"`
+	Bot     string      `json:"bot,omitempty"`
+	Group   string      `json:"group,omitempty"`
+	Setup   *AlarmSetup `json:"setup,omitempty"` // while a group is looked for
+	// LastCheck asks every 10 minutes, without posting, whether a message could
+	// be sent. LastSentAt is the last confirmed message, LastFailure a later one
+	// that was not confirmed.
+	LastCheck   *AlarmResult `json:"last_check,omitempty"`
+	LastSentAt  *time.Time   `json:"last_sent_at,omitempty"`
+	LastFailure *AlarmResult `json:"last_failure,omitempty"`
+}
+
+// AlarmSetup is the search for a group. Link holds the one-time code.
+type AlarmSetup struct {
+	Link      string    `json:"link"`
+	ExpiresAt time.Time `json:"expires_at"`
+	Problem   string    `json:"problem,omitempty"` // as AlarmResult's
+}
+
+// AlarmResult is how a check or a message ended. Problem is "" when it worked,
+// else token, group, no_write, busy, wait, refused, unreachable or unclear.
+type AlarmResult struct {
+	At      time.Time `json:"at"`
+	Problem string    `json:"problem"`
+}

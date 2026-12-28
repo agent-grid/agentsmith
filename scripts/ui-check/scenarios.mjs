@@ -462,6 +462,49 @@ export const SCENARIOS = [
     await env.shot('import');
   } },
 
+  // Alarms: the three steps from nothing to a confirmed test message, each with
+  // what the card says after it, and the two states that are not a step.
+  { name: 'alarms', views: VIEWS, async run(page, env) {
+    const SAID = '#alarms-said', NEXT = '#alarms-next';
+    await settings(page, '1');
+    const shot = async name => {
+      await page.check();
+      await page.run(() => document.querySelector('#alarms').scrollIntoView({ block: 'start' }));
+      await env.shot(name);
+    };
+    await page.see('#alarms-not-yet', 'No alarms are sent yet.');
+    await page.see(NEXT, 'Next: the bot.');
+    await shot('start');
+    await page.click('#alarms-token');
+    await page.type(`1234567890:${'OBVIOUSLY-FAKE-'.repeat(2)}`);
+    await page.click('#alarms-save');
+    await page.see(SAID, 'Telegram knows this token.');
+    await page.see(NEXT, 'Next: the group.');
+    await shot('bot');
+    await page.click('#alarms-group');
+    await page.see('#alarms-link', 'Open Telegram');
+    await page.see(SAID, 'The group is “CI alarms”.');
+    await page.see(NEXT, 'Next: the test message.');
+    await shot('group');
+    await page.click('#alarms-test');
+    await page.see(SAID, 'Telegram confirmed the message.');
+    await page.see(NEXT, 'Telegram is set up.');
+    await shot('tested');
+    await page.click('#alarms-remove');
+    await page.see(DIALOG, 'The server forgets the token and the group.');
+    await page.type('demo');
+    await page.press('Enter', 13);
+    await page.see(SAID, 'To end it, send /revoke to @BotFather.');
+    await page.see(NEXT, 'Next: the bot.');
+  } },
+  ...[['alarmsgroup', '#alarms-link', 'Open Telegram'], ['alarmsfail', '#alarms-check', 'The bot isn\'t in the group']].map(([mock, part, words]) => ({ name: `alarms-${mock}`, views: only('desktop-light'), async run(page, env) {
+    await settings(page, mock);
+    await page.see(part, words);
+    await page.check();
+    await page.run(() => document.querySelector('#alarms').scrollIntoView({ block: 'start' }));
+    await env.shot('settings');
+  } })),
+
   // The dry run on the Overview is one line at its end, which leads to the panel.
   { name: 'overview-dry-run', views: VIEWS, async run(page, env) {
     await page.goto('/?mock=burst#/overview');

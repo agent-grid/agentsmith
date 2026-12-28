@@ -9,6 +9,7 @@ import { mockDemand } from './mock_demand.js';
 import { timingSummary, timingRows } from './mock_timing.js';
 import { COST_SETTINGS, costs, cloudCosts, putBill, seedBill } from './mock_costs.js';
 import { ApiError, OPERATE_TOOLS } from './api.js';
+import { alarms } from './mock_alarms.js';
 import { scalerLimit, scalerPatch, scalerSettings, scalerStatus } from './mock_scaler.js';
 import { fmtDur } from './dom.js'; // hint text uses the UI's duration format
 import { TS_SUFFIX } from './reach.js';
@@ -2747,6 +2748,7 @@ export async function handle(method, path, body, mode) {
   if (route === 'GET /api/ui/settings') return getSettings();
   const refuse = (status, code, msg) => { throw new ApiError(status, code, msg); };
   if (route === 'GET /api/ui/scaler') return scalerStatus(state.cur.scaler || scalerSettings(''), SCENARIO, state.cur.vm_limit || scalerLimit(''), Date.now(), refuse);
+  if (p.startsWith('/api/ui/alarms')) return alarms(method, p, body, SCENARIO, refuse);
   if (p.startsWith('/api/ui/burst')) state.burst ||= burstScene(SCENARIO, Date.now());
   if (route === 'GET /api/ui/burst') {
     if (SCENARIO === 'burstfail') throw new ApiError(500, 'internal', 'internal error');
