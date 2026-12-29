@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -51,19 +52,25 @@ func (s *Server) handleAlarms(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) alarmStatus(ctx context.Context) (api.AlarmStatus, error) {
-	// Without the lock, which is held while Telegram is asked.
+	// Without mu, which is held while Telegram is asked.
+	s.alarms.shown.RLock()
+	x := s.alarms.setup.Load()
 	set, st, token, _, err := s.alarmConfig(ctx)
+	s.alarms.shown.RUnlock()
 	if err != nil {
 		return api.AlarmStatus{}, err
 	}
 	out := api.AlarmStatus{Available: !s.alarmsOff(), Enabled: set.Enabled, Missing: alarmMissing(set, st, token), LastLookAt: s.alarms.lookAt.Load(), Machines: []api.AlarmMachine{}, Bot: set.Bot, Group: set.Group, Public: st.Public, LastCheck: st.Check, LastFailure: st.Failure}
+	if !st.GroupAt.IsZero() {
+		out.GroupAt = &st.GroupAt
+	}
 	if !st.MovedAt.IsZero() {
 		out.MovedAt = &st.MovedAt
 	}
 	if !st.SentAt.IsZero() {
 		out.LastSentAt = &st.SentAt
 	}
-	if x := s.alarms.setup.Load(); x != nil {
+	if x != nil {
 		out.Setup = &api.AlarmSetup{ExpiresAt: x.expires, Problem: x.problem}
 		if !x.ended && s.Now().Before(x.expires) {
 			out.Setup.Link = telegram.GroupLink(set.Bot, x.code)
@@ -170,24 +177,34 @@ func (s *Server) patchAlarms(w http.ResponseWriter, r *http.Request) bool {
 	})
 }
 
-const alarmExpired = "expired"
+const (
+	alarmExpired = "expired"
+	alarmUnsaved = "unsaved" // the server's own write failed
+)
 
 // changeAlarms reads the settings, lets f change them and stores them, all or
 // nothing. It answers the request itself when that fails.
 func (s *Server) changeAlarms(w http.ResponseWriter, r *http.Request, f func(set *alarmSettings, st *alarmChannelState, token *string) error) bool {
 	s.alarms.mu.Lock()
 	defer s.alarms.mu.Unlock()
-	link := s.alarms.setup.Load()
-	set, st, token, _, err := s.alarmConfig(r.Context())
-	was := set.Enabled
-	if err == nil {
-		err = f(&set, &st, &token)
-	}
-	if err == nil {
-		err = s.Store.PutAlarmChannel(r.Context(), token, set, st, set.Enabled != was)
-	}
+	err := func() error {
+		s.alarms.shown.Lock()
+		defer s.alarms.shown.Unlock()
+		link := s.alarms.setup.Load()
+		set, st, token, _, err := s.alarmConfig(r.Context())
+		was := set.Enabled
+		if err == nil {
+			err = f(&set, &st, &token)
+		}
+		if err == nil {
+			err = s.Store.PutAlarmChannel(r.Context(), token, set, st, set.Enabled != was)
+		}
+		if err != nil {
+			s.alarms.setup.Store(link)
+		}
+		return err
+	}()
 	if err != nil {
-		s.alarms.setup.Store(link)
 		s.writeInputOrInternal(w, r, err)
 	}
 	return err == nil
@@ -374,13 +391,19 @@ func (s *Server) findAlarmGroup(ctx context.Context) bool {
 	}
 	var address, title string
 	c := telegram.New(token, a.rt)
-	address, title, x.offset, err = c.FindGroup(ctx, set.Bot, x.code, x.offset)
+	find, stop := context.WithTimeout(ctx, x.expires.Sub(s.Now()))
+	address, title, x.offset, err = c.FindGroup(find, set.Bot, x.code, x.offset)
+	stop()
 	p := telegram.ProblemOf(err)
 	x.problem = string(p)
 	var e *telegram.Error
 	if errors.As(err, &e) && e.RetryAfter > 0 {
 		st.Until = s.Now().UTC().Add(e.RetryAfter)
 		s.logAlarms(ctx, "store the state", s.Store.PutState(ctx, store.StateAlarms, st))
+	}
+	if !s.Now().Before(x.expires) { // also with a group: the answer came too late
+		x.ended, x.problem = true, alarmExpired
+		return false
 	}
 	if p == telegram.Channel || p == telegram.Seen {
 		x.ended = true // others may know the code now
@@ -390,12 +413,16 @@ func (s *Server) findAlarmGroup(ctx context.Context) bool {
 		return true
 	}
 	set.Address, set.Group = address, clipRunes(mcp.Clean(title), 60)
-	st = alarmChannelState{Summary: true}
-	err = s.Store.PutAlarmChannel(ctx, token, set, st, true)
-	a.setup.Store(nil) // the code is used up
+	st = alarmChannelState{Summary: true, GroupAt: s.Now().UTC()}
+	var after *alarmSetup // none: the code is used up
+	a.shown.Lock()
+	if err = s.Store.PutAlarmChannel(ctx, token, set, st, true); err != nil {
+		after = &alarmSetup{expires: x.expires, ended: true, problem: alarmUnsaved}
+	}
+	a.setup.Store(after)
+	a.shown.Unlock()
 	if err != nil {
 		s.logAlarms(ctx, "store the group", err)
-		a.setup.Store(&alarmSetup{expires: x.expires, ended: true, problem: string(telegram.Unclear)})
 		return false
 	}
 	s.Log.Info("alarm group set")
@@ -411,6 +438,11 @@ func clipRunes(s string, n int) string {
 }
 
 func (s *Server) testAlarms(w http.ResponseWriter, r *http.Request) bool {
+	// Only once the body is read does the server notice that the browser left.
+	if _, err := io.Copy(io.Discard, http.MaxBytesReader(w, r.Body, maxJSONBody)); err != nil {
+		badRequest(w, "The request could not be read.")
+		return false
+	}
 	s.alarms.mu.Lock()
 	defer s.alarms.mu.Unlock()
 	if r.Context().Err() != nil {

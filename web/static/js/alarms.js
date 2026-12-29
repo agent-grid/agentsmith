@@ -1,5 +1,6 @@
 // Settings → Alarms (SPEC.md §3.11): the Telegram bot and the group that alarms
-// go to, in three steps, the switch, and the machines' names in messages. It names the one thing that is still missing.
+// go to, in three steps, the switch, and the machines' names in messages. It
+// names the one thing that is still missing.
 import { h } from './dom.js';
 import { api } from './api.js';
 import { clock, clockOrStamp } from './clock.js';
@@ -14,6 +15,7 @@ const PROBLEM = {
   channel: 'The code was posted in a channel, where others can read it, so the link has ended. The alarms need a group: make a new link and choose one.',
   seen: 'The code was posted in another place than the link puts it, so the link has ended. Make a new one.',
   expired: 'The link has expired. Make a new one.',
+  unsaved: 'The group was found, but the server couldn\'t save it. Make a new link.',
   busy: 'Another program reads this bot\'s messages. Stop it, or use another bot.',
   wait: 'Telegram asked for a pause. Try again in a few minutes.',
   refused: 'Telegram refused it. Add the bot to the group again.',
@@ -25,7 +27,7 @@ const why = code => PROBLEM[code] || PROBLEM.unclear;
 const MISSING = { // next to do
   token: 'Next: the bot.', group: 'Next: the group.', check: 'The group isn\'t confirmed. The last check below says why.', unchecked: 'The group isn\'t confirmed yet.', untold: 'The last message wasn\'t confirmed.',
   test: 'Next: the test message.', enable: 'Next: switch the alarms on.', '': 'Alarms go to the group.' };
-const AGAIN = 'Asked again so a signed-in browser alone cannot turn the alarms away.';
+const AGAIN = 'Asked again so that nobody at a signed-in browser can send the alarms somewhere else.';
 const POLL_MS = 3000; // while a group is looked for or not checked yet
 const IDLE_MS = 60000; // a check that fails later must show
 
@@ -87,7 +89,7 @@ export function alarmsCard(ctx) {
   }
 
   function groupStep() {
-    const waiting = () => ['', 'Waiting for the group.'], ended = st.setup && !st.setup.link;
+    const waiting = () => ['', 'Waiting for the group.'], ended = st.setup && !st.setup.link && !st.group; // with a group, look says it once
     const open = primary => button('alarms-group', ended ? 'New link' : st.group && st.missing !== 'check' ? 'Choose another group' : 'Add to a group', e => (!st.group ? act(waiting, () => api.openAlarmGroup())
       : act(waiting, async () => (await confirmPassword({ ctx, opener: e.currentTarget, confirmLabel: 'Make a link', detail: `Messages go to the group that is chosen with the link, and no longer to “${st.group}”.`, why: AGAIN, action: api.openAlarmGroup }))?.value, '')), primary);
     const end = ended ? h('div', { class: 'msg err', id: 'alarms-ended' }, why(st.setup.problem)) : null;
@@ -111,8 +113,10 @@ export function alarmsCard(ctx) {
 
   function testStep() {
     if (st.missing === 'token' || st.missing === 'group') return step(3, 'Test message', false);
+    // The check asks for less than a message needs: don't send people in circles.
+    const reason = p => (p === 'refused' && st.last_check?.problem === '' ? 'Telegram refused the message, though the bot is in the group and may write. Try again later, or choose another group.' : why(p));
     const result = s => (s.last_failure ? ['err', 'Telegram didn\'t confirm the message.'] : ['ok', 'Telegram confirmed the message. Look in the group: did it arrive with sound?']);
-    return step(3, 'Test message', st.missing === '' || st.missing === 'enable', st.last_failure ? h('div', { class: 'msg err', id: 'alarms-untold' }, `Last message ${clockOrStamp(st.last_failure.at)}, not confirmed: `, why(st.last_failure.problem))
+    return step(3, 'Test message', st.missing === '' || st.missing === 'enable', st.last_failure ? h('div', { class: 'msg err', id: 'alarms-untold' }, `Last message ${clockOrStamp(st.last_failure.at)}, not confirmed: `, reason(st.last_failure.problem))
       : st.last_sent_at && st.missing !== 'check' ? note(`Last confirmed ${clockOrStamp(st.last_sent_at)}.`) : null,
       h('div', { class: 'row' }, button('alarms-test', 'Send test message', () => act(result, api.testAlarms), st.missing === 'test')));
   }
@@ -129,7 +133,7 @@ export function alarmsCard(ctx) {
     }
     return step(4, 'Alarms', sent(), note(`${st.open || 'None'} open`, st.waiting ? `, ${st.waiting} not confirmed yet: tried again every minute` : '', '. ', st.last_look_at ? `Last look ${clockOrStamp(st.last_look_at)}.` : 'The first look comes a few minutes after the server\'s start.'),
       h('div', { class: 'row' }, button('alarms-off', 'Switch alarms off', e => act(() => ['', 'Alarms are off.'], async () => (await confirmPassword({ ctx, opener: e.currentTarget, danger: true, confirmLabel: 'Switch off',
-        detail: 'Nobody is told of an alarm any more, nor that an open one is over.', why: AGAIN, action: password => api.patchAlarms({ enabled: false, password }) }))?.value, ''))));
+        detail: 'Nobody is told of an alarm any more, nor that an open one is over.', why: 'Asked again so that nobody at a signed-in browser can silence the alarms.', action: password => api.patchAlarms({ enabled: false, password }) }))?.value, ''))));
   }
 
   // The names have fields to type in, so they are drawn anew only after a save.
@@ -180,6 +184,15 @@ export function alarmsCard(ctx) {
 
   const again = () => { timer = setTimeout(look, st.setup?.link || (st.missing === 'check' && !st.last_check) ? POLL_MS : IDLE_MS); };
 
+  // searchEnded says how the search ended that was under way in was. Only a new
+  // group_at means that a group was found: a restart of the server or a new
+  // token ends it too, and the group before is still there.
+  function searchEnded(was) {
+    if (st.group_at && st.group_at !== was.group_at) return [st.missing === 'check' ? '' : 'ok', `Found the group “${st.group}”.`];
+    if (st.missing === 'token' || (st.setup && !st.group)) return ['', '']; // the steps say it
+    return ['err', (st.setup ? why(st.setup.problem) : 'The search for the group was cut off. Make a new link.') + (st.group ? ` The group is still “${st.group}”.` : '')];
+  }
+
   // look reads the state again, often while a group is looked for.
   async function look() {
     if (!body.isConnected) return;
@@ -187,8 +200,7 @@ export function alarmsCard(ctx) {
     try {
       const was = st;
       st = await api.alarms();
-      // Only a group that was found ends the search without a word in setup.
-      if (was.setup?.link && !st.setup?.link) st.setup || !st.group ? say('', '') : say(st.missing === 'check' ? '' : 'ok', `Found the group “${st.group}”.`);
+      if (was.setup?.link && !st.setup?.link) say(...searchEnded(was));
     } catch { /* the next look tells */ }
     // Nothing new: leave the button under the pointer alone.
     if (JSON.stringify(st) === drawn) { again(); return; }

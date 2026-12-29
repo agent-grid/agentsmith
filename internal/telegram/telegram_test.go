@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -211,12 +212,57 @@ func TestFindGroupChannel(t *testing.T) {
 	post := func(text string) string {
 		return fmt.Sprintf(`{"update_id":8,"channel_post":{"text":%q,"chat":{"id":-100,"type":"channel","title":"News"}}}`, text)
 	}
-	for text, want := range map[string]Problem{"/start@fake_bot CODE": Channel, "/start@fake_bot OTHER": "", "see CODE": Channel} {
-		f := &fake{t: t, give: map[string][]string{"getUpdates": {`{"ok":true,"result":[` + post(text) + `]}`}}}
+	caption := func(kind, chat string) string {
+		return fmt.Sprintf(`{"update_id":8,%q:{"caption":"see CODE","chat":{"id":-100,"type":%q}}}`, kind, chat)
+	}
+	for update, want := range map[string]Problem{post("/start@fake_bot CODE"): Channel, post("/start@fake_bot OTHER"): "", post("see CODE"): Channel,
+		caption("channel_post", "channel"): Channel, caption("message", "group"): Seen} {
+		f := &fake{t: t, give: map[string][]string{"getUpdates": {`{"ok":true,"result":[` + update + `]}`}}}
 		if addr, _, next, err := New(testToken, f).FindGroup(t.Context(), "fake_bot", "CODE", 0); addr != "" || next != 9 || ProblemOf(err) != want {
-			t.Errorf("%q: %q %d %v, want %q", text, addr, next, err, want)
+			t.Errorf("%s: %q %d %v, want %q", update, addr, next, err, want)
 		}
 	}
+}
+
+// later answers each request after a while.
+type later struct {
+	http.RoundTripper
+	after time.Duration
+}
+
+func (l later) RoundTrip(r *http.Request) (*http.Response, error) {
+	select {
+	case <-r.Context().Done():
+		return nil, r.Context().Err()
+	case <-time.After(l.after):
+		return l.RoundTripper.RoundTrip(r)
+	}
+}
+
+// One search takes 10 seconds at most, however slow Telegram is, and the next
+// goes on where it stopped.
+func TestFindGroupIsShort(t *testing.T) {
+	tg := &chat{}
+	for i := range 25 {
+		tg.updates = append(tg.updates, fmt.Sprintf(`{"update_id":%d,"message":{"text":"hello","chat":{"id":9,"type":"private"}}}`, i))
+	}
+	tg.updates = append(tg.updates, `{"update_id":25,"message":{"text":"/start@fake_bot CODE","chat":{"id":-100,"type":"group"}}}`)
+	synctest.Test(t, func(t *testing.T) {
+		search := func(after time.Duration, offset int64) (string, int64, error, time.Duration) {
+			began := time.Now()
+			addr, _, next, err := New(testToken, later{tg, after}).FindGroup(t.Context(), "fake_bot", "CODE", offset)
+			return addr, next, err, time.Since(began)
+		}
+		if addr, next, err, took := search(4*time.Second, 0); addr != "" || next != 20 || err != nil || took != searchFor {
+			t.Errorf("first: %q %d %v after %v", addr, next, err, took)
+		}
+		if addr, _, err, _ := search(4*time.Second, 20); addr != "-100" || err != nil {
+			t.Errorf("second: %q %v", addr, err)
+		}
+		if _, next, err, took := search(time.Minute, 0); next != 0 || ProblemOf(err) != Unreachable || took != searchFor {
+			t.Errorf("no answer: %d %v after %v", next, err, took)
+		}
+	})
 }
 
 func TestCheckPostsNothing(t *testing.T) {

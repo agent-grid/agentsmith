@@ -28,7 +28,7 @@ fire(id("alarms-group"), "click");
 await tick(5);
 console.log("link: " + id("alarms-link").attrs.href + " or " + text(id("alarms-code")));
 console.log("everyone: " + text(el).includes("Everyone in this group sees the alarms, with machine names."));
-st = { available: true, missing: "check", bot: "fake_bot", group: "CI", last_check: { at: now, problem: "no_write" } };
+st = { available: true, missing: "check", bot: "fake_bot", group: "CI", group_at: now, last_check: { at: now, problem: "no_write" } };
 await tick(3200);
 say("found");
 console.log("as success: " + id("alarms-said").className.includes("ok"));
@@ -151,29 +151,52 @@ await show("later test failed", { missing: "test", last_failure: { at, problem: 
 await show("not checked", { missing: "check", last_check: undefined });
 console.log("points to a check: " + text(el).includes("below says why") + " " + text(el).includes("once a pause that Telegram asked for is over"));
 const link = { link: "https://t.me/fake_bot?startgroup=ABCDEFGHIJKLMNOPQRSTUVWXYZ", expires_at: at };
-for (const problem of ["expired", "channel", "seen"]) {
-  await show("link", { setup: link });
-  st = { ...st, setup: { expires_at: at, problem } };
+const first = { missing: "group", group: undefined, last_sent_at: undefined, last_check: undefined, enabled: false };
+const ends = async (what, before, after) => {
+  await show("link", { group_at: at, setup: link, ...before });
+  st = { ...st, setup: undefined, ...after };
   await tick(3200);
-  say(problem);
-  console.log("said: " + JSON.stringify(text(id("alarms-said"))) + " " + text(id("alarms-group")));
-}
+  say(what);
+  console.log("said: " + JSON.stringify(text(id("alarms-said"))) + (id("alarms-said").className.includes("ok") ? " as success " : " ") + text(id("alarms-group")));
+};
+for (const problem of ["expired", "channel", "seen", "unsaved"]) await ends(problem, first, { setup: { expires_at: at, problem } });
+await ends("cut off", first, {});
+await ends("expired, with a group", {}, { setup: { expires_at: at, problem: "expired" } });
+await ends("cut off, with a group", {}, {});
+await ends("found", {}, { group: "NEW", group_at: "2026-01-02T03:04:05Z" });
+await show("days later", { setup: { expires_at: at, problem: "expired" } });
 `)
 	want := `fine: done,done,done,done | Alarms go to the group.
 token refused: open,open,open,open | The group isn't confirmed. The last check below says why. | Telegram doesn't accept the token of @fake_bot any more. Paste a new one.
 connected: false
-later test failed: done,done,open,done,done | The last message wasn't confirmed. | Last message, not confirmed: Telegram refused it. Add the bot to the group again.
+later test failed: done,done,open,done,done | The last message wasn't confirmed. | Last message, not confirmed: Telegram refused the message, though the bot is in the group and may write. Try again later, or choose another group.
 not checked: done,open,open,open | The group isn't confirmed yet.
 points to a check: false true
-link: done,open,done,done | Alarms go to the group.
-expired: done,done,done,done | Alarms go to the group. | The link has expired. Make a new one.
+link: done,open,open,open | Next: the group.
+expired: done,open,open,open | Next: the group. | The link has expired. Make a new one.
 said: "" New link
-link: done,open,done,done | Alarms go to the group.
-channel: done,done,done,done | Alarms go to the group. | The code was posted in a channel, where others can read it, so the link has ended. The alarms need a group: make a new link and choose one.
+link: done,open,open,open | Next: the group.
+channel: done,open,open,open | Next: the group. | The code was posted in a channel, where others can read it, so the link has ended. The alarms need a group: make a new link and choose one.
 said: "" New link
+link: done,open,open,open | Next: the group.
+seen: done,open,open,open | Next: the group. | The code was posted in another place than the link puts it, so the link has ended. Make a new one.
+said: "" New link
+link: done,open,open,open | Next: the group.
+unsaved: done,open,open,open | Next: the group. | The group was found, but the server couldn't save it. Make a new link.
+said: "" New link
+link: done,open,open,open | Next: the group.
+cut off: done,open,open,open | Next: the group.
+said: "The search for the group was cut off. Make a new link." Add to a group
 link: done,open,done,done | Alarms go to the group.
-seen: done,done,done,done | Alarms go to the group. | The code was posted in another place than the link puts it, so the link has ended. Make a new one.
-said: "" New link`
+expired, with a group: done,done,done,done | Alarms go to the group.
+said: "The link has expired. Make a new one. The group is still “CI”." Choose another group
+link: done,open,done,done | Alarms go to the group.
+cut off, with a group: done,done,done,done | Alarms go to the group.
+said: "The search for the group was cut off. Make a new link. The group is still “CI”." Choose another group
+link: done,open,done,done | Alarms go to the group.
+found: done,done,done,done | Alarms go to the group.
+said: "Found the group “NEW”." as success Choose another group
+days later: done,done,done,done | Alarms go to the group.`
 	if strings.TrimSpace(got) != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
@@ -183,7 +206,9 @@ said: "" New link`
 func TestAlarmsCardPassword(t *testing.T) {
 	t.Parallel()
 	got := runConnectJS(t, confirmDOM+alarmsDOM+`
-const calls = [], answer = async (...a) => { calls.push(a.map(x => x ?? "-").join(" ")); return st; };
+const calls = [];
+let refuse = null;
+const answer = async (...a) => { if (refuse) throw refuse; calls.push(a.map(x => x ?? "-").join(" ")); return st; };
 api.setAlarmToken = (t, p) => answer("token", t, p);
 api.openAlarmGroup = p => answer("group", p);
 const act = async () => {
@@ -194,7 +219,7 @@ const act = async () => {
 };
 const confirm = async () => {
   const d = byId("confirm-password");
-  console.log(d ? text(d).includes("turn the alarms away") : "no dialog");
+  console.log(d ? text(d).includes("Asked again so that nobody at a signed-in browser can send the alarms somewhere else.") : "no dialog");
   if (!d) return;
   pwInput().value = "PW";
   fire(byTag(d, "form"), "submit");
@@ -210,8 +235,14 @@ await open();
 id("alarms-group").listeners.click.forEach(f => f({ currentTarget: id("alarms-group"), preventDefault() {} }));
 await tick(5); await confirm();
 console.log(calls.join("; "));
+await open(); await act();
+for (const [code, words] of [["telegram_wait", "Telegram asked for a pause. Try again in 7 min."], ["rate_limited", "Too many attempts."]]) {
+  refuse = Object.assign(new Error(words), { status: 429, code });
+  await confirm();
+  console.log(text(find(byId("confirm-password"), n => n.attrs && n.attrs.role === "alert")));
+}
 `)
-	want := "no dialog\nno dialog\ntrue\ntrue\ntoken FAKE -; group -; token FAKE PW; group PW"
+	want := "no dialog\nno dialog\ntrue\ntrue\ntoken FAKE -; group -; token FAKE PW; group PW\ntrue\nTelegram asked for a pause. Try again in 7 min.\ntrue\nToo many attempts. Wait a few minutes and try again."
 	if strings.TrimSpace(got) != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}

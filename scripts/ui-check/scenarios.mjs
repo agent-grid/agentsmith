@@ -512,7 +512,7 @@ export const SCENARIOS = [
     await page.see(NEXT, 'Next: the bot.');
   } },
   ...[['alarmsgroup', '#alarms-link', 'Open Telegram'], ['alarmsfail', '#alarms-check', 'The bot isn\'t in the group any more'], ['alarmsmoved', '#alarms-moved', 'Telegram gave it a new ID'],
-    ['alarmstoken', '#alarms-refused', 'Telegram doesn\'t accept the token'], ['alarmstest', '#alarms-untold', 'not confirmed: Telegram refused it.'], ['alarmsexpired', '#alarms-ended', 'The link has expired.'], ['alarmschannel', '#alarms-ended', 'posted in a channel']].map(([mock, part, words]) => ({ name: `alarms-${mock}`, views: VIEWS, async run(page, env) {
+    ['alarmstoken', '#alarms-refused', 'Telegram doesn\'t accept the token'], ['alarmstest', '#alarms-untold', 'not confirmed: Telegram refused the message, though the bot is in the group'], ['alarmsexpired', '#alarms-ended', 'The link has expired.'], ['alarmschannel', '#alarms-ended', 'posted in a channel']].map(([mock, part, words]) => ({ name: `alarms-${mock}`, views: VIEWS, async run(page, env) {
     await settings(page, mock);
     await page.see(part, words);
     await page.check();

@@ -25,8 +25,9 @@ const (
 	base        = "https://api.telegram.org/bot"
 	timeout     = 10 * time.Second // of one request, with reading the answer
 	maxAnswer   = 4 << 20
-	portion     = 10 // updates in one answer: the largest messages fit
-	portions    = 20 // in one search
+	portion     = 10               // updates in one answer: the largest messages fit
+	portions    = 20               // in one search
+	searchFor   = 10 * time.Second // one search: a test or a new token waits for its end
 	maxText     = 4096
 	defaultWait = 30 * time.Second // a 429 that doesn't say how long
 )
@@ -173,7 +174,7 @@ func GroupLink(username, code string) string {
 // GroupLink makes, and for nothing else. address is "" while there is none. The
 // code in any other place gives Channel or Seen: others may know it then. next
 // is past all that was read, also with an error, so that messages of strangers
-// can't hold the search up.
+// can't hold the search up. It takes at most searchFor and goes on from next.
 func (c *Client) FindGroup(ctx context.Context, username, code string, offset int64) (address, title string, next int64, err error) {
 	type message struct {
 		Text    string `json:"text"`
@@ -189,7 +190,9 @@ func (c *Client) FindGroup(ctx context.Context, username, code string, offset in
 		Message message `json:"message"`
 		Post    message `json:"channel_post"`
 	}
-	limit := portion
+	ctx, stop := context.WithTimeout(ctx, searchFor)
+	defer stop()
+	limit, start := portion, offset
 	for range portions {
 		updates = nil
 		in := map[string]any{"offset": offset, "limit": limit, "allowed_updates": []string{"message", "channel_post"}}
@@ -197,6 +200,9 @@ func (c *Client) FindGroup(ctx context.Context, username, code string, offset in
 			limit = 1 // too much for one answer after all
 			continue
 		} else if err != nil {
+			if offset > start && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return "", "", offset, nil // Telegram answered, only not all in time
+			}
 			return "", "", offset, err
 		}
 		for _, u := range updates {

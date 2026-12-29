@@ -64,7 +64,8 @@ type alarmChannelState struct {
 	Check   *api.AlarmResult `json:"check,omitempty"`
 	Failure *api.AlarmResult `json:"failure,omitempty"`
 	Public  bool             `json:"public,omitempty"`
-	MovedAt time.Time        `json:"moved_at,omitzero"` // the group got a new address
+	GroupAt time.Time        `json:"group_at,omitzero"` // the group was found
+	MovedAt time.Time        `json:"moved_at,omitzero"` // it got a new address
 	SentAt  time.Time        `json:"sent_at,omitzero"`
 	Until   time.Time        `json:"wait_until,omitzero"` // Telegram wants no request before
 }
@@ -84,7 +85,8 @@ type alarmState struct {
 	wake  chan struct{}
 	began time.Time // the server's start
 
-	mu     sync.Mutex // one round, request or change of the settings at a time
+	mu     sync.Mutex   // one round, request or change of the settings at a time
+	shown  sync.RWMutex // for the status: the settings and the link change together, never while Telegram is asked
 	setup  atomic.Pointer[alarmSetup]
 	lookAt atomic.Pointer[time.Time] // when the alerts were last read
 	// Telegram's time to wait for a bot whose token was not stored.
@@ -566,7 +568,9 @@ func (s *Server) askAlarms(ctx context.Context, ch alarmChannel, set *alarmSetti
 		set.Address = to
 		token, _, err := s.Store.GetSecret(kept, store.SecretTelegram)
 		if err == nil {
+			s.alarms.shown.Lock()
 			err = s.Store.PutAlarmChannel(kept, token, set, st, false)
+			s.alarms.shown.Unlock()
 		}
 		s.logAlarms(kept, "store the group", err)
 	} else {

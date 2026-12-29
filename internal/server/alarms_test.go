@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -296,6 +297,9 @@ func TestAlarmCodeEnds(t *testing.T) {
 	}
 	e.update("/start "+e.code(), "group")
 	e.advance(alarmSetupFor)
+	if x := e.call("GET", "", nil).Setup; x == nil || x.Link != "" || x.Problem != "expired" {
+		t.Fatalf("the status before the next search: %+v", x)
+	}
 	e.asked = nil
 	if e.srv.findAlarmGroup(t.Context()) || len(e.asked) > 0 || e.settings().Address != "" {
 		t.Fatalf("an expired code still works: asked %v", e.asked)
@@ -589,11 +593,30 @@ func TestAlarmChangeIsWhole(t *testing.T) {
 			if got := stored(e); got != before {
 				t.Errorf("after the group: %s, want %s", got, before)
 			}
-			if x := e.call("GET", "", nil).Setup; x == nil || x.Problem == "" {
-				t.Errorf("the status says nothing of it: %+v", x)
+			if x := e.call("GET", "", nil).Setup; x == nil || x.Link != "" || x.Problem != "unsaved" {
+				t.Errorf("the status doesn't name the cause: %+v", x)
 			}
 		})
 	}
+	t.Run("the browser leaves during the write", func(t *testing.T) {
+		e := ready(t)
+		before := stored(e)
+		// The last of the three writes takes seconds, unless it is ended.
+		for _, q := range []string{`CREATE VIEW slow AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 100000000) SELECT count(*) AS c FROM n`,
+			`CREATE TRIGGER slow_write AFTER UPDATE ON state WHEN NEW.key = 'alarms' BEGIN SELECT c FROM slow; END`} {
+			if _, err := e.st.DB.Exec(q); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ctx, leave := context.WithCancel(t.Context())
+		e.during = func(*http.Request, string) { time.AfterFunc(500*time.Millisecond, leave) }
+		e.leaving(ctx, "PUT", "/token", other)
+		e.srv.alarms.mu.Lock()
+		defer e.srv.alarms.mu.Unlock()
+		if got := stored(e); got != before {
+			t.Errorf("%s, want %s", got, before)
+		}
+	})
 	t.Run("the browser leaves", func(t *testing.T) {
 		e := ready(t)
 		before := stored(e)
@@ -789,4 +812,148 @@ func TestAlarmPassword(t *testing.T) {
 	}
 	e.call("POST", "/group", api.AlarmConfirm{Password: testPassword})
 	e.call("PUT", "/token", api.AlarmToken{Token: alarmToken, Password: testPassword})
+}
+
+// A search that ends without a group doesn't look like one that found the group
+// before: only a found one gives a new group_at.
+func TestAlarmGroupFoundOrNot(t *testing.T) {
+	e := newAlarmEnv(t, nil)
+	e.connect()
+	first := e.call("GET", "", nil).GroupAt
+	if first == nil || !first.Equal(e.now()) {
+		t.Fatalf("found at %v", first)
+	}
+	e.advance(time.Minute)
+	same := func(when string) {
+		t.Helper()
+		if st := e.call("GET", "", nil); st.Setup != nil || st.GroupAt == nil || !st.GroupAt.Equal(*first) {
+			t.Errorf("%s: %+v", when, st)
+		}
+	}
+	e.code()
+	e.srv.alarms.setup.Store(nil) // as after a restart
+	same("restart")
+	e.code()
+	e.call("PUT", "/token", api.AlarmToken{Token: alarmToken + "1", Password: testPassword})
+	same("a new token of the same bot")
+	e.update("/start@fake_bot "+e.code(), "group")
+	e.srv.findAlarmGroup(t.Context())
+	if st := e.call("GET", "", nil); st.GroupAt == nil || !st.GroupAt.Equal(e.now()) {
+		t.Errorf("found again: %+v", st)
+	}
+}
+
+// A code that Telegram brings only after the link's end is not taken.
+func TestAlarmCodeTooLate(t *testing.T) {
+	e := newAlarmEnv(t, nil)
+	e.connect()
+	before := fmt.Sprint(e.settings())
+	e.update("/start@fake_bot "+e.code(), "group")
+	e.answers["getUpdates"] = strings.Replace(e.answers["getUpdates"], "-100", "-500", 1)
+	e.during = func(*http.Request, string) { e.advance(alarmSetupFor) }
+	if e.srv.findAlarmGroup(t.Context()) || fmt.Sprint(e.settings()) != before {
+		t.Fatalf("taken: %+v", e.settings())
+	}
+	if x := e.call("GET", "", nil).Setup; x == nil || x.Problem != "expired" {
+		t.Fatalf("%+v", x)
+	}
+}
+
+// The status never shows a new group beside the link that found it.
+func TestAlarmStatusIsWhole(t *testing.T) {
+	e := newAlarmEnv(t, nil)
+	e.connect()
+	e.code()
+	a := &e.srv.alarms
+	set, st, token, _, err := e.srv.alarmConfig(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.shown.Lock()
+	set.Group = "NEW"
+	if err := e.st.PutAlarmChannel(t.Context(), token, set, st, true); err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan api.AlarmStatus, 1)
+	go func() {
+		out, _ := e.srv.alarmStatus(t.Context())
+		got <- out
+	}()
+	time.Sleep(50 * time.Millisecond)
+	a.setup.Store(nil)
+	a.shown.Unlock()
+	if out := <-got; out.Group != "NEW" || out.Setup != nil {
+		t.Fatalf("%q with %+v", out.Group, out.Setup)
+	}
+}
+
+// Whoever began without a password, because there was no group, changes nothing
+// once there is one.
+func TestAlarmGroupSetMeanwhile(t *testing.T) {
+	fresh := func(t *testing.T) (*alarmEnv, func()) {
+		e := newAlarmEnv(t, nil)
+		e.login()
+		e.call("PUT", "/token", api.AlarmToken{Token: alarmToken})
+		return e, func() {
+			set, st, token, _, err := e.srv.alarmConfig(t.Context())
+			set.Address, set.Group = "-100", "CI"
+			if err = errors.Join(err, e.st.PutAlarmChannel(t.Context(), token, set, st, false)); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	t.Run("token", func(t *testing.T) {
+		e, group := fresh(t)
+		e.during = func(*http.Request, string) { group() }
+		e.answers["getMe"] = `{"ok":true,"result":{"id":6,"username":"other_bot","can_join_groups":true}}`
+		e.mustStatus(http.StatusBadRequest, "PUT", "/api/ui/alarms/token", api.AlarmToken{Token: "99" + alarmToken})
+		if set := e.settings(); set.Group != "CI" || set.BotID != 5 {
+			t.Fatalf("%+v", set)
+		}
+	})
+	t.Run("link", func(t *testing.T) {
+		e, group := fresh(t)
+		e.srv.alarms.mu.Lock()
+		w, done := httptest.NewRecorder(), make(chan bool, 1)
+		go func() {
+			done <- e.srv.openAlarmSetup(w, httptest.NewRequest("POST", "/api/ui/alarms/group", strings.NewReader("{}")).WithContext(t.Context()))
+		}()
+		for waits := false; !waits; time.Sleep(time.Millisecond) { // past the password, before the change
+			buf := make([]byte, 4<<20)
+			for g := range strings.SplitSeq(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+				waits = waits || strings.Contains(g, ").openAlarmSetup") && strings.Contains(g, "sync.(*Mutex).Lock")
+			}
+		}
+		group()
+		e.srv.alarms.mu.Unlock()
+		if <-done || w.Code != http.StatusBadRequest || e.srv.alarms.setup.Load() != nil {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+	})
+}
+
+// leftBody is a request's body whose browser leaves after it. As with a real
+// connection, that is only noticed once the body was read to its end.
+type leftBody struct {
+	io.Reader
+	leave func()
+}
+
+func (b leftBody) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	if err == io.EOF {
+		b.leave()
+	}
+	return n, err
+}
+
+// A test whose browser left while it waited its turn is not sent.
+func TestAlarmTestLeftWhileWaiting(t *testing.T) {
+	e := newAlarmEnv(t, nil)
+	e.connect()
+	ctx, leave := context.WithCancel(t.Context())
+	r := httptest.NewRequest("POST", "/api/ui/alarms/test", leftBody{strings.NewReader("{}"), leave}).WithContext(ctx)
+	if e.srv.testAlarms(httptest.NewRecorder(), r) || len(e.bodies) > 0 {
+		t.Fatalf("sent %q", e.bodies)
+	}
 }

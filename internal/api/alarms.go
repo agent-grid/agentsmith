@@ -16,6 +16,9 @@ type AlarmStatus struct {
 	Bot     string `json:"bot,omitempty"`
 	Group   string `json:"group,omitempty"`
 	Public  bool   `json:"public,omitempty"` // anyone can read the group
+	// GroupAt is when this group was found: a search that ends without a new time
+	// found none.
+	GroupAt *time.Time `json:"group_at,omitempty"`
 	// MovedAt is when Telegram named a new id for this group, as it does when the
 	// group becomes a supergroup. What was confirmed before then no longer counts.
 	MovedAt *time.Time  `json:"moved_at,omitempty"`
@@ -35,7 +38,8 @@ type AlarmStatus struct {
 
 // AlarmSetup is the search for a group. Link holds the one-time code. Without
 // it the search has ended with no group, and Problem says why: expired, channel
-// (the code was seen in one) or seen (elsewhere, not as the link sends it).
+// (the code was seen in one), seen (elsewhere, not as the link sends it) or
+// unsaved (the group was found, and the server could not store it).
 type AlarmSetup struct {
 	Link      string    `json:"link,omitempty"`
 	ExpiresAt time.Time `json:"expires_at"`

@@ -17,7 +17,7 @@ export function alarms(method, path, body, scenario, refuse) {
   if (scenario === 'alarmsfail') st.last_check = { at: at(-240e3), problem: 'group' };
   if (scenario === 'alarmstoken') Object.assign(st, { missing: 'check', last_check: { at: at(-240e3), problem: 'token' } });
   if (scenario === 'alarmstest') Object.assign(st, { missing: 'test', last_failure: { at: at(-60e3), problem: 'refused' } });
-  if (scenario === 'alarmsexpired' || scenario === 'alarmschannel') st.setup = { expires_at: at(-60e3), problem: scenario.slice(6) };
+  if (scenario === 'alarmsexpired' || scenario === 'alarmschannel') Object.assign(st, { missing: 'group', group: '', enabled: false, last_sent_at: undefined, last_check: undefined, setup: { expires_at: at(-60e3), problem: scenario.slice(6) } });
   const password = () => { if (!body.password || body.password === 'wrong') refuse(401, 'wrong_password', 'Wrong admin password.'); };
   const route = `${method} ${path.replace('/api/ui/alarms', '')}`;
   if (route === 'PUT /token') {
@@ -38,7 +38,7 @@ export function alarms(method, path, body, scenario, refuse) {
   } else if (route === 'POST /test') {
     Object.assign(st, { missing: st.enabled ? '' : 'enable', last_failure: undefined, last_sent_at: at(0), last_check: { at: at(0), problem: '' } });
   } else if (st.setup && scenario !== 'alarmsgroup' && ++looks > 1) {
-    st = { available: true, missing: 'test', bot: st.bot, group: 'CI alarms', last_check: { at: at(0), problem: '' } };
+    st = { available: true, missing: 'test', bot: st.bot, group: 'CI alarms', group_at: at(0), last_check: { at: at(0), problem: '' } };
   }
   return structuredClone(st);
 }
