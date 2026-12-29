@@ -45,6 +45,12 @@ func (l *liveFixture) alerts() []string {
 	return out
 }
 
+// warnings is the alerts on the settings card, without the note on the watch.
+func (l *liveFixture) warnings() []api.ScalerAlert {
+	l.t.Helper()
+	return slices.DeleteFunc(l.read().Alerts, func(a api.ScalerAlert) bool { return a.Code == "guard_watch" })
+}
+
 func (l *liveFixture) wantAlerts(want ...string) {
 	l.t.Helper()
 	if got := l.alerts(); !slices.Equal(got, want) {
@@ -125,7 +131,7 @@ func TestScalerLastOnBudget(t *testing.T) {
 		t.Errorf("refusal %q", got)
 	}
 	const requires = "acme/web: linux, self-hosted, size-s"
-	for _, a := range l.read().Alerts {
+	for _, a := range l.warnings() {
 		if a.DayStart == nil || !a.DayStart.Equal(midnight.Add(-24*time.Hour)) {
 			t.Errorf("budget day %v", a.DayStart)
 		}
@@ -202,7 +208,7 @@ func TestScalerLastOnBudgetUnknownLabels(t *testing.T) {
 			l.minute()
 		}
 		l.wantAlerts("last_on_budget 1")
-		for _, a := range l.read().Alerts {
+		for _, a := range l.warnings() {
 			if !strings.Contains(a.Text, "acme/web (labels unknown)") || strings.Contains(a.Text, "these labels") {
 				t.Errorf("alert %q", a.Text)
 			}

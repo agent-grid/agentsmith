@@ -310,7 +310,7 @@ func TestGuardWatchStops(t *testing.T) {
 				w.failing("rate_limited")
 				w.run(30)
 				w.want("while reads fail", c.want)
-				w.wantText("while reads fail", strings.TrimRight(strings.Fields(c.want)[0], "!"), "Azure gave no answer since; last read at ")
+				w.wantText("while reads fail", strings.TrimRight(strings.Fields(c.want)[0], "!"), "No read has worked since; last read at ")
 				w.failing("")
 				w.dead = false
 				w.run(16)
@@ -556,6 +556,57 @@ func TestGuardWatchUnread(t *testing.T) {
 		w.e.advance(3 * time.Hour)
 		w.restart()
 		w.want("before the first round", "guard_missing 1")
+	})
+	// The loop hangs in its first round, or in a later one: a warning still gets worse.
+	for _, restart := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the watch hangs after failed reads, restart %v", restart), func(t *testing.T) {
+			t.Parallel()
+			w, p := ownedWatch(t, 360, 19800)
+			w.failing("unavailable")
+			w.aside(p, 1)
+			w.skip[1] = true
+			w.run(13)
+			w.want("a warning", "guard_unread 1 2")
+			w.failing("")
+			w.move(0, 360)
+			w.run(5)
+			w.az.set(func() { w.az.failVM = map[string]error{testVM(1): &azureError{Code: "unavailable"}} })
+			w.move(1, 360)
+			w.run(16)
+			w.blind = true
+			if restart {
+				w.restart()
+				w.want("just after the restart", "guard_unread 2")
+			}
+			w.run(60)
+			w.want("an hour later", "guard_unread! 1 2")
+		})
+	}
+	t.Run("the watch hangs, and one was never read", func(t *testing.T) {
+		t.Parallel()
+		w, p := ownedWatch(t, 360, 19800)
+		w.aside(p, 1)
+		w.az.set(func() { w.az.failVM = map[string]error{testVM(1): &azureError{Code: "unavailable"}} })
+		w.run(17)
+		w.want("a warning", "guard_unread 2")
+		w.blind = true
+		w.run(35) // too early for the first by itself
+		w.want("over 40 minutes", "guard_unread! 1 2")
+	})
+	t.Run("the watch hangs after a schedule was turned off", func(t *testing.T) {
+		t.Parallel()
+		w := newWatch(t, api.ScalerDryRun, 360, 19800)
+		w.run(33)
+		w.skip = map[int]bool{0: true}
+		w.schedule(0, func(s *azureSchedule) { s.Enabled = false })
+		w.run(5)
+		w.restart()
+		w.want("just after the restart", "guard_missing 1")
+		w.blind = true
+		w.run(60)
+		if got := w.says(); !strings.Contains(got, "guard_missing! 1") {
+			t.Errorf("an hour later: %q", got)
+		}
 	})
 	t.Run("the record makes no sense", func(t *testing.T) {
 		t.Parallel()
@@ -831,6 +882,25 @@ func TestGuardWatchAside(t *testing.T) {
 		w.run(10)
 		w.want("too little", "guard_unread! 2")
 	})
+	t.Run("turned off on purpose, then unread", func(t *testing.T) {
+		t.Parallel()
+		w, p := ownedWatch(t, 360, 19800)
+		w.run(31)
+		w.aside(p, 1)
+		w.skip[1] = true
+		w.move(1, 170) // that old time is near when the reads fail
+		w.run(5)
+		w.schedule(1, func(s *azureSchedule) { s.Enabled = false })
+		p.Machines[1].ShutdownProtected = false
+		if _, err := w.e.st.ChangeHandsOff(t.Context(), *p, store.HandsOffOptions{Apply: true, WithdrawShutdown: true}, w.e.now()); err != nil {
+			t.Fatal(err)
+		}
+		w.run(30)
+		w.want("on purpose", "")
+		w.az.set(func() { w.az.failVM = map[string]error{testVM(1): &azureError{Code: "unavailable"}} })
+		w.run(18)
+		w.want("its old time doesn't count", "guard_unread 2")
+	})
 	t.Run("no shutdown time", func(t *testing.T) {
 		t.Parallel()
 		w, p := ownedWatch(t, 360, 19800)
@@ -918,27 +988,32 @@ func TestGuardWatchLongPast(t *testing.T) {
 
 // Azure answers nothing at all: one alarm. A missing right on the VM is another cause.
 func TestGuardWatchAllFails(t *testing.T) {
-	for code, want := range map[string][]string{
-		azureUnavailable: {"guard_unread"},
-		"rate_limited":   {"guard_unread"},
-		azureForbidden:   {"cant_read 1", "guard_unread"},
+	for _, c := range []struct {
+		schedule, vm string
+		want         []string
+	}{
+		{azureUnavailable, azureUnavailable, []string{"guard_unread"}},
+		{azureUnavailable, "rate_limited", []string{"guard_unread"}},
+		{azureUnavailable, azureForbidden, []string{"cant_read 1", "guard_unread"}},
+		{azureForbidden, azureForbidden, []string{"cant_read 1", "guard_unread"}},
+		{azureForbidden, azureUnavailable, []string{"cant_read 1", "guard_unread"}},
 	} {
-		t.Run(code, func(t *testing.T) {
+		t.Run(c.schedule+" "+c.vm, func(t *testing.T) {
 			t.Parallel()
 			l := idling(t)
 			l.renew(100)
 			l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.GuardLeadS = 3600 })
 			l.az.set(func() {
-				l.az.fail["schedule"], l.az.fail["read"] = &azureError{Code: azureUnavailable}, &azureError{Code: code}
+				l.az.fail["schedule"], l.az.fail["read"] = &azureError{Code: c.schedule}, &azureError{Code: c.vm}
 			})
 			for range 14 {
 				l.e.srv.readGuards(t.Context())
 				l.minute()
 			}
-			if got := l.refusal(0, "stop"); got != "azure_unreadable "+code {
+			if got := l.refusal(0, "stop"); got != "azure_unreadable "+c.vm {
 				t.Fatalf("refused: %q", got)
 			}
-			l.wantAlerts(want...)
+			l.wantAlerts(c.want...)
 		})
 	}
 }

@@ -292,7 +292,10 @@ func TestLinuxStopBackoff(t *testing.T) {
 	}
 	l.wantSent()
 	l.wantAlerts("stop_check_slow 1")
-	a := l.read().Alerts[0]
+	if all := l.read().Alerts; all[len(all)-1].Code != "guard_watch" {
+		t.Errorf("the note comes before a warning: %+v", all)
+	}
+	a := l.warnings()[0]
 	if a.Since == nil || l.e.now().Sub(*a.Since) < 12*time.Minute || !strings.Contains(a.Text, "checked in time") {
 		t.Error(a)
 	}

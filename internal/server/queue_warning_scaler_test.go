@@ -70,8 +70,8 @@ func TestScalerWarnsSteadilyWhileTheQueueReadIsPaused(t *testing.T) {
 			want = append(want, "queue_not_read")
 		}
 		l.wantAlerts(want...)
-		if len(want) > 0 && len(l.read().Alerts) == 1 {
-			if a := l.read().Alerts[0]; !strings.Contains(a.Text, "the queue read is paused. It holds back 1 machine.") || strings.Contains(a.Text, "could not be read for") || a.Since == nil || a.Since.Sub(began) > 2*time.Minute {
+		if len(want) > 0 && len(l.warnings()) == 1 {
+			if a := l.warnings()[0]; !strings.Contains(a.Text, "the queue read is paused. It holds back 1 machine.") || strings.Contains(a.Text, "could not be read for") || a.Since == nil || a.Since.Sub(began) > 2*time.Minute {
 				t.Errorf("minute %d: alert %+v", i+1, a)
 			}
 		}

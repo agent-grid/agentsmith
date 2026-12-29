@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/azurepower"
 	"github.com/agent-grid/agentsmith/internal/mcp"
 	"github.com/agent-grid/agentsmith/internal/scaler"
 	"github.com/agent-grid/agentsmith/internal/store"
@@ -45,6 +46,11 @@ var cantRead = map[string]string{
 	refusedGitHub:        "GitHub can't be read right before",
 	refusedLogin:         "GitHub is read with a personal login",
 	refusedTag:           "it lacks the tag in Azure",
+}
+
+// azureSilent: code says nothing about what was asked for.
+func azureSilent(code string) bool {
+	return code == azureUnavailable || code == azurepower.CodeRateLimited
 }
 
 func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerAlert, error) {
@@ -297,7 +303,7 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 		if set.GuardLeadS > 0 {
 			azure()
 		}
-		return append(out, guard.alerts...), nil
+		return append(append(out, guard.alerts...), guard.note...), nil
 	}
 
 	var last scalerLast
@@ -416,9 +422,9 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 		if _, told := guardWords[r.Reason]; told && (guard.named[r.MachineID] || r.Reason == guardUnreadable && r.Detail == azureCredential) {
 			continue
 		}
-		// Azure answers nothing: guard_unread says so. A missing right on the VM,
-		// or no such VM, is another matter than its schedule.
-		if cause := guard.unread[r.MachineID]; r.Reason == refusedAzure && cause != "" && (r.Detail == cause || r.Detail != azureForbidden && r.Detail != azureNotFound) {
+		// Azure answers nothing: guard_unread says so. An answer about the VM,
+		// such as a missing right, is another matter than its schedule.
+		if r.Reason == refusedAzure && azureSilent(r.Detail) && azureSilent(guard.unread[r.MachineID]) {
 			continue
 		}
 		if !ok || r.MachineID == "" || odd[r.MachineID] || signIn && r.Reason == refusedAzure {
@@ -441,7 +447,7 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 			add("stop_late", mcp.SeverityWarning, m.MachineID, &since, "%s is due to be stopped, nothing speaks against it, and it was not sent for %s.", name(m.MachineID), humanDur(last.At.Sub(since)))
 		}
 	}
-	return out, nil
+	return append(out, guard.note...), nil
 }
 
 // Bind the refusal to the rules that produced it. Only fingerprint the

@@ -173,6 +173,15 @@ func (w guardWatched) little(lead time.Duration) time.Duration {
 	return lead / 2
 }
 
+// setLow notes since when too little is left, by the last good read.
+func (w *guardWatched) setLow(lead time.Duration, now time.Time) {
+	if w.Clock == "" || w.Due.Sub(w.Read) >= w.little(lead) {
+		w.Low = time.Time{}
+	} else if w.Low.IsZero() {
+		w.Low = now
+	}
+}
+
 func (w guardWatched) stopped() bool { return w.Still > guardMoved }
 
 // over is when Azure was due to turn the machine off, zero unless an alarm for
@@ -205,6 +214,7 @@ func (s *Server) watch(ctx context.Context, set api.ScalerSettings, now time.Tim
 	if err != nil {
 		return nil, err
 	}
+	lead := time.Duration(set.GuardLeadS) * time.Second
 	w := &s.scaler.watch
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -214,6 +224,7 @@ func (s *Server) watch(ctx context.Context, set api.ScalerSettings, now time.Tim
 		if !ok { // taken off the list meanwhile
 			r = out[m.MachineID]
 		}
+		r.setLow(lead, now) // it may have been read meanwhile
 		// Set aside, its agent and runners may be stopped for the work itself:
 		// their silence says nothing. Azure is asked instead (readGuards).
 		if at, is := on[m.MachineID]; is && (!r.Aside || at.After(r.PowerAt)) {
@@ -262,11 +273,7 @@ func (s *Server) watchList(ctx context.Context, set api.ScalerSettings, owner st
 			}
 			r.Aside, r.Protected = rule.HandsOff, rule.HandsOff && rule.ShutdownProtected
 		}
-		if r.Clock == "" || r.Due.Sub(r.Read) >= r.little(lead) {
-			r.Low = time.Time{}
-		} else if r.Low.IsZero() {
-			r.Low = now
-		}
+		r.setLow(lead, now)
 		reason = reason || r.stopped() || !r.Low.IsZero() || r.Wrong != ""
 		w.seen[key], out[m.MachineID] = r, r
 	}
@@ -482,6 +489,7 @@ func hoursMinutes(d time.Duration) string {
 // guardVerdict is what the watch found.
 type guardVerdict struct {
 	alerts []api.ScalerAlert
+	note   []api.ScalerAlert // guard_watch, for the settings card only
 	named  map[string]bool   // machines that a guard alert names
 	unread map[string]string // those that guard_unread names, and why
 	signIn bool              // Azure refused the sign-in for a read of a shutdown time
@@ -493,7 +501,7 @@ func (s *Server) guardAlerts(ctx context.Context, set api.ScalerSettings, now ti
 	v := guardVerdict{named: map[string]bool{}, unread: map[string]string{}}
 	if set.GuardLeadS == 0 {
 		if len(set.Machines) > 0 {
-			v.alerts = []api.ScalerAlert{{Code: "guard_watch", Severity: mcp.SeverityInfo, Text: "Shutdown times: none watched, as guard_lead_s is 0. No alarm comes when they are no longer renewed."}}
+			v.note = []api.ScalerAlert{{Code: "guard_watch", Severity: mcp.SeverityInfo, Text: "Shutdown times: none watched, as guard_lead_s is 0. No alarm comes when they are no longer renewed."}}
 		}
 		return v, nil
 	}
@@ -507,9 +515,10 @@ func (s *Server) guardAlerts(ctx context.Context, set api.ScalerSettings, now ti
 	round, began := s.scaler.watch.round, s.scaler.watch.began
 	s.scaler.watch.mu.Unlock()
 	// Before the first round of this process a fault is judged as of the last
-	// read: the server may have been down since.
+	// read: the server may have been down since. Not for long, as that round
+	// may never end.
 	asOf := func(r guardWatched) time.Time {
-		if round || r.Wrong == guardNoID {
+		if round || r.Wrong == guardNoID || now.Sub(began) >= guardStuck {
 			return now
 		}
 		return r.tried()
@@ -631,17 +640,18 @@ func (s *Server) guardAlerts(ctx context.Context, set api.ScalerSettings, now ti
 				heard = t
 			}
 		}
-		cause, since, at, failing := "", time.Time{}, now, time.Duration(0)
+		cause, since, at, failing := "", time.Time{}, now, r.Failing
+		// Nobody tries any more either.
+		if idle := min(now.Sub(r.Tried), now.Sub(began)); idle >= guardStuck {
+			failing += idle
+		}
 		switch {
 		case r.Aside && off: // whatever its time, Azure has nothing to turn off
 		case r.Fault == azureCredential: // azure_sign_in says so
-		case r.Fault != "" && r.Failing >= scalerOdd:
-			cause, since, at, failing = r.Fault, r.FaultSince, asOf(r), r.Failing
-		case r.Wrong != guardNoID && now.Sub(heard) >= guardStuck:
+		case r.Fault != "" && failing >= scalerOdd:
+			cause, since, at = r.Fault, r.FaultSince, asOf(r)
+		case r.Fault == "" && r.Wrong != guardNoID && now.Sub(heard) >= guardStuck:
 			cause, since, failing = "stuck", heard, now.Sub(heard)
-			if r.Fault != "" {
-				cause, since = r.Fault, r.FaultSince
-			}
 		case r.Lost && !r.Aside:
 			cause, since = "lost", r.Asked
 		}
@@ -652,7 +662,7 @@ func (s *Server) guardAlerts(ctx context.Context, set api.ScalerSettings, now ti
 			switch {
 			case r.Aside:
 				unreadAside.add(id, name(id), since)
-				critical = failing >= guardMoved || r.Clock != "" && r.Due.Sub(at) < r.little(lead)
+				critical = failing >= guardMoved || r.Clock != "" && r.Wrong != guardOff && r.Due.Sub(at) < r.little(lead)
 			case r.Renewed:
 				critical = critical || at.Sub(r.Found) >= guardUnseen
 			default:
@@ -694,7 +704,7 @@ func (s *Server) guardAlerts(ctx context.Context, set api.ScalerSettings, now ti
 		if read.IsZero() {
 			return nil
 		}
-		return []string{"Azure gave no answer since; last read at " + utcClock(read) + "."}
+		return []string{"No read has worked since; last read at " + utcClock(read) + "."}
 	}
 	var text []string
 	var ends []api.ScalerAlertMachine
@@ -798,7 +808,7 @@ func (s *Server) guardAlerts(ctx context.Context, set api.ScalerSettings, now ti
 			note += " Set aside: " + strings.Join(notes, ", ") + "."
 		}
 	}
-	add("guard_watch", mcp.SeverityInfo, time.Time{}, nil, "Shutdown times: "+note)
+	v.note = []api.ScalerAlert{{Code: "guard_watch", Severity: mcp.SeverityInfo, Text: "Shutdown times: " + note}}
 	return v, nil
 }
 
