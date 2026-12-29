@@ -22,10 +22,6 @@
 # selector. deploy-build.yml must run on pushes to main only: a deploy takes its
 # files, so no other event may produce them.
 #
-# wake-check.yml (that exact file name) is a temporary manual check (#872). It
-# may wait for one of four wake-check labels, and passes only byte for byte as
-# reviewed: wake_check_sha256 below is its checksum, comments included.
-#
 # This is a cost and hygiene guard, not a security boundary: a PR can edit
 # it. Set YQ to a yq binary to skip the download.
 set -eu
@@ -40,11 +36,6 @@ if [ -z "$yq" ]; then
 	sh "$here/ci-tool.sh" yq "$bin" >/dev/null
 	yq="$bin/yq"
 fi
-
-wake_check_sha256=24131e69ae290f91f9b87aa1835293284d13eb92d854d01cd788a19dcb514ab7
-sha256() { # sha256 FILE: like ci-tool.sh, sha256sum on Linux and shasum on macOS
-	if command -v sha256sum >/dev/null 2>&1; then sha256sum <"$1"; else shasum -a 256 <"$1"; fi | cut -d' ' -f1
-}
 
 bad=0
 found=0
@@ -75,12 +66,6 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 				bad=1
 			fi
 			;;
-		wake-check.yml)
-			if [ "$(sha256 "$f")" != "$wake_check_sha256" ]; then
-				echo "$f: the wake check must be exactly the reviewed file (wake_check_sha256)" >&2
-				bad=1
-			fi
-			;;
 	esac
 	# Convert only literal string labels. Check the length below so that
 	# a selector containing a non-string value cannot pass after filtering.
@@ -100,13 +85,11 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 			or ($file == "deploy-build.yml" and .key == "build")
 			or ($file == "pages.yml" and (.key == "build" or .key == "deploy"))) as $linux
 		| ($file == "release.yml") as $release
-		| ($file == "wake-check.yml" and .key == "wake-check") as $wake
 		| (($selector | type) == "!!map" and ($selector | keys | length) == 2
 			and $selector.group == "agentsmith-ci" and ($list | type) == "!!seq"
 			and ($list | length) == 1 and $count == 1
 			and (($linux and $labels[0] == "agentsmith-linux")
-				or ($release and $labels[0] == "agentsmith-release")
-				or ($wake and $labels[0] == "wake-check-${{ inputs.runner }}"))) as $dedicated
+				or ($release and $labels[0] == "agentsmith-release"))) as $dedicated
 		| select(((.value | has("uses") | not) and $dedicated) | not)
 		| .key' "$f" 2>&1); then
 		echo "$f: unable to check runs-on: $jobs" >&2
