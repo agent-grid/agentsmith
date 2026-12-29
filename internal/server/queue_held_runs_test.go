@@ -144,23 +144,115 @@ func TestAHeldRunWithoutJobs(t *testing.T) {
 	}
 }
 
-// A new run that goes on from held to in progress while the lists are read is in
-// one of them.
+// A new run starts while the lists of held and running runs are open at once,
+// and GitHub answers the one of running runs first. If the run is still held
+// when the other list is made, the read has it, whatever it does then. If it
+// started in between, it is in neither list: only the next read has it
+// (SPEC.md §3.1 "What stays open").
 func TestAHeldRunThatStartsBetweenTheLists(t *testing.T) {
 	for _, held := range heldStatuses {
-		e := queueTest(t, "acme/web")
-		hr := e.hub.add("acme/web", 7, e.t0.Add(30*time.Second), held, selfHosted, "queued")
-		e.hub.edit(func() {
-			e.hub.tick = func(path string) {
-				if strings.Contains(path, "status=in_progress") {
-					hr.run.Status, hr.run.Updated = "in_progress", e.t0.Add(time.Minute)
+		for _, tc := range []struct {
+			name   string
+			starts string // before the answer to the first request with this, after the running runs'
+			ready  int
+		}{
+			{"after both", "status=queued", 1},
+			{"between their answers", "status=" + held, 0},
+		} {
+			t.Run(held+" "+tc.name, func(t *testing.T) {
+				e := queueTest(t, "acme/web")
+				hr := e.hub.add("acme/web", 7, e.t0.Add(30*time.Second), held, selfHosted, "queued")
+				running := false // their list was answered; read and set with the hub's lock
+				e.hub.edit(func() {
+					e.hub.gate = func(path string) {
+						if !strings.Contains(path, "status="+held) {
+							return
+						}
+						for until := time.Now().Add(10 * time.Second); time.Now().Before(until); time.Sleep(time.Millisecond) {
+							answered := false
+							e.hub.edit(func() { answered = running })
+							if answered {
+								return
+							}
+						}
+						t.Error("the list of running runs was not asked for beside that of held ones")
+					}
+					e.hub.tick = func(path string) {
+						if running && strings.Contains(path, tc.starts) {
+							hr.run.Status, hr.run.Updated = "in_progress", e.t0.Add(time.Minute)
+						}
+						running = running || strings.Contains(path, "status=in_progress")
+					}
+				})
+				e.read(time.Minute)
+				if q := e.queue(); len(q.Ready) != tc.ready {
+					t.Errorf("ready %+v, want %d", q.Ready, tc.ready)
 				}
-			}
-		})
-		e.read(time.Minute)
-		if q := e.queue(); len(q.Ready) != 1 {
-			t.Errorf("%s: ready %+v, want its job", held, q.Ready)
+				e.hub.edit(func() {
+					if hr.run.Status != "in_progress" {
+						t.Error("the run did not start during the read")
+					}
+					e.hub.gate, e.hub.tick = nil, nil
+				})
+				e.read(2 * time.Minute)
+				if q := e.queue(); len(q.Ready) != 1 {
+					t.Errorf("the next read: ready %+v, want its job", q.Ready)
+				}
+			})
 		}
+	}
+}
+
+// A run without jobs is asked for them twice in one read, once for each attempt.
+// When it is held afterwards that begins anew, also when it is in no list and
+// only the read of the run itself says so.
+func TestARunHeldInNoListIsAskedTwiceAgain(t *testing.T) {
+	e := queueTest(t, "acme/web")
+	waits := 0
+	e.s.jobs.wait = func(context.Context, time.Duration) { waits++ }
+	hr := e.hub.add("acme/web", 7, e.t0.Add(30*time.Second), "queued", selfHosted)
+	e.read(time.Minute)
+	e.read(2 * time.Minute)
+	if waits != 1 {
+		t.Fatalf("queued: %d waits, want 1", waits)
+	}
+	e.hub.edit(func() {
+		e.hub.tick = func(path string) {
+			hr.run.Status = "pending"
+			if strings.Contains(path, "status=") {
+				hr.run.Status = "between two lists"
+			}
+		}
+	})
+	e.read(3 * time.Minute)
+	if waits != 1 {
+		t.Fatalf("held: %d waits, want none more", waits)
+	}
+	e.hub.edit(func() { e.hub.tick, hr.run.Status = nil, "queued" })
+	e.read(4 * time.Minute)
+	if waits != 2 {
+		t.Errorf("let go: %d waits, want one more", waits)
+	}
+}
+
+// The first lists of a repository all count, more than a read keeps room for.
+// It goes over by those and no more, and the job lists keep their share.
+func TestFirstListsTakeAReadOverItsRequests(t *testing.T) {
+	repos := []string{"acme/a", "acme/b", "acme/c", "acme/d", "acme/e", "acme/f"}
+	e := queueTest(t, repos...)
+	e.s.jobs.requestLimit = 1260 // 42 a read at 120 s, 14 of them for job lists
+	for i, repo := range repos {
+		for j := range 3 {
+			e.hub.add(repo, int64(10*i+j+1), e.t0.Add(30*time.Second), "queued", selfHosted, "queued")
+		}
+	}
+	e.hub.edit(func() { e.hub.paths = nil })
+	e.read(2 * time.Minute)
+	if n, jobs := e.fastCount(), e.hub.jobReads(); n != 44 || jobs != 14 {
+		t.Errorf("%d requests counted, %d of them job lists; want 44 (six repositories' five lists) and 14", n, jobs)
+	}
+	if q := e.status().Queue; q.Failed || q.ListCapped || q.RunsUnread != 4 {
+		t.Errorf("the read: %+v; want a success with 4 runs unread", q)
 	}
 }
 

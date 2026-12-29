@@ -18,8 +18,8 @@ import (
 )
 
 // The fast queue read (SPEC.md §3.1 "Queue read"): between two full syncs it
-// reads only what is queued or in progress, so waiting and running jobs are
-// about one interval old. Every request is conditional; a read in which
+// reads only the open runs (queued, in progress or held), so waiting and
+// running jobs are about one interval old. Every request is conditional; a read in which
 // nothing changed on GitHub costs no allowance.
 
 // queueListPages bounds one status listing: 500 open runs per repository.
@@ -336,7 +336,8 @@ func (s *Server) noteIncomplete(ctx context.Context, readAt time.Time, fast bool
 // a job that reads as waiting longer than store.LongWait and that this read
 // did not see (SPEC.md §3.1 "Queue read"): it started or went away, or it is
 // confirmed at this read. A job whose read fails stays as old as it was:
-// queueNow then keeps it out of every decision.
+// queueNow then keeps it out of every decision. This alone also reads a run
+// that is held for over 72 hours, which the read itself leaves out.
 func (c *queueCycle) confirmLongWaits() {
 	st := c.server.Store
 	runs, err := st.LongWaitRuns(c.ctx, c.now.Add(-waitingHorizon), c.now.Add(-store.LongWait), c.now, longWaitReads)
@@ -417,7 +418,7 @@ func (c *queueCycle) run(repos []string) bool {
 	var open []openRun
 	for i, name := range repos {
 		// Two, queued and in progress: the lists of held runs seldom change, the
-		// second queued one almost never, and a read may go over for them.
+		// second queued one almost never, and a read may go over by those four.
 		if listing && i > 0 && (c.sent()+2 > c.perRead-left || !c.server.Now().Before(half)) {
 			jobs.queueNext, listing = name, false
 		}
@@ -470,6 +471,9 @@ func (c *queueCycle) run(repos []string) bool {
 		open = open[len(group):]
 		for i, a := range c.fetch(group) {
 			o, run, err := group[i], a.run, a.err
+			if run.Held() {
+				delete(jobs.queueEarly, run.ID) // also one that is held and in no list
+			}
 			if !o.listed && run.ID != 0 {
 				if saveErr := st.UpsertPollRun(c.ctx, o.repo, run); saveErr != nil {
 					return c.fail(o.repo, "store workflow runs", saveErr)

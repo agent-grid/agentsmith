@@ -455,8 +455,8 @@ func TestQueueReadFailing(t *testing.T) {
 func TestLongWaitIsConfirmedByOneRead(t *testing.T) {
 	e := queueTest(t, "acme/web")
 	old := e.t0.Add(-12 * time.Minute)
-	// The fast read does not ask for the jobs of runs held for over 72 hours, so
-	// only the full sync sees them.
+	// Of runs held for over 72 hours the fast read asks only for the jobs of those
+	// with a long wait, so the full sync sees these first.
 	started := e.hub.add("acme/web", 1, old, "waiting", []string{"self-hosted", "a"}, "queued")
 	e.hub.add("acme/web", 2, old, "waiting", []string{"self-hosted", "b"}, "queued")
 	e.hub.add("acme/web", 3, old, "waiting", []string{"self-hosted", "c"}, "queued")
@@ -776,7 +776,7 @@ func TestCutReadInAFullSyncConfirmsNothing(t *testing.T) {
 			run.run.Status, run.run.Conclusion, run.run.Updated = "completed", "cancelled", e.now
 			run.jobs[0].Status, run.jobs[0].Conclusion = "completed", "cancelled"
 		}
-		e.now = e.now.Add(14 * time.Second) // the listings use up the read's time
+		e.pass(4 * time.Second) // with slowFull's one, six listings use up the read's 25 s
 	})
 	q := e.queue()
 	if !cut || !q.ReadAt.After(start) || q.Stale || len(q.Ready) != 1 {

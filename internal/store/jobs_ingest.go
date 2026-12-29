@@ -923,6 +923,7 @@ type RepoRun struct {
 // LongWaitRuns lists, oldest job first and at most limit, the runs with a
 // queued job that waits since before waitsBefore and that no read since readSince saw.
 // Nothing waits in a run that finished since its jobs were read (endedUnread).
+// A run that is held for long counts too, also one runInQueue leaves out.
 func (s *Store) LongWaitRuns(ctx context.Context, from, waitsBefore, readSince time.Time, limit int) ([]RepoRun, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT r.repo,r.id,r.workflow_name,r.event,r.head_branch,r.head_sha,r.status,r.conclusion,r.run_attempt,r.created_at,r.updated_at
 		FROM runs r JOIN (SELECT run_id, MIN(`+waitsSince("")+`) AS oldest FROM jobs

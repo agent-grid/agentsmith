@@ -269,7 +269,7 @@ func TestStopsAreHeldOnDataOver90sOldNow(t *testing.T) {
 		e.hub.edit(func() {
 			e.hub.tick = func(path string) {
 				if strings.Contains(path, "status=") {
-					e.pass(7 * time.Second) // one repository's lists take over half the read
+					e.pass(2500 * time.Millisecond) // one repository's lists take over half the read
 				}
 			}
 		})
