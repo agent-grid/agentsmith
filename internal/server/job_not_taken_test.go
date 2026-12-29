@@ -491,8 +491,7 @@ func TestJobNotTakenTwoInstallations(t *testing.T) {
 // State that can't be understood is as good as none, for the pages and the next
 // sync, which writes it anew.
 func TestJobNotTakenBrokenState(t *testing.T) {
-	for _, raw := range []string{`{"jobs":[]}`, `{"jobs":`, `null`, `[]`, `{"jobs":{"1":{"read":"x"}}}`, `{"jobs":{"x":{}}}`,
-		`{"jobs":{"1":{"tries":-9,"fails":-9,"next_at":"2999-01-01T00:00:00Z"}},"repos":{"acme/web":{"fails":-9,"next_at":"2999-01-01T00:00:00Z"}}}`} {
+	for _, raw := range []string{`{"jobs":[]}`, `{"jobs":`, `null`, `[]`, `{"jobs":{"1":{"read":"x"}}}`, `{"jobs":{"x":{}}}`} {
 		t.Run(raw, func(t *testing.T) {
 			e := newNotTakenEnv(t)
 			e.job(1, time.Minute, notes(gaveUp))
@@ -529,6 +528,24 @@ func TestJobNotTakenBrokenState(t *testing.T) {
 	if got := log.String(); strings.Count(got, "could not be read, so they are asked about again") != 1 || strings.Contains(got, "asa_TESTTOKEN") {
 		t.Errorf("log %q", got)
 	}
+}
+
+// Counts and times that can't be right, as after the clock was set back, neither
+// stop the reads nor the server.
+func TestJobNotTakenDamagedState(t *testing.T) {
+	e := newNotTakenEnv(t)
+	e.job(1, time.Minute, "")
+	e.fails(1, http.StatusUnauthorized)
+	far := e.now().Add(1000 * time.Hour)
+	if err := e.st.PutState(t.Context(), notTakenKey, notTakenState{Credential: budgetKey("asa_TESTPOLL"),
+		Jobs: map[int64]notTakenJob{1: {Tries: -9, Fails: -9, NextAt: far}}, Repos: map[string]notTakenRepo{"acme/web": {Fails: -9, NextAt: far}}}); err != nil {
+		t.Fatal(err)
+	}
+	e.wantAsked("at once", 1)
+	e.says(1, notes(gaveUp))
+	e.advance(time.Minute)
+	e.wantAsked("after the first pause", 1)
+	e.wantTold("found", 1)
 }
 
 func TestJobNotTakenUnwatched(t *testing.T) {
