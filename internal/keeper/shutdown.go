@@ -186,17 +186,28 @@ func (r *renewer) of(m Machine) renewal {
 	return r.last[m.AzureID]
 }
 
+// list is the list as it is now, or why nothing may be done with it. A wait that
+// does not fit it any more ends.
+func (r *renewer) list() (f File, why string) {
+	f, err := r.load()
+	if why = r.refused(f, err); why != "" {
+		r.waits.again()
+	} else {
+		r.waits.keep(f)
+	}
+	return f, why
+}
+
 // round moves on what is due, as far as its time goes.
 func (r *renewer) round(ctx context.Context) {
 	defer r.roundOver()
-	why := ""
+	f, why := r.list()
 	defer func() {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.why = why
 	}()
-	f, err := r.load()
-	if why = r.refused(f, err); why != "" {
+	if why != "" {
 		return
 	}
 	r.forget(f)
@@ -206,6 +217,7 @@ func (r *renewer) round(ctx context.Context) {
 	}
 	in := Input{File: f}
 	r.ask(ctx, &in)
+	r.waits.hear(in)
 	if why = in.unusable(); why == "" && !in.deciding(in.Now) {
 		why = NoDecision
 	}
@@ -220,11 +232,12 @@ func (r *renewer) round(ctx context.Context) {
 		if i > 0 && elapsed(began, r.now()) > r.limits.renew-r.limits.renewOne {
 			break
 		}
+		// All counts from before the try: a host that slept in it is late already.
+		now := r.now()
 		code, over := r.renewOne(ctx, in, m)
 		if over && i > 0 {
 			break // no fault of this machine, but the first had all of the round
 		}
-		now := r.now()
 		x := renewal{due: now.Add(renewEvery), confirmed: now}
 		if code != "" {
 			x = renewal{due: now.Add(retryEvery), confirmed: r.of(m).confirmed, code: code}
@@ -319,7 +332,7 @@ func (r *renewer) renewOne(ctx context.Context, in Input, m Machine) (code strin
 	if !ok {
 		return ShutdownUnfit, false
 	}
-	if f, err := r.load(); r.refused(f, err) != "" || !reflect.DeepEqual(f, in.File) {
+	if f, why := r.list(); why != "" || !reflect.DeepEqual(f, in.File) {
 		r.tell("the list changed: a later round moves the shutdown time", "machine_id", m.ID)
 		return ShutdownFailed, true
 	}

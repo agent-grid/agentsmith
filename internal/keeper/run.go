@@ -35,11 +35,12 @@ var usual = limits{round: 45 * time.Second, list: 20 * time.Second, cloud: 10 * 
 	renew: 20 * time.Second, renewOne: 8 * time.Second}
 
 // common is what both loops of the keeper have, each one for itself: they share
-// nothing that changes but renewer.last and renewer.why.
+// nothing that changes but the waits and what the renewer found (renewer.mu).
 type common struct {
 	load  func() (File, error)
 	first File // as it was at the start
 	act   bool // false: --watch-only
+	waits *waits
 	holds func(context.Context) (*Holds, error)
 	now   func() time.Time
 	log   *slog.Logger
@@ -58,15 +59,74 @@ type keeper struct {
 	power func(ctx context.Context, vmID string) (string, error)
 	times *renewer
 
-	alone    map[string]Alone
 	lastLook time.Time
 	failed   map[int64]time.Time // by runner: the last try to write, when it failed
 	said     []Report
 }
 
+// waits are the machines that are held alone. The rounds for the labels begin and
+// end a wait. The renewer can only end one: whatever it hears of a stop counts,
+// also when the server is silent for the labels.
+type waits struct {
+	mu sync.Mutex
+	of map[string]Alone // by machine_id
+}
+
+// again: every wait begins again.
+func (w *waits) again() { w.mu.Lock(); defer w.mu.Unlock(); w.of = nil }
+
+// keep ends the waits for what is not in the list any more as it was.
+func (w *waits) keep(f File) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	maps.DeleteFunc(w.of, func(_ string, a Alone) bool {
+		return !slices.ContainsFunc(f.Machines, func(m Machine) bool { return f.waitKey(m) == a.For })
+	})
+}
+
+// hear ends the waits that an answer of the server speaks against, as Decide does.
+func (w *waits) hear(in Input) {
+	switch in.unusable() {
+	case NoAnswer:
+	case BadAnswer, HoldLabel:
+		w.again()
+	default:
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		for _, m := range in.File.Machines {
+			if slices.ContainsFunc(in.Holds.Holds, func(h Hold) bool { return h.MachineID == m.ID || namesRunnerOf(h, m) }) {
+				delete(w.of, m.ID)
+			}
+		}
+	}
+}
+
+func (w *waits) has(machine string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	_, ok := w.of[machine]
+	return ok
+}
+
+// decide is Decide with the waits as they are now, and keeps the new ones.
+func (w *waits) decide(in Input) Decision {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	in.Alone = w.of
+	d := Decide(in)
+	w.of = maps.Clone(d.Alone)
+	return d
+}
+
 // newKeeper prepares the sign-ins. It sends nothing.
 func newKeeper(f File, act bool, log *slog.Logger) (*keeper, error) {
 	azure, err := newCloud(f.Azure)
+	if err != nil {
+		return nil, err
+	}
+	// A sign-in that hangs holds up all others of its client. So the renewer has
+	// one of its own.
+	forTimes, err := newCloud(f.Azure)
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +136,7 @@ func newKeeper(f File, act bool, log *slog.Logger) (*keeper, error) {
 	}
 	key := &vault{keyID: f.GitHub.VaultKeyID, token: azure.vaultToken, http: newHTTP(requestTimeout)}
 	server := &holdReader{url: address, tokenFile: f.Server.TokenFile, http: newHTTP(requestTimeout)}
-	own := common{load: func() (File, error) { return Load(path) }, first: f, act: act, holds: server.read, now: time.Now, log: log, limits: usual}
+	own := common{load: func() (File, error) { return Load(path) }, first: f, act: act, waits: &waits{}, holds: server.read, now: time.Now, log: log, limits: usual}
 	times := own
 	times.log = log.With("part", "shutdown times")
 	return &keeper{
@@ -84,7 +144,7 @@ func newKeeper(f File, act bool, log *slog.Logger) (*keeper, error) {
 		gh: &labelClient{base: githubURL, org: f.org(), app: f.GitHub.AppID, install: f.GitHub.InstallationID, write: act,
 			sign: key.sign, http: newHTTP(requestTimeout), now: time.Now},
 		power: azure.power,
-		times: &renewer{common: times, shutdown: &shutdownClient{base: managementURL, token: azure.managementToken, http: newHTTP(requestTimeout)}},
+		times: &renewer{common: times, shutdown: &shutdownClient{base: managementURL, token: forTimes.managementToken, http: newHTTP(requestTimeout)}},
 	}, nil
 }
 
@@ -119,7 +179,7 @@ func (k *keeper) round(ctx context.Context) bool {
 	k.look()
 	f, err := k.load()
 	if code := k.refused(f, err); code != "" {
-		k.alone = nil // every wait begins again
+		k.waits.again()
 		return k.report(false, []Report{{"", code}})
 	}
 
@@ -150,9 +210,7 @@ func (k *keeper) round(ctx context.Context) bool {
 	// The holds last: they are the freshest when a label is written.
 	k.ask(ctx, &in)
 	k.look()
-	in.Alone = k.alone
-	d := Decide(in)
-	k.alone = d.Alone
+	d := k.waits.decide(in)
 	reports = append(reports, d.Reports...)
 	fit := in.unusable() == ""
 	if fit && !in.deciding(in.Now) {
@@ -193,7 +251,7 @@ func (k *keeper) look() bool {
 	if gap < maxGap {
 		return true
 	}
-	k.alone = nil
+	k.waits.again()
 	return false
 }
 
@@ -214,16 +272,13 @@ func (c *common) refused(f File, err error) string {
 func (k *keeper) stillListed(was File) (code string, same bool) {
 	f, err := k.load()
 	if code := k.refused(f, err); code != "" {
-		k.alone = nil
+		k.waits.again()
 		return code, false
 	}
 	if reflect.DeepEqual(f, was) {
 		return "", true
 	}
-	// A wait is only for what is still in the list as it was.
-	maps.DeleteFunc(k.alone, func(_ string, a Alone) bool {
-		return !slices.ContainsFunc(f.Machines, func(m Machine) bool { return f.waitKey(m) == a.For })
-	})
+	k.waits.keep(f)
 	return "", false
 }
 
@@ -236,7 +291,7 @@ func (k *keeper) readPower(ctx context.Context, f File) map[string]Reading {
 	var mu sync.Mutex
 	var reads sync.WaitGroup
 	for _, m := range f.Machines {
-		if _, waiting := k.alone[m.ID]; !waiting {
+		if !k.waits.has(m.ID) {
 			continue
 		}
 		reads.Go(func() {
@@ -380,6 +435,10 @@ func (k *keeper) writeOne(ctx context.Context, in Input, w Write) (code string, 
 	if !awake || !in.stands(w, k.now()) {
 		k.tell("the decision is too old: the next round decides", about...)
 		return WriteFailed, !awake || in.expired(k.now())
+	}
+	if !w.Hold && !in.asks(w.MachineID) && !k.waits.has(w.MachineID) {
+		k.tell("the server spoke of a stop meanwhile: the next round decides", about...)
+		return WriteFailed, false
 	}
 	if !k.act {
 		k.tell("would set labels", append(about, "labels", w.Labels)...)

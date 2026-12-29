@@ -327,6 +327,11 @@ func (in Input) inTime(h Hold, now time.Time) bool {
 	return in.Holds.AsOf.Sub(h.Since)+in.age(now) <= maxHoldAge && now.Sub(h.Since) <= maxHoldAge
 }
 
+// asks reports whether the answer has a hold for the machine.
+func (in Input) asks(machine string) bool {
+	return in.unusable() == "" && slices.ContainsFunc(in.Holds.Holds, func(h Hold) bool { return h.MachineID == machine })
+}
+
 // expired reports whether what was decided with is older than an answer may be.
 // The limits of a round leave that to a sleep or a clock that was set.
 func (in Input) expired(now time.Time) bool {

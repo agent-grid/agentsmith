@@ -127,7 +127,7 @@ func newWorld(t *testing.T, act bool) *world {
 	key := &vault{keyID: w.f.GitHub.VaultKeyID, base: srv.URL, http: newHTTP(requestTimeout),
 		token: func(context.Context, string) (string, error) { return fakeVault, nil }}
 	server := &holdReader{url: address, tokenFile: tokenFile, http: newHTTP(requestTimeout)}
-	w.k = &keeper{common: common{load: w.load, first: w.f, act: act, holds: server.read, now: w.clock, limits: usual, log: slog.New(slog.NewTextHandler(w, nil))},
+	w.k = &keeper{common: common{load: w.load, first: w.f, act: act, waits: &waits{}, holds: server.read, now: w.clock, limits: usual, log: slog.New(slog.NewTextHandler(w, nil))},
 		power: func(ctx context.Context, id string) (string, error) {
 			w.mu.Lock()
 			slow := w.slow[id]
