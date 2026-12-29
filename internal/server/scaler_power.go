@@ -23,7 +23,17 @@ func powerSince(in *scaler.Input, last scalerLast, now time.Time) {
 		known = known && !since.After(now)
 		switch {
 		case m.Power == scaler.Off:
-			m.OffAt = now.UTC()
+			proof := offProof(*m, in.Known[m.ID])
+			_, wasOn := last.OnSince[m.ID]
+			switch {
+			case known && !proof.After(since): // an older list than what made it unknown
+				m.UnknownFrom = since
+			case startedUnseen(*m, in.Known[m.ID]):
+			case wasOn && !proof.After(last.At): // a newer list had it on, and is too old by now
+				m.UnknownFrom = now.UTC()
+			default:
+				m.OffAt = proof.UTC()
+			}
 		case m.Power == scaler.On:
 			if known && m.BusyWhy == scalerSilent { // only GitHub's word changed
 				m.UnknownFrom = since
@@ -32,8 +42,8 @@ func powerSince(in *scaler.Input, last scalerLast, now time.Time) {
 			m.OffAt = last.OffAt[m.ID]
 		case known:
 			m.UnknownFrom, m.StopMissed = since, stopMissed(last, m.ID)
-			// It reported while nothing was decided, as with the mode off.
-			if m.BusyWhy != scalerRefused && m.AgentAt.After(since) && !m.AgentAt.After(now) {
+			// It called while nothing was decided, as with the mode off.
+			if now.Sub(last.At) > decisionGap && m.AgentAt.After(since) && !m.AgentAt.After(now) {
 				m.UnknownFrom = m.AgentAt.UTC()
 			}
 		default:
@@ -42,10 +52,34 @@ func powerSince(in *scaler.Input, last scalerLast, now time.Time) {
 	}
 }
 
+// decisionGap is longer than between two decisions that follow each other.
+const decisionGap = 5 * time.Minute
+
+// offProof is from when the proof is that m is off: its oldest list, or the
+// cloud's own word. The time of the decision would hide what came in between.
+func offProof(m scaler.Machine, k scaler.Known) (at time.Time) {
+	for i, s := range m.Slots {
+		if i == 0 || s.ListAt.Before(at) {
+			at = s.ListAt
+		}
+	}
+	if k.Off.After(at) {
+		at = k.Off
+	}
+	return at
+}
+
+// startedUnseen: the scaler started m, and its agent hasn't called since. It may
+// be on without any runner.
+func startedUnseen(m scaler.Machine, k scaler.Known) bool {
+	return k.Started.After(k.Off) && !m.AgentAt.After(k.Started)
+}
+
 // stillOff: m was seen off at off, and since then GitHub only has nothing to say.
 func stillOff(m scaler.Machine, off time.Time, k scaler.Known, now time.Time) bool {
 	return !off.IsZero() && !off.After(now) && (m.BusyWhy == scalerListOld || m.BusyWhy == scalerNotListed) &&
-		!m.AgentAt.After(off) && !m.OnlineAt.After(off) && !k.Started.After(off)
+		!m.AgentAt.After(off) && !m.OnlineAt.After(off) && !k.Started.After(off) && !startedUnseen(m, k) &&
+		!slices.ContainsFunc(m.Slots, func(s scaler.Slot) bool { return s.JobAt.After(off) })
 }
 
 func missedStop(r api.ScalerRefusal) bool {

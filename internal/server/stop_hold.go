@@ -331,7 +331,7 @@ var (
 	// lastReasons stay until somebody changes something, and each costs a read.
 	lastReasons = []string{holdRepoRunner, holdOwnLabels, holdGroupOpen, holdNotWatched, scaler.NoJobLabels, scaler.HeldAlready}
 	// ownReasons are why a decision drops a stop for what the machine itself is like.
-	ownReasons = []string{scaler.BusyUnknown, scaler.OffersUnknown, scaler.Draining, scaler.Reserved, scaler.Held}
+	ownReasons = []string{scaler.BusyUnknown, scaler.PowerUnknown, scaler.OffersUnknown, scaler.Draining, scaler.Reserved, scaler.Held}
 )
 
 // stopTried notes that a stop of the machine came to nothing, unless that was not

@@ -1003,7 +1003,7 @@ func (f scalerFacts) machine(rm routeMachine, listed bool) scaler.Machine {
 		return m
 	case !rm.current && !online: // PowerNotKnown
 		switch r := rm.row.Rejected; {
-		case r != nil && !r.LastAt.Before(called):
+		case r != nil && !r.LastAt.Before(called) && f.now.Sub(called) <= store.OnlineAfter: // it still calls
 			m.BusyWhy = scalerRefused
 		case len(rm.runners) == 0:
 			m.BusyWhy = scalerNoRunners
