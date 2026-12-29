@@ -14,17 +14,16 @@ name: CI
 #   duration-weighted server race lane.
 # - race-server-rest: the release snapshot when applicable and another
 #   duration-weighted server race lane.
-# - race-server-third: the lane script's own tests when applicable and another
-#   duration-weighted server race lane.
 # - race-server-fourth: the race tests of every package that no other job runs
 #   and another duration-weighted server race lane.
 # - race-server-sixth: the Windows build and vet and another duration-weighted
 #   server race lane.
 # - race-server-eighth: the race tests of internal/store and internal/burst and
 #   another duration-weighted server race lane.
-# - race-server-fifth and race-server-seventh: the remaining duration-weighted
-#   server race lanes.
-# - policy: workflow policy, gitleaks and docs tests.
+# - race-server-third, race-server-fifth and race-server-seventh: the remaining
+#   duration-weighted server race lanes.
+# - policy: workflow policy, gitleaks, docs tests and the lane script's own tests
+#   when applicable.
 # - ui: the dashboard in headless Chromium, when what it shows may have changed.
 #   Not required yet.
 # - test: the required check for policy and the eight heavy jobs.
@@ -474,55 +473,10 @@ jobs:
       docs_only: ${{ steps.paths.outputs.docs_only }}
     steps:
       - *resource_start
-      - id: checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # The merge commit and its parents, one of which is the pull request's base.
-          # On main, a push of several commits lacks the one before it: the lane
-          # script's own tests then run.
-          fetch-depth: 2
-          persist-credentials: false
-          clean: true
+      - *checkout
       - *paths
       - *setup-go
       - *fetch_node
-      # On a pull request or a push, run only when a file changed that they test.
-      # The daily run and manual runs always run them.
-      - name: race lane files changed
-        if: steps.paths.outputs.docs_only != 'true'
-        id: changes
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          set -eu
-          run=true
-          # A missing base commit (or no base at all) runs the tests.
-          if { [ "$EVENT_NAME" = pull_request ] || [ "$EVENT_NAME" = push ]; } && [ -n "$BASE_SHA" ] \
-            && git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
-            changed=$(git -c core.quotePath=false diff --name-only --no-renames "$BASE_SHA" HEAD)
-            run=false
-            while IFS= read -r path; do
-              case "$path" in
-              scripts/test-go-race* | scripts/server-race-shards* | scripts/race-test-timings* | \
-                scripts/regenerate-server-race-weights.py | go.mod | .github/workflows/ci.yml)
-                run=true
-                ;;
-              esac
-            done <<EOF
-          $changed
-          EOF
-          fi
-          echo "run=$run" >> "$GITHUB_OUTPUT"
-          echo "race lane routing tests: run=$run"
-      - name: race lane routing tests
-        if: steps.changes.outputs.run == 'true'
-        run: sh scripts/test-go-race_test.sh
-      # A new server test can need the shared database fixture: always check that
-      # the planner knows its users.
-      - name: race lane planner tests
-        if: steps.changes.outputs.run == 'false'
-        run: go test -race scripts/server-race-shards.go scripts/server-race-shards_test.go
       - run: sh scripts/test-go-race.sh third
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup_go.outcome == 'success' }}
         env:
@@ -771,7 +725,9 @@ jobs:
     runs-on:
       group: self-hosted-ci
       labels: [general-ci, linux]
-    timeout-minutes: 10
+    env:
+      GOMAXPROCS: "3"
+    timeout-minutes: 15
     steps:
       - *resource_start
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -803,6 +759,44 @@ jobs:
           cache: false
       - name: docs tests
         run: go test ./docs
+      # The race lane script's own tests took 125 s on a busy machine. The race jobs
+      # have no room for that: the planner fills them all evenly.
+      # On a pull request or a push, run only when a file changed that they test.
+      # The daily run and manual runs always run them.
+      - name: race lane files changed
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -eu
+          run=true
+          # A missing base commit (or no base at all) runs the tests.
+          if { [ "$EVENT_NAME" = pull_request ] || [ "$EVENT_NAME" = push ]; } && [ -n "$BASE_SHA" ] \
+            && git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+            changed=$(git -c core.quotePath=false diff --name-only --no-renames "$BASE_SHA" HEAD)
+            run=false
+            while IFS= read -r path; do
+              case "$path" in
+              scripts/test-go-race* | scripts/server-race-shards* | scripts/race-test-timings* | \
+                scripts/regenerate-server-race-weights.py | go.mod | .github/workflows/ci.yml)
+                run=true
+                ;;
+              esac
+            done <<EOF
+          $changed
+          EOF
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "race lane routing tests: run=$run"
+      - name: race lane routing tests
+        if: steps.changes.outputs.run == 'true'
+        run: sh scripts/test-go-race_test.sh
+      # A new server test can need the shared database fixture: always check that
+      # the planner knows its users.
+      - name: race lane planner tests
+        if: steps.changes.outputs.run == 'false'
+        run: go test -race scripts/server-race-shards.go scripts/server-race-shards_test.go
       - *resource_end
 
   ui:

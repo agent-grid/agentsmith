@@ -26,9 +26,8 @@ const laneProcesses = 2
 
 // What each lane's job does besides its server tests, in milliseconds, from
 // CI runs. All start with a setup of about 30 s. The first also has the Go
-// checks. The second has the release snapshot (about 45 s more) and the third
-// the lane script's own tests (about 85 s more), but few runs need them, so
-// neither counts. The fourth has the race tests of the packages that no other
+// checks. The second has the release snapshot (about 45 s more), but few runs
+// need it, so it doesn't count. The fourth has the race tests of the packages that no other
 // job runs (about 110 s more; Go takes some of them from its cache), the sixth
 // the Windows build and vet (about 60 s more), and the eighth the race tests of
 // internal/store and internal/burst side by side (about 60 s more).
