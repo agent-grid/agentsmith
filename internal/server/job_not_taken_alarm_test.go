@@ -74,7 +74,7 @@ func TestJobNotTakenStartedAgain(t *testing.T) {
 		t.Helper()
 		alerts, err := e.srv.scalerAlerts(t.Context(), e.now())
 		if err != nil || len(alerts) != 1 || alerts[0].Severity != mcp.SeverityWarning ||
-			alerts[0].Text != "GitHub gave up on a job because no runner took it. Its run was started again since." {
+			alerts[0].Text != "GitHub gave up on a job because no runner took it. The run was started again afterwards." {
 			t.Errorf("%+v, %v", alerts, err)
 		}
 	}

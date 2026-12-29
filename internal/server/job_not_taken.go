@@ -21,7 +21,7 @@ import (
 const (
 	jobNotTaken      = "job_not_taken"
 	jobNotTakenText  = "GitHub gave up on a job because no runner took it. Run it again."
-	jobNotTakenAgain = "GitHub gave up on a job because no runner took it. Its run was started again since."
+	jobNotTakenAgain = "GitHub gave up on a job because no runner took it. The run was started again afterwards."
 	notTakenKey      = "github_jobs_not_taken" // in the state table
 	notTakenPerCycle = 5                       // requests
 	// notTakenTries is how often a job is asked about whose messages can't be
