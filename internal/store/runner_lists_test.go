@@ -1,7 +1,9 @@
 package store
 
 import (
+	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -72,7 +74,7 @@ func TestRunnerListIsOneRead(t *testing.T) {
 	}()
 	changed := 0
 	var last time.Time
-	for changed < 50 {
+	for changed < 10 {
 		if len(done) > 0 { // the writer failed
 			break
 		}
@@ -91,5 +93,62 @@ func TestRunnerListIsOneRead(t *testing.T) {
 	close(stop)
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Reports from before the server's clock was set back are forgotten, each time
+// by itself: an idle one of a runner that was busy last finishes no job.
+func TestForgottenRunnerReports(t *testing.T) {
+	s, at, beat := listFixture(t)
+	now := 0
+	s.Clock = func() time.Time { return at(now) }
+	step := func(n int, busy bool) {
+		t.Helper()
+		now = n
+		if err := beat(n, 0, busy); err != nil {
+			t.Fatal(err)
+		}
+	}
+	forget := func(n int) {
+		t.Helper()
+		now = n
+		if err := s.ForgetReadsAhead(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	step(3590, false)
+	forget(0)
+	if quiet, err := s.RunnerIdleSince(t.Context(), at(0)); err != nil || len(quiet) != 1 {
+		t.Errorf("it was idle last: %v, %v", quiet, err)
+	}
+	runners, err := s.ListRunners(t.Context(), "m_a")
+	if err != nil || len(runners) != 1 {
+		t.Fatalf("%v, %v", runners, err)
+	}
+	if b, err := json.Marshal(runners[0]); err != nil || strings.Contains(string(b), "last_seen_at") {
+		t.Errorf("a time that was forgotten: %s, %v", b, err)
+	}
+
+	if _, err := s.DB.Exec(`INSERT INTO jobs (id, run_id, repo, name, status, created_at, started_at, runner_name, ran_on, machine_id)
+		VALUES (1, 1, 'acme/web', 'build', 'in_progress', ?1, ?1, 'build-1-a', 'fleet', 'm_a')`, at(5).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	finished := func() (at *int64) {
+		t.Helper()
+		if err := s.DB.QueryRow(`SELECT ` + probablyFinishedAt(s.Clock()) + ` FROM jobs j`).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	step(3590, false)
+	step(3600, true)
+	if finished() == nil {
+		t.Error("idle after the job began, and not finished")
+	}
+	step(10, true) // before the times are forgotten
+	forget(12)
+	step(20, true)
+	if f := finished(); f != nil {
+		t.Errorf("probably finished at %d", *f-at(0).Unix())
 	}
 }

@@ -98,6 +98,25 @@ func TestMCPRunnerListTimeRewritten(t *testing.T) {
 	f.wantList("too far ahead", "as of 20, not current, seen 20")
 	f.at(22).beat("a") // scanned before the last one
 	f.wantList("one that was held up", "as of 22, not current, seen 22")
+	// Just over the limit: one held up for long enough is not rewritten, but the
+	// one it takes the place of was. The next one is current, also when a scan
+	// failed in between.
+	for _, failed := range []bool{false, true} {
+		f = newIdleFixture(t)
+		f.agent = 312 * time.Second
+		f.at(10).beat("a!")
+		f.wantList("just too far ahead", "as of 10, not current, seen 10")
+		if failed {
+			f.noList = true
+			f.at(12).beat()
+			f.noList = false
+		}
+		f.agent = 299 * time.Second // sent at 0 by the same clock
+		f.at(13).beat("a")
+		f.wantList("one held up for long", "as of 13, not current, seen 13")
+		f.at(23).beat("a!")
+		f.wantList("the next one", "as of 23, current, seen 23")
+	}
 	// The server had the same wrong clock, and only it was set back.
 	f = newIdleFixture(t)
 	f.at(3600).beat("a")

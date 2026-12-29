@@ -56,11 +56,12 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 	// that ForgetReadsAhead wrote: the server saw no silence then.
 	var prevSeen, storedSent sql.NullInt64
 	var storedSubsec int64
+	var storedRewritten bool // its sent_at was the server's: above every usable one
 	// The snapshot watermark is unchanged until this transaction applies
 	// the runner report, so read it with the previous receipt.
 	if err := tx.QueryRowContext(ctx, `SELECT CASE WHEN heartbeat_received_ns IS NOT NULL THEN last_seen_at END,
-		runners_sent_at, runners_sent_subsec_ns FROM machines WHERE id = ?`, machineID).
-		Scan(&prevSeen, &storedSent, &storedSubsec); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		runners_sent_at, runners_sent_subsec_ns, COALESCE(runners_sent_at > COALESCE(drain_ready_sent_at, 0), 0) FROM machines WHERE id = ?`, machineID).
+		Scan(&prevSeen, &storedSent, &storedSubsec, &storedRewritten); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return out, err
 	}
 	// Liveness and host facts come from the newest receipt: a heartbeat that
@@ -155,8 +156,11 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 			if err != nil {
 				return out, err
 			}
+			// After a stored one whose sent_at the server rewrote, nobody knows that
+			// this one is newer, so it isn't current. The next one can be.
+			current := latest == nil && (hc.SentClamped || !storedRewritten)
 			if _, err := tx.ExecContext(ctx, `UPDATE machines SET runners_sent_at = ?, runners_sent_subsec_ns = ?, runner_snapshot_current = ? WHERE id = ?`,
-				Unix(hb.SentAt), hb.SentAt.Nanosecond(), boolInt(latest == nil), machineID); err != nil {
+				Unix(hb.SentAt), hb.SentAt.Nanosecond(), boolInt(current), machineID); err != nil {
 				return out, err
 			}
 			out.SnapshotApplied, out.RunnersChanged = true, changed

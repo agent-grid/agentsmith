@@ -1874,7 +1874,7 @@ type Runner struct {
 	LabelsUnknown string    `json:"labels_unknown,omitempty"`
 	ProvenLabels  []string  `json:"proven_labels,omitempty"`
 	GitHubStatus  string    `json:"github_status,omitempty"` // "online" / "offline" per GitHub
-	LastSeenAt    time.Time `json:"last_seen_at"`
+	LastSeenAt    time.Time `json:"last_seen_at,omitzero"`   // left out when from before the server's clock was set back
 }
 
 // RanOn values.

@@ -270,7 +270,9 @@ func (s *Store) listRunners(ctx context.Context, q queryer, machineID string) ([
 		}
 		r.GitHubStatus = ghStatus.String
 		r.MachineID = machineID
-		r.LastSeenAt = Time(seen)
+		if seen > 0 { // 0: forgotten (ForgetReadsAhead)
+			r.LastSeenAt = Time(seen)
+		}
 		out = append(out, r)
 	}
 	return out, rows.Err()
