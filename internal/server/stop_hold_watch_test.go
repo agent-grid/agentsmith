@@ -68,38 +68,35 @@ func TestHoldWait(t *testing.T) {
 	}
 }
 
-// Besides GitHub the machine's agent has to show every runner idle, by a list from
-// the last 60 s for which it looked after the wait: 30 s before the server got it,
-// at most. What it does not know, it does not show.
+// Besides GitHub the machine's agent has to show every runner idle, by its last
+// list, which is at most 30 s old, and by a look after the wait: 30 s before the
+// server got that, at most. What it does not know, it does not show.
 func TestAgentShowsIdle(t *testing.T) {
+	const long = time.Hour
 	for name, c := range map[string]struct {
 		with func(l *liveFixture)
-		wait time.Duration // over so long before now; 0: 89 s
+		over time.Duration // the wait, so long before the list came in
 		want bool
 	}{
-		"idle":                         {with: func(*liveFixture) {}, want: true},
-		"its list is 59 s old":         {with: func(l *liveFixture) { l.e.advance(59 * time.Second) }, want: true},
-		"its list is 60 s old":         {with: func(l *liveFixture) { l.e.advance(60 * time.Second) }},
-		"it looked after the wait":     {with: func(*liveFixture) {}, wait: 30 * time.Second, want: true},
-		"it looked just before":        {with: func(*liveFixture) {}, wait: 29 * time.Second},
-		"busy":                         {with: func(l *liveFixture) { l.agent[0] = true; l.beat() }},
-		"no listener":                  {with: func(l *liveFixture) { l.down[0] = true; l.beat() }},
-		"the second runner is busy":    {with: func(l *liveFixture) { l.second = &store.RunnerState{Online: true, Busy: true}; l.beat() }},
-		"the second one just got idle": {with: func(l *liveFixture) { l.second = &store.RunnerState{Online: true}; l.beat() }, want: true},
-		"idle, but since when":         {with: func(l *liveFixture) { l.exec(`UPDATE runners SET quiet_since = NULL WHERE machine_id = ?`, l.id[0]) }},
-		"not its last list":            {with: func(l *liveFixture) { l.exec(`UPDATE machines SET runner_snapshot_current = 0 WHERE id = ?`, l.id[0]) }},
-		"it has no runners":            {with: func(l *liveFixture) { l.exec(`DELETE FROM runners WHERE machine_id = ?`, l.id[0]) }},
-		"of another machine":           {with: func(l *liveFixture) { l.agent[1] = true; l.beat() }, want: true},
+		"idle":                         {func(*liveFixture) {}, long, true},
+		"it looked after the wait":     {func(*liveFixture) {}, 30 * time.Second, true},
+		"it looked just before":        {func(*liveFixture) {}, 29 * time.Second, false},
+		"its list is 30 s old":         {func(l *liveFixture) { l.e.advance(store.OnlineAfter) }, long, true},
+		"its list is older":            {func(l *liveFixture) { l.e.advance(store.OnlineAfter + time.Second) }, long, false},
+		"busy":                         {func(l *liveFixture) { l.agent[0] = true; l.beat() }, long, false},
+		"no listener":                  {func(l *liveFixture) { l.down[0] = true; l.beat() }, long, false},
+		"the second runner is busy":    {func(l *liveFixture) { l.second = &store.RunnerState{Online: true, Busy: true}; l.beat() }, long, false},
+		"the second one just got idle": {func(l *liveFixture) { l.second = &store.RunnerState{Online: true}; l.beat() }, long, true},
+		"idle, but since when":         {func(l *liveFixture) { l.exec(`UPDATE runners SET quiet_since = NULL WHERE machine_id = ?`, l.id[0]) }, long, false},
+		"not its last list":            {func(l *liveFixture) { l.exec(`UPDATE machines SET runner_snapshot_current = 0 WHERE id = ?`, l.id[0]) }, long, false},
+		"it has no runners":            {func(l *liveFixture) { l.exec(`DELETE FROM runners WHERE machine_id = ?`, l.id[0]) }, long, false},
+		"another machine is busy":      {func(l *liveFixture) { l.agent[1] = true; l.beat() }, long, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := idling(t)
 			l.beat()
-			at := l.e.now()
+			since := l.e.now().Add(-c.over)
 			c.with(l)
-			if c.wait == 0 {
-				c.wait = holdAgentAge + holdScanLag - time.Second
-			}
-			since := at.Add(-c.wait)
 			got, err := l.e.srv.agentIdle(t.Context(), l.id[0], since)
 			if err != nil || got != c.want {
 				t.Errorf("%v, %v", got, err)
@@ -113,11 +110,11 @@ func TestAgentShowsIdleWithoutStoppedRunners(t *testing.T) {
 	l := idling(t)
 	l.second = &store.RunnerState{}
 	l.beat()
-	if idle, err := l.e.srv.agentIdle(t.Context(), l.id[0], l.e.now().Add(-holdAgentAge)); err != nil || idle {
+	if idle, err := l.e.srv.agentIdle(t.Context(), l.id[0], l.e.now().Add(-time.Hour)); err != nil || idle {
 		t.Fatalf("with a runner that is down: %v, %v", idle, err)
 	}
 	l.exec(`UPDATE runners SET service_state = ? WHERE name = 'build-1-b'`, api.ServiceDisabled)
-	if idle, err := l.e.srv.agentIdle(t.Context(), l.id[0], l.e.now().Add(-holdAgentAge)); err != nil || !idle {
+	if idle, err := l.e.srv.agentIdle(t.Context(), l.id[0], l.e.now().Add(-time.Hour)); err != nil || !idle {
 		t.Errorf("with one that is off on purpose: %v, %v", idle, err)
 	}
 }

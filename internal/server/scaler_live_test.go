@@ -252,7 +252,7 @@ func (l *liveFixture) heldID(ctx context.Context, machine string) (int64, error)
 		if h.MachineID != machine {
 			continue
 		}
-		if h.ActionID == 0 && now.Sub(h.Since) < store.HoldSendFor {
+		if h.Phase == store.HoldWanted && now.Sub(h.Since) < store.HoldSendFor {
 			return h.ID, nil
 		}
 		err := st.ReleaseHold(ctx, h.ID, now, "test")

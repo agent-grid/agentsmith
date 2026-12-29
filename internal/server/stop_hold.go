@@ -37,11 +37,10 @@ const (
 	holdLookTime  = 14 * time.Second // of that read; the runner lists come after it
 	holdLookShare = 8 * time.Second
 
-	// The agent has to show the runners idle too, by a list from the last
-	// holdAgentAge. It looked at them before it sent that, up to 17 s in what was
-	// seen: a list counts as holdScanLag older than its receipt.
-	holdAgentAge = time.Minute
-	holdScanLag  = 30 * time.Second
+	// The agent has to show the runners idle too. It looks at them before it sends
+	// its list, up to 17 s in what was seen: a list counts as holdScanLag older
+	// than its receipt.
+	holdScanLag = 30 * time.Second
 )
 
 // holdState is what is known of the holds besides what is stored. It is in
@@ -228,11 +227,12 @@ func (s *Server) holdOver(ctx context.Context, h store.ScalerHold, now time.Time
 }
 
 // agentIdle: the machine's own agent shows that no runner has a job, by a look at
-// them after since. A runner that it can't see into has one for all we know.
+// them after since. A runner that it can't see into has one for all we know. A
+// list that is current is at most store.OnlineAfter old.
 func (s *Server) agentIdle(ctx context.Context, machine string, since time.Time) (bool, error) {
 	now := s.Now()
 	list, runners, err := s.Store.RunnerList(ctx, machine, now)
-	if err != nil || !list.Current || list.AsOf == nil || now.Sub(*list.AsOf) >= holdAgentAge || list.AsOf.Add(-holdScanLag).Before(since) {
+	if err != nil || !list.Current || list.AsOf == nil || list.AsOf.Add(-holdScanLag).Before(since) {
 		return false, err
 	}
 	idle, err := s.Store.RunnerIdleSince(ctx, now)
