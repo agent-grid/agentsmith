@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -63,6 +64,7 @@ func newNotTakenEnv(t *testing.T) *notTakenEnv {
 	e.freeze()
 	e.watch("acme/web")
 	connectGitHub(t, e.st)
+	var noting sync.Mutex // the read of the queue asks for several lists at once
 	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-RateLimit-Remaining", e.remaining)
 		repo, run := "acme/web", int64(7)
@@ -70,7 +72,9 @@ func newNotTakenEnv(t *testing.T) *notTakenEnv {
 			repo, run = "acme/api", 8
 		}
 		path := strings.TrimPrefix(r.URL.Path, "/repos/"+repo)
+		noting.Lock()
 		e.requests = append(e.requests, path)
+		noting.Unlock()
 		if status := e.down[repo]; status != 0 {
 			w.WriteHeader(status)
 			return
