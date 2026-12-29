@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -121,11 +122,16 @@ func TestAHeldRunNotReadHoldsStops(t *testing.T) {
 // jobs count once it is let go.
 func TestAHeldRunWithoutJobs(t *testing.T) {
 	e := queueTest(t, "acme/web")
+	waits := 0
+	e.s.jobs.wait = func(context.Context, time.Duration) { waits++ }
 	hr := e.hub.add("acme/web", 7, e.t0.Add(30*time.Second), "pending", selfHosted)
 	e.read(time.Minute)
 	e.unread("just created", 1)
 	e.read(11 * time.Minute)
 	e.unread("held for over 10 minutes", 0)
+	if waits != 0 {
+		t.Errorf("the reads waited %d times for jobs of a held run, want none", waits)
+	}
 	at := e.t0.Add(12 * time.Minute)
 	e.hub.edit(func() {
 		hr.run.Status, hr.run.Updated = "queued", at
@@ -154,6 +160,29 @@ func TestAHeldRunThatStartsBetweenTheLists(t *testing.T) {
 		e.read(time.Minute)
 		if q := e.queue(); len(q.Ready) != 1 {
 			t.Errorf("%s: ready %+v, want its job", held, q.Ready)
+		}
+	}
+}
+
+// GitHub lets a run go while the lists are read and does not move its
+// updated_at: the last list shows it queued. After days of being held only that
+// state has it read with the queue.
+func TestAHeldRunLetGoBetweenTheLists(t *testing.T) {
+	for _, held := range []string{"waiting", "pending"} {
+		e, hr := heldRun(t, 5*24*time.Hour, held)
+		e.hub.edit(func() {
+			queued := 0
+			e.hub.tick = func(path string) {
+				if strings.Contains(path, "status=queued") {
+					if queued++; queued == 2 {
+						hr.run.Status, hr.jobs[0].Status = "queued", "queued"
+					}
+				}
+			}
+		})
+		e.read(4 * time.Minute)
+		if q := e.queue(); len(q.Ready) != 1 || q.Ready[0].ID != 70 || e.complete() != 4*time.Minute {
+			t.Errorf("%s: ready %+v, complete_as_of %s; want job 70 and the read's time", held, q.Ready, e.complete())
 		}
 	}
 }

@@ -68,6 +68,10 @@ func TestRunReplaces(t *testing.T) {
 		"earlier attempt":                      {run("in_progress", 1, time.Second), run("queued", 2, 0), false},
 		"same time, now in progress":           {run("in_progress", 1, 0), run("queued", 1, 0), true},
 		"same time, was in progress":           {run("queued", 1, 0), run("in_progress", 1, 0), false},
+		"same time, let go":                    {run("queued", 1, 0), run("pending", 1, 0), true},
+		"same time, was let go":                {run("pending", 1, 0), run("queued", 1, 0), false},
+		"same time, held for something else":   {run("pending", 1, 0), run("waiting", 1, 0), false},
+		"held since":                           {run("pending", 1, time.Second), run("in_progress", 1, 0), true},
 		"attempt 0 is the first, in progress":  {run("in_progress", 0, 0), run("queued", 1, 0), true},
 		"attempt 0 is the first, no longer so": {run("queued", 0, 0), run("in_progress", 1, 0), false},
 	} {

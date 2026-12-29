@@ -449,9 +449,10 @@ func (c *queueCycle) run(repos []string) bool {
 			open = append(open, openRun{name, q, run, in, jobs.queueFailed[q.Run.ID]})
 		}
 	}
-	// Kept while a run is open, also when a read does not get to it.
+	// Kept while a run is open, also when a read does not get to it. One that
+	// GitHub holds back may get its jobs only once it is let go.
 	maps.DeleteFunc(jobs.queueEarly, func(id int64, _ int) bool {
-		return !slices.ContainsFunc(open, func(o openRun) bool { return o.stored.Run.ID == id })
+		return !slices.ContainsFunc(open, func(o openRun) bool { return o.stored.Run.ID == id && !o.run.Held() })
 	})
 	// A long list never takes the job reads' share.
 	c.perRead = max(c.perRead, c.sent()+left)
@@ -514,10 +515,10 @@ func (c *queueCycle) run(repos []string) bool {
 }
 
 // readEarly asks once more for the jobs of runs that GitHub listed without them,
-// once for each attempt: a run that is stuck costs no wait at every read. One
-// that still has none is unread, which holds every stop, until a later read. The
-// read of the queue stands whatever comes of this: false only when the jobs
-// can't be stored.
+// once for each attempt: a run that is stuck costs no wait at every read, and one
+// that is held none. A run that still has none is unread, which holds every stop,
+// until a later read. The read of the queue stands whatever comes of this: false
+// only when the jobs can't be stored.
 func (c *queueCycle) readEarly(runs []openRun) bool {
 	jobs, still := c.server.jobs, len(runs)
 	if jobs.queueEarly == nil {
@@ -525,7 +526,7 @@ func (c *queueCycle) readEarly(runs []openRun) bool {
 	}
 	var left []openRun
 	for _, o := range runs {
-		if attempt, ok := jobs.queueEarly[o.run.ID]; !ok || attempt != o.run.Attempt {
+		if attempt, ok := jobs.queueEarly[o.run.ID]; !o.run.Held() && (!ok || attempt != o.run.Attempt) {
 			left = append(left, o)
 		}
 	}
