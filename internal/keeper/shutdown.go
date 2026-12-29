@@ -168,10 +168,16 @@ func (in Input) deciding(now time.Time) bool {
 }
 
 // renew moves the shutdown times on that are due, whatever the machine does.
-// Decide found nothing wrong with in.Holds. It reports whether the server decides.
-func (k *keeper) renew(ctx context.Context, in Input) bool {
+// Decide found nothing wrong with in.Holds. The code says why none may be moved.
+func (k *keeper) renew(ctx context.Context, in Input) string {
+	due := slices.DeleteFunc(slices.Clone(in.File.Machines), func(m Machine) bool { return elapsed(k.renewals[m.AzureID].due, k.now()) < 0 })
+	if len(due) > 0 && in.expired(k.now()) { // the labels took that long
+		if code := k.askAgain(ctx, &in); code != "" {
+			return code
+		}
+	}
 	if !in.deciding(k.now()) {
-		return false
+		return NoDecision
 	}
 	if k.renewals == nil {
 		k.renewals = map[string]renewal{}
@@ -179,19 +185,22 @@ func (k *keeper) renew(ctx context.Context, in Input) bool {
 	ctx, cancel := context.WithTimeout(ctx, k.limits.renew)
 	defer cancel()
 	end, _ := ctx.Deadline()
-	due := slices.DeleteFunc(slices.Clone(in.File.Machines), func(m Machine) bool { return k.now().Before(k.renewals[m.AzureID].due) })
 	slices.SortStableFunc(due, func(a, b Machine) int {
 		return k.renewals[a.AzureID].due.Compare(k.renewals[b.AzureID].due)
 	})
 	for i, m := range due[:min(len(due), renewAtOnce)] {
 		// Who can't get all of his time stays due, and comes before those that
-		// were tried. An answer that got too old is no fault of a machine either.
-		if i > 0 && time.Until(end) < k.limits.renewOne || in.age(k.now()) > maxAnswerAge {
+		// were tried.
+		if i > 0 && (time.Until(end) < k.limits.renewOne || in.expired(k.now())) {
 			break
 		}
 		r := k.renewals[m.AzureID]
 		var over bool
-		if r.code, over = k.renewOne(ctx, in, m); r.code == "" {
+		r.code, over = k.renewOne(ctx, in, m)
+		if over && i > 0 {
+			break // no fault of this machine, but the first had all of the round
+		}
+		if r.code == "" {
 			r.confirmed = k.now()
 			r.due = r.confirmed.Add(renewEvery)
 		} else {
@@ -202,7 +211,30 @@ func (k *keeper) renew(ctx context.Context, in Input) bool {
 			break
 		}
 	}
-	return true
+	return ""
+}
+
+// askAgain gets a new answer of the server into in, or says what is wrong with it.
+func (k *keeper) askAgain(ctx context.Context, in *Input) string {
+	var err error
+	in.Asked = k.now()
+	in.Holds, err = k.askHolds(ctx)
+	in.Now = k.now()
+	switch {
+	case err != nil:
+		k.tell("holds not read", "error", err)
+		if errors.Is(err, errUnfit) {
+			return BadAnswer
+		}
+		return NoAnswer
+	case !in.Holds.recent(in.Now) || in.expired(in.Now):
+		return NoAnswer
+	case !in.Holds.understood():
+		return BadAnswer
+	case in.Holds.HoldLabel != in.File.HoldLabel:
+		return HoldLabel
+	}
+	return ""
 }
 
 // renewed reports whether every machine has a time that was confirmed lately and
@@ -218,7 +250,7 @@ func (k *keeper) renewed(f File) (bool, []Report) {
 		if r.code != "" {
 			reports = append(reports, Report{m.ID, r.code})
 		}
-		ok = ok && r.code == "" && !r.confirmed.IsZero() && k.now().Sub(r.confirmed) <= 2*renewEvery
+		ok = ok && r.code == "" && elapsed(r.confirmed, k.now()) <= 2*renewEvery
 	}
 	maps.DeleteFunc(k.renewals, func(id string, _ renewal) bool { return !listed[id] })
 	return ok, reports
@@ -248,9 +280,9 @@ func (k *keeper) renewOne(ctx context.Context, in Input, m Machine) (code string
 	if !want.After(nextAt(clock, now).Add(closeEnough)) {
 		return "", false
 	}
-	if in.age(now) > maxAnswerAge || !in.Holds.recent(now) || !in.deciding(now) {
+	if in.expired(now) || !in.deciding(now) {
 		k.tell("the server's answer is too old: a later round moves the shutdown time", "machine_id", m.ID)
-		return ShutdownFailed, false
+		return ShutdownFailed, true
 	}
 	to := want.Format("1504")
 	if !k.act {

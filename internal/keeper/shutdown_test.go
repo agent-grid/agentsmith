@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 func TestNextAt(t *testing.T) {
@@ -488,5 +489,184 @@ func TestOnlineCheckReadsTheSchedules(t *testing.T) {
 		if err != nil && strings.Contains(err.Error(), fakeAzure) {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// behind is a server whose clock is 54 seconds behind ours, whenever it is
+// asked: an answer is good for 6 more seconds. A "METHOD path" of took takes so long.
+func (w *world) behind(took map[string]time.Duration) {
+	w.before = func(what string) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.now = w.now.Add(took[what])
+		if what == "POST /mcp" {
+			h := *w.holds.(*Holds)
+			h.AsOf = w.now.Add(-54 * time.Second)
+			h.LastDecisionAt = h.AsOf
+			h.Holds = slices.Clone(h.Holds)
+			for i := range h.Holds {
+				h.Holds[i].Since = h.AsOf
+			}
+			w.holds = &h
+		}
+	}
+}
+
+// The first one of a round uses up the server's answer, each time. That is no
+// failed try of the next one, who then comes first and gets a new answer.
+func TestAnOldAnswerIsNoTurn(t *testing.T) {
+	t.Parallel()
+	const s = time.Second
+	for name, c := range map[string]struct {
+		first, second time.Duration
+		status        int // of the first one
+	}{
+		"old before the second read": {8 * s, s / 4, http.StatusInternalServerError},
+		"old during the second read": {5 * s, 2 * s, http.StatusInternalServerError},
+		"the first one just slow":    {7 * s, s / 4, 0},
+	} {
+		w := newWorld(t, true)
+		m, other := w.f.Machines[0], w.f.Machines[1]
+		w.setClock(m, "0400")
+		w.setClock(other, "0400")
+		w.fail["GET "+schedulePath(m)] = c.status
+		w.behind(map[string]time.Duration{"GET " + schedulePath(m): c.first, "GET " + schedulePath(other): c.second})
+		for range 2 {
+			w.round()
+			if slices.Contains(w.k.said, Report{"m2", ShutdownFailed}) {
+				t.Errorf("%s: failed without a fair try", name)
+			}
+			w.advance(15 * s)
+		}
+		if w.clockOf(other) == "0400" {
+			t.Errorf("shutdown time, %s: never its turn: %v", name, w.azure)
+		}
+
+		w = newWorld(t, true)
+		const get21 = "GET /orgs/acme/actions/runners/21"
+		w.put(11, "stop-hold")
+		w.put(21, "stop-hold")
+		w.setHolds(holdOf(m, 1, PhaseRelease), holdOf(other, 2, PhaseRelease))
+		w.fail[get11] = c.status
+		w.behind(map[string]time.Duration{get11: c.first, get21: c.second})
+		for range 4 {
+			w.round()
+			w.advance(15 * s)
+		}
+		if sameLabels(w.labels(21), []string{"stop-hold"}) {
+			t.Errorf("labels, %s: never its turn: %v", name, w.asked)
+		}
+	}
+}
+
+// The labels took so long that the server's answer is old: it is asked again
+// for the shutdown times, and what it says then counts.
+func TestShutdownTimesGetANewAnswer(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		second func(*world)
+		moves  int
+		code   string
+	}{
+		"good":        {func(*world) {}, 1, ""},
+		"silent":      {func(w *world) { w.holds = nil }, 0, NoAnswer},
+		"unknown":     {func(w *world) { w.holds.(*Holds).Holds = nil }, 0, BadAnswer},
+		"other label": {func(w *world) { w.holds.(*Holds).HoldLabel = "other" }, 0, HoldLabel},
+		"no decision": {func(w *world) { w.holds.(*Holds).LastDecisionAt = time.Time{} }, 0, NoDecision},
+	} {
+		w := newWorld(t, true)
+		m := w.f.Machines[0]
+		w.setClock(m, "0400")
+		w.put(11, "stop-hold")
+		w.setHolds(holdOf(m, 1, PhaseRelease))
+		w.fail[get11] = http.StatusInternalServerError
+		w.behind(map[string]time.Duration{get11: 10 * time.Second})
+		behind, asked := w.before, 0
+		w.before = func(what string) {
+			if behind(what); what != "POST /mcp" {
+				return
+			}
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			if asked++; asked == 2 {
+				c.second(w)
+			}
+		}
+		w.round()
+		if w.moves() != c.moves || asked != 2 || c.code != "" && !slices.Contains(w.k.said, Report{"", c.code}) {
+			t.Errorf("%s: %d writes, asked %d times, %v", name, w.moves(), asked, w.k.said)
+		}
+		w.round() // nothing is due, or the answer is new: no more questions than that
+		if c.moves == 1 && asked != 3 {
+			t.Errorf("%s: asked %d times", name, asked)
+		}
+	}
+}
+
+// slept is t after a sleep of the host: the wall clock went on, the monotonic
+// one stood still. Nothing public makes such a time.
+func slept(t *testing.T, at time.Time, d time.Duration) time.Time {
+	t.Helper()
+	out := at.Add(d)
+	// The second word of a time.Time that has a monotonic reading is that reading.
+	*(*int64)(unsafe.Add(unsafe.Pointer(&out), 8)) -= int64(d)
+	if out.Sub(at) != 0 || out.Round(0).Sub(at.Round(0)) != d {
+		t.Fatal("time.Time is not what it was: make the sleep in another way")
+	}
+	return out
+}
+
+// While the host sleeps the monotonic clock stands still, Azure's does not.
+func TestSleepCounts(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, true)
+	w.now = time.Now()
+	w.setHolds()
+	for _, m := range w.f.Machines {
+		w.setClock(m, w.now.UTC().Add(time.Hour).Format("1504"))
+	}
+	n := len(w.f.Machines)
+	if w.round(); w.moves() != n {
+		t.Fatalf("%d writes", w.moves())
+	}
+	w.now = slept(t, w.now.Add(time.Minute), 80*time.Minute)
+	w.setHolds()
+	if w.round(); w.moves() != 2*n {
+		t.Fatalf("after the sleep: %d writes, want %d", w.moves(), 2*n)
+	}
+
+	// What was confirmed before a sleep is old after it.
+	w.now = slept(t, w.now, 31*time.Minute)
+	if ok, _ := w.k.renewed(w.f); ok {
+		t.Error("confirmed before the sleep, and still good")
+	}
+	// A pause that GitHub asked for, and a token, end during a sleep.
+	now := time.Now()
+	gh := &labelClient{now: func() time.Time { return now }, waitFor: now.Add(time.Hour)}
+	if !gh.paused() {
+		t.Error("no pause")
+	}
+	if now = slept(t, now, 2*time.Hour); gh.paused() {
+		t.Error("the pause is longer than GitHub asked for")
+	}
+}
+
+// The runners' part finds that the list is gone: the round is over for Azure, too.
+func TestNoShutdownTimeAfterTheListIsGone(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, true)
+	m := w.f.Machines[0]
+	w.setClock(m, "0400")
+	w.put(11, "stop-hold")
+	w.setHolds(holdOf(m, 1, PhaseRelease))
+	loads := 0
+	w.k.load = func() (File, error) {
+		if loads++; loads == 2 {
+			return File{}, os.ErrNotExist
+		}
+		return w.load()
+	}
+	if w.round(); len(w.azure) != 0 || loads != 2 || !slices.Contains(w.k.said, Report{"", ListRefused}) {
+		t.Fatalf("%d loads, %v, %v", loads, w.azure, w.k.said)
 	}
 }
