@@ -280,8 +280,13 @@ func TestAlarmsOutliveTheirMachine(t *testing.T) {
 			x.ok(l.e.st.RevokeMachine(t.Context(), l.id[0], l.e.now()))
 			x.want("told", x.hear("(removed)"), c.want)
 			// The dashboard names it too.
-			if all, err := l.e.srv.scalerAlerts(t.Context(), l.e.now()); err != nil || !slices.ContainsFunc(all, func(a api.ScalerAlert) bool { return a.Code == name && a.Machine == "build-1 (removed)" }) {
+			if all, err := l.e.srv.scalerAlerts(t.Context(), l.e.now()); err != nil || !slices.ContainsFunc(all, func(a api.ScalerAlert) bool {
+				return a.Code == name && a.Machine == "build-1 (removed)" && (!strings.Contains(a.Text, "removed machine"))
+			}) {
 				t.Errorf("%+v %v", all, err)
+			}
+			if all, _ := l.e.srv.scalerAlerts(t.Context(), l.e.now()); name == "job_lost" && !slices.ContainsFunc(all, func(a api.ScalerAlert) bool { return strings.Contains(a.Text, "gave build-1 (removed) job") }) {
+				t.Errorf("not in its text: %+v", all)
 			}
 			l.e.advance(time.Minute)
 			x.want("once", x.hear("(removed)"))
@@ -297,13 +302,24 @@ func TestAlarmsOutliveTheirMachine(t *testing.T) {
 	t.Run("emergency release", func(t *testing.T) {
 		l := waiting(t)
 		p := l.inventory()
+		p.Machines[0].HandsOff, p.Machines[0].Reason = true, "maintenance"
 		p.Machines[1].HandsOff, p.Machines[1].Reason = true, "maintenance"
 		l.publish(&p)
 		l.releaseExample(&p, 1)
 		l.exec(`UPDATE scaler_exclusions SET ending = 'emergency'`)
 		x := listen(l.e)
 		x.ok(l.e.st.RevokeMachine(t.Context(), l.id[1], l.e.now()))
+		x.ok(l.e.st.RevokeMachine(t.Context(), l.id[0], l.e.now()))
 		x.want("told", x.hear("build-2 (removed): It is or was set aside"), "silent|FOR INFORMATION")
+		all, err := l.e.srv.scalerAlerts(t.Context(), l.e.now())
+		x.ok(err)
+		for _, want := range []string{"build-1 (removed): Set aside", "build-2 (removed): Emergency release"} {
+			if !slices.ContainsFunc(all, func(a api.ScalerAlert) bool {
+				return a.Code == "hands_off" && strings.HasPrefix(a.Machine+": "+a.Text, want)
+			}) {
+				t.Errorf("no %q in %+v", want, all)
+			}
+		}
 	})
 	t.Run("guard_ends", func(t *testing.T) {
 		w := newWatch(t, "live", 180, 3600)
@@ -372,6 +388,35 @@ func TestAlertsUnreadMachinesKnown(t *testing.T) {
 		for range 3 {
 			x.want("still quiet", blind(x))
 			x.advance(time.Hour)
+		}
+	})
+	t.Run("removed or shut down meanwhile", func(t *testing.T) {
+		for name, leave := range map[string]func(x *soundEnv, id string){
+			"removed": func(x *soundEnv, id string) { x.ok(x.st.RevokeMachine(t.Context(), id, x.now())) },
+			"shut down": func(x *soundEnv, id string) {
+				_, err := x.st.DB.Exec(`UPDATE machines SET stopped_at = ?, stopped_by = 'user' WHERE id = ?`, x.now().Unix(), id)
+				x.ok(err)
+			},
+		} {
+			for _, hours := range []int{0, 30} { // 30: it was quiet
+				t.Run(fmt.Sprintf("%s after %d hours", name, hours), func(t *testing.T) {
+					x, er, hide := start(t)
+					x.advance(time.Duration(hours)*time.Hour + time.Minute)
+					if hours > 0 {
+						x.want("quiet", x.hear("disk"))
+					}
+					leave(x, er.MachineID)
+					hide()
+					x.want("it ends at once", blind(x), "sound|ALARM ENDED")
+					if !strings.Contains(x.got[0], alarmNoteLeft) {
+						t.Errorf("%q", x.got)
+					}
+					for range 3 {
+						x.advance(time.Hour)
+						x.want("and is over", blind(x))
+					}
+				})
+			}
 		}
 	})
 	t.Run("an end that waits", func(t *testing.T) {
@@ -821,4 +866,20 @@ func TestRemovedMachineKeepsItsShortName(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Without the names of removed machines the messages go out all the same.
+func TestAlarmNamesUnread(t *testing.T) {
+	l := waiting(t)
+	l.minute()
+	l.exec(`UPDATE scaler_actions SET start_power = 'stopped', start_power_since = ?`, l.e.now().Unix())
+	x := listen(l.e)
+	x.ok(l.e.st.RevokeMachine(t.Context(), l.id[0], l.e.now()))
+	x.srv.alarms.read = func(context.Context) (mcp.Attention, error) { // the list itself needs the names too
+		it := scalerItem("start_unresolved", mcp.SeverityWarning)
+		it.Subject.Machine = &mcp.MachineRef{ID: l.id[0], Name: "build-1"}
+		return mcp.Attention{Items: []mcp.AttentionItem{it}}, nil
+	}
+	l.exec(`UPDATE machines SET revoked_at = 'unreadable' WHERE id = ?`, l.id[0])
+	x.want("told", x.hear("start ended"), "sound|A removed machine: ")
 }

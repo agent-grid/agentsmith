@@ -790,12 +790,15 @@ func TestAlarmNames(t *testing.T) {
 // Machines are named once, removed ones as such, and counted where each of the
 // messages is about one of them.
 func TestAffectedMachines(t *testing.T) {
-	f := alarmFleet{names: map[string]api.AlarmMachine{"m_1": {Short: "build-1"}, "m_2": {Short: "build-2"}},
+	f := alarmFleet{names: map[string]api.AlarmMachine{"m_1": {Short: "build-1"}, "m_2": {Short: "build-2"}, "m_7": {Short: "build-1"}},
 		removed: map[string]string{"m_3": "build-3", "m_4": "", "m_5": "", "m_6": "build-3"}}
 	for ids, want := range map[string][2]string{
 		"m_2 m_1 m_1": {"build-1, build-2", "build-1 (2), build-2"},
 		"m_3 m_3 m_1": {"build-1, build-3 (removed)", "build-1, build-3 (removed, 2)"},
-		"m_6 m_3 m_3": {"build-3 (removed), build-3 (removed)", "build-3 (removed), build-3 (removed, 2)"}, // two of one name
+		"m_6 m_3 m_3": {"2 removed machines called build-3", "2 removed machines called build-3 (3)"},
+		"m_6 m_3":     {"2 removed machines called build-3", "2 removed machines called build-3"},
+		"m_7 m_1 m_2": {"2 machines called build-1, build-2", "2 machines called build-1, build-2"},
+		"m_7 m_1 m_1": {"2 machines called build-1", "2 machines called build-1 (3)"},
 		"m_4 m_4":     {"a removed machine", "a removed machine (2)"},
 		"m_4 m_5":     {"2 removed machines", "2 removed machines"},
 		"m_4 m_5 m_5": {"2 removed machines", "2 removed machines (3)"},

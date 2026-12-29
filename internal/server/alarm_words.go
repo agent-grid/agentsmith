@@ -214,45 +214,47 @@ type alarmWho struct {
 	removed bool // one of them was removed
 }
 
-// affected are the machines of items, sorted, each by itself also when two have
-// the same name. count: with how many of the items are about each.
+// affected are the machines of items, sorted, those of one name together. count:
+// with how many of the items are about them, where that is more than one each.
 func (f alarmFleet) affected(items []store.AlarmItem, count bool) (who alarmWho) {
-	type kind struct {
-		id, name string // id is "" for all that have no name
-		removed  bool
+	type called struct {
+		name    string // "": none that can be said
+		removed bool
 	}
-	about, unnamed := map[kind]int{}, map[string]bool{}
+	ids, about := map[called]map[string]bool{}, map[called]int{}
 	for _, it := range items {
 		if it.Machine == "" {
 			continue
 		}
 		m, there := f.names[it.Machine]
-		k := kind{it.Machine, m.Short, !there}
+		c := called{m.Short, false}
 		if !there {
-			if k.name = f.removed[it.Machine]; k.name == "" {
-				k.id, unnamed[it.Machine] = "", true
-			}
+			c = called{f.removed[it.Machine], true}
 		}
-		about[k]++
+		if ids[c] == nil {
+			ids[c] = map[string]bool{}
+		}
+		ids[c][it.Machine] = true
+		about[c]++
 	}
-	for k, n := range about {
-		who.removed = who.removed || k.removed
-		s, times := k.name, ""
-		each := 1 // machines that this name stands for
-		if s == "" {
-			each = len(unnamed)
-		}
-		if count && n > each {
+	for c, n := range about {
+		who.removed = who.removed || c.removed
+		machines, times := len(ids[c]), ""
+		if count && n > machines {
 			times = fmt.Sprint(n)
 		}
+		s := c.name
 		switch {
-		case s != "" && k.removed:
-			s += " (" + strings.TrimSuffix("removed, "+times, ", ") + ")"
-			times = ""
-		case s == "" && len(unnamed) > 1:
-			s = fmt.Sprintf("%d removed machines", len(unnamed))
-		case s == "":
+		case s == "" && machines == 1:
 			s = alarmRemoved
+		case s == "":
+			s = fmt.Sprintf("%d removed machines", machines)
+		case machines > 1 && c.removed:
+			s = fmt.Sprintf("%d removed machines called %s", machines, s)
+		case machines > 1:
+			s = fmt.Sprintf("%d machines called %s", machines, s)
+		case c.removed:
+			s, times = s+" ("+strings.TrimSuffix("removed, "+times, ", ")+")", ""
 		}
 		if times != "" {
 			s += " (" + times + ")"

@@ -313,11 +313,11 @@ func (f alarmFleet) left(code, machine string) bool {
 // absent is about one thing that an open alarm is about. Only what the look
 // could judge is over (SPEC.md §3.11).
 func (j alarmJudge) absent(event string, it store.AlarmItem) alarmAbsence {
+	if j.fleet.left(it.Code, it.Machine) { // known also when the alerts can't be read
+		return absentGone
+	}
 	if j.failed {
 		return absentUnknown
-	}
-	if j.fleet.left(it.Code, it.Machine) {
-		return absentGone
 	}
 	for _, u := range j.look.Unjudged {
 		if (u.Code == it.Code || u.Code == event || u.Code == mcp.KindScaler && !slices.Contains(mcp.AttentionKinds, it.Code)) &&
