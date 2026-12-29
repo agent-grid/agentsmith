@@ -22,6 +22,11 @@ organization permission "Self-hosted runners: read and write", read from
 standard input or from the descriptor given with --token-fd. It never leaves
 this process except to GitHub. Azure is reached with the login of `az`.
 
+Whoever may register runners in the organization could add one with our labels.
+So `run` starts only with an empty runner group, checks that ours is then the
+only one, and compares the job's runner with ours by name and id. If another
+one is there or has the job, it cancels the run with the login of `gh`.
+
 The registration (GitHub's just-in-time config) is a secret, so:
 
 - it is held in memory only: in no argument, file, tag or message. Messages
@@ -137,6 +142,10 @@ class HTTPFail(Fail):
     def __init__(self, what, status, code=""):
         self.status = status
         super().__init__(f"{what}: " + (f"HTTP {status} {code}".strip() if status else "no answer"))
+
+
+class Intruder(Fail):
+    """A runner that is not ours has the job, or can get it."""
 
 
 class Stopped(BaseException):
@@ -586,10 +595,35 @@ class GitHub:
             raise Fail("the runner group is not limited to this one repository")
         if group.get("allows_public_repositories") is not True:
             raise Fail("the runner group refuses public repositories")
-        runners = self.pages("reading the runner group's runners", path + "/runners", "runners")
+        runners = self.group_runners(group["id"])
         if any(not NAME.fullmatch(str(r.get("name"))) for r in runners):
             raise Fail("the runner group has a runner that was not made here")
+        if runners:
+            raise Fail("the runner group is not empty: another run is active, or an earlier one left its registration (sweep --registrations)")
         return group["id"]
+
+    def group_runners(self, group):
+        return self.pages("reading the runner group's runners", f"/orgs/{self.org}/actions/runner-groups/{group}/runners", "runners")
+
+    def check_alone(self, group, runner):
+        """Our runner is the only one that can take the job. GitHub may need a
+        moment to list a new one."""
+        for _ in range(6):
+            found = [r.get("id") for r in self.group_runners(group)]
+            if found == [runner]:
+                return
+            if any(i != runner for i in found):
+                raise Intruder("another runner is in the runner group")
+            sleep(POLL)
+        raise Fail("the runner group does not list the new runner")
+
+    def check_taker(self, job, name, runner):
+        """Whether our runner has the job. A name can be copied, an id can't."""
+        if not job or not (job.get("runner_name") or job.get("runner_id")):
+            return False
+        if (job.get("runner_name"), job.get("runner_id")) != (name, runner):
+            raise Intruder(f"ANOTHER RUNNER TOOK THE JOB {job.get('name')}. All that the job could read counts as exposed. Stop the release")
+        return True
 
     def check_run(self, run, role):
         """A VM takes any waiting job with its label. So the job that is meant
@@ -642,10 +676,11 @@ class GitHub:
         body = {"name": name, "runner_group_id": group, "labels": [JOBS[role][1]], "work_folder": "_work"}
         answer = self.call("registering the runner", "POST", f"/orgs/{self.org}/actions/runners/generate-jitconfig", body=body)
         config = answer.get("encoded_jit_config")
+        runner = (answer.get("runner") or {}).get("id")
         # It goes between quotes in a shell script.
-        if not isinstance(config, str) or not re.fullmatch(r"[A-Za-z0-9+/=_-]+", config):
+        if not isinstance(config, str) or not re.fullmatch(r"[A-Za-z0-9+/=_-]+", config) or not isinstance(runner, int):
             raise Fail("registering the runner: GitHub gave no usable config")
-        return config
+        return config, runner
 
     def forget(self, mine):
         """Removes the registrations that mine() picks by name. Returns the
@@ -704,18 +739,31 @@ def forms(text):
     return out
 
 
-def wait_for_job(azure, github, name, run, role, start, end):
-    """Returns the finished job, or None with the reason printed."""
+def cancel(repo, run):
+    """Cancels the run, with the login of `gh`: the token for the runners can't."""
+    command = ["gh", "api", "--silent", "-X", "POST", f"/repos/{repo}/actions/runs/{run}/cancel"]
+    try:
+        subprocess.run(command, check=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=30, start_new_session=True)
+        say(f"asked GitHub to cancel run {run}. Check that it ended")
+    except (OSError, subprocess.SubprocessError):
+        say(f"RUN {run} IS NOT CANCELLED. Do it now: " + " ".join(command))
+
+
+def wait_for_job(azure, github, name, group, runner, run, role, start, end):
+    """Returns the finished job, or None with the reason printed. Raises
+    Intruder when another runner has the job, or could still get it."""
     last, taken = "", False
     while clock() < end:
         try:
             job = github.job(run, role)
-            if job and job.get("runner_name") == name:
+            if github.check_taker(job, name, runner):
                 if not taken:
-                    say(f"the job {JOBS[role][0]} runs on {name}")
+                    say(f"the job {JOBS[role][0]} runs on {name}, runner {runner}")
                 taken = True
                 if job.get("status") == "completed":
                     return job
+            elif any(r.get("id") != runner for r in github.group_runners(group)):
+                raise Intruder("another runner is in the runner group")
             state = azure.state(name)
             if state != "running":
                 # GitHub can be a little behind the VM.
@@ -817,7 +865,8 @@ def run(config, args):
     try:
         try:
             if github:
-                secret = github.register(name, group, role)
+                secret, runner = github.register(name, group, role)
+                github.check_alone(group, runner)
             elif reader:
                 secret = ""
             else:
@@ -842,7 +891,7 @@ def run(config, args):
             if len([r for r in azure.inventory() if r.kind == VMS]) > MAX_VMS:
                 raise Fail(f"another VM was made at the same time, and {MAX_VMS} is the limit")
             if github:
-                job = wait_for_job(azure, github, name, args.run, role, sent, sent + LIFE[role] - DELETE)
+                job = wait_for_job(azure, github, name, group, runner, args.run, role, sent, sent + LIFE[role] - DELETE)
                 taken = bool(job)
                 ok = taken and job.get("conclusion") == "success"
                 if job:
@@ -853,6 +902,9 @@ def run(config, args):
                 ok = wait_for_probe(azure, name, sent + LIFE[role] - DELETE, needles)
         except Stopped:
             say("stopped by a signal")
+        except Intruder as e:
+            say(reason(e))
+            cancel(config["GITHUB_REPO"], args.run)
         except Exception as e:
             say(reason(e))
         finally:

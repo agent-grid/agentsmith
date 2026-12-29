@@ -183,16 +183,23 @@ class DraftTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.files = directory.name
-        with open(self.files + "/a", "w") as f:
-            f.write("a")
-        self.asset = {"name": "a", "digest": "sha256:" + hashlib.sha256(b"a").hexdigest()}
+        self.asset = self.file("a", b"a")
+        sums = f"{self.asset['digest'][7:]}  a\n".encode()
+        self.sums = self.file("checksums.txt", sums)
+        self.publish = ("publish", self.files, self.sums["digest"][7:])
         self.releases = [{"id": 1, "tag_name": "v0.1.2", "draft": False, "assets": []}]
         self.calls = []
         self.tag = {"type": "tag", "sha": "1" * 40}
         self.tag_objects = {"1" * 40: {"type": "commit", "sha": COMMIT}}
 
+    def file(self, name, data):
+        """Writes a file, and gives it as GitHub lists an asset."""
+        with open(f"{self.files}/{name}", "wb") as f:
+            f.write(data)
+        return {"name": name, "digest": "sha256:" + hashlib.sha256(data).hexdigest()}
+
     def draft(self, **more):
-        return dict({"id": 2, "tag_name": "v0.1.3", "draft": True, "assets": [self.asset]}, **more)
+        return dict({"id": 2, "tag_name": "v0.1.3", "draft": True, "assets": [self.asset, self.sums]}, **more)
 
     def call(self, method, path, body=None):
         self.calls.append((method, path.split("?")[0], body))
@@ -232,19 +239,19 @@ class DraftTest(unittest.TestCase):
 
     def test_publish(self):
         self.releases.append(self.draft())
-        self.assertEqual(self.run_draft("publish", self.files), (True, [("PATCH", "/repos/acme/web/releases/2", {"draft": False, "make_latest": "true"})]))
+        self.assertEqual(self.run_draft(*self.publish), (True, [("PATCH", "/repos/acme/web/releases/2", {"draft": False, "make_latest": "true"})]))
 
     def test_publish_below_the_highest_version(self):
         self.releases += [{"id": 9, "tag_name": "v0.2.0", "draft": False, "assets": []}, self.draft()]
         want = [("PATCH", "/repos/acme/web/releases/2", {"draft": False, "make_latest": "false"})]
-        self.assertEqual(self.run_draft("publish", self.files), (True, want))
+        self.assertEqual(self.run_draft(*self.publish), (True, want))
 
     def test_tag_changed_on_github(self):
         self.releases.append(self.draft())
         again = "2" * 40
         self.tag_objects[again] = {"type": "tag", "sha": "1" * 40}
         self.tag = {"type": "tag", "sha": again}  # a tag of the tag
-        self.assertTrue(self.run_draft("publish", self.files)[0])
+        self.assertTrue(self.run_draft(*self.publish)[0])
         moved, loop = "3" * 40, "4" * 40
         self.tag_objects[moved] = {"type": "commit", "sha": "c" * 40}
         self.tag_objects[loop] = {"type": "tag", "sha": loop}
@@ -257,7 +264,7 @@ class DraftTest(unittest.TestCase):
         }.items():
             with self.subTest(why):
                 self.tag = tag
-                self.assertEqual(self.run_draft("publish", self.files), (False, [("DELETE", "/repos/acme/web/releases/2", None)]))
+                self.assertEqual(self.run_draft(*self.publish), (False, [("DELETE", "/repos/acme/web/releases/2", None)]))
 
     def test_all_pages_are_read(self):
         self.releases = [{"id": n, "tag_name": f"v0.0.{n}", "draft": False, "assets": []} for n in range(1000, 1250)]
@@ -280,14 +287,35 @@ class DraftTest(unittest.TestCase):
             "two drafts": [self.draft(), self.draft(id=3)],
             "published already": [self.draft(draft=False)],
             "a draft beside a release": [self.draft(), self.draft(id=3, draft=False)],
-            "other bytes": [self.draft(assets=[dict(self.asset, digest="sha256:0")])],
-            "no digest": [self.draft(assets=[{"name": "a"}])],
-            "missing file": [self.draft(assets=[])],
-            "extra file": [self.draft(assets=[self.asset, other])],
+            "other bytes": [self.draft(assets=[dict(self.asset, digest="sha256:0"), self.sums])],
+            "no digest": [self.draft(assets=[{"name": "a"}, self.sums])],
+            "missing file": [self.draft(assets=[self.sums])],
+            "extra file": [self.draft(assets=[self.asset, self.sums, other])],
         }.items():
             with self.subTest(name):
                 self.releases = releases
-                self.assertEqual(self.run_draft("publish", self.files), (False, []))
+                self.assertEqual(self.run_draft(*self.publish), (False, []))
+                self.assertEqual(self.run_draft("check", self.files), (False, []))
+
+    def test_check_changes_nothing(self):
+        self.releases.append(self.draft())
+        self.assertEqual(self.run_draft("check", self.files), (True, []))
+
+    def test_publish_only_what_the_job_proved(self):
+        """The draft and its download agree, but are not what the log names."""
+        self.releases.append(self.draft())
+        self.assertEqual(self.run_draft("publish", self.files, "0" * 64), (False, []))
+        self.releases[-1] = self.draft(assets=[self.file("a", b"changed"), self.sums])
+        self.assertEqual(self.run_draft(*self.publish), (False, []))
+        self.releases[-1] = self.draft(assets=[self.file("a", b"a"), self.sums, self.file("b", b"b")])
+        self.assertEqual(self.run_draft(*self.publish), (False, []))
+
+    def test_publish_a_pre_release_with_a_tilde(self):
+        package = self.file("p_0.1.3~rc.1.deb", b"p")
+        lines = f"{self.asset['digest'][7:]}  a\n{package['digest'][7:]}  {package['name']}\n"
+        self.sums = self.file("checksums.txt", lines.encode())
+        self.releases.append(self.draft(assets=[self.asset, self.sums, dict(package, name="p_0.1.3.rc.1.deb")]))
+        self.assertTrue(self.run_draft("publish", self.files, self.sums["digest"][7:])[0])
 
     def test_delete(self):
         self.releases += [self.draft(), self.draft(id=3, draft=False), self.draft(id=4, tag_name="v0.1.4")]
@@ -295,6 +323,7 @@ class DraftTest(unittest.TestCase):
 
     def test_usage(self):
         self.assertEqual(self.run_draft("publish"), (False, []))
+        self.assertEqual(self.run_draft(*self.publish[:2]), (False, []))
         self.assertEqual(self.run_draft(), (False, []))
 
 

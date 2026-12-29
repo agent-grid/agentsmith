@@ -57,6 +57,7 @@ FAKE_TOOL = """#!/bin/sh
 echo "$0 $*" >>"$FAKE_LOG"
 echo "core files: $(ulimit -c)" >>"$FAKE_LOG"
 case "$0" in
+*/gh) if [ -e "$HOME/gh-fails" ]; then exit 1; fi ;;
 */az) if rm "$HOME/az-fails-once" 2>/dev/null; then exit 1; fi; echo azure-token ;;
 *) for file; do :; done; echo private >"$file"; echo "ssh-rsa AAAA" >"$file.pub" ;;
 esac
@@ -82,6 +83,9 @@ class Cloud:
         self.runner_group.update(restricted_to_workflows=True, selected_workflows=[REPO + "/.github/workflows/release.yml@refs/heads/main"])
         self.group_repos = [REPO]
         self.runners = {}  # name: id
+        self.join = {}  # runners of others that register at the same time as ours
+        self.taker = None  # (name, id) of another runner that takes the job
+        self.joins_later = {}  # and once the VM is there
         self.latest_runner = "v" + release_vm.RUNNER_VERSION
         self.other_runs = []
         self.test_job = {"name": "test", "status": "queued", "conclusion": None, "runner_name": ""}
@@ -204,7 +208,8 @@ class Cloud:
             assert body["runner_group_id"] == 3 and len(body["labels"]) == 1
             self.runners[body["name"]] = 40 + len(self.runners)
             self.labels = body["labels"]
-            return 201, {"encoded_jit_config": JIT}
+            self.runners.update(self.join)
+            return 201, {"encoded_jit_config": JIT, "runner": {"id": self.runners[body["name"]], "name": body["name"]}}
         if method == "DELETE" and path.startswith("/orgs/acme/actions/runners/"):
             self.runners = {n: i for n, i in self.runners.items() if str(i) != path.rsplit("/", 1)[1]}
             return 204, None
@@ -217,8 +222,10 @@ class Cloud:
             return
         self.polls += 1
         job = self.job(vm)
-        if self.polls == 2:
-            job.update(status="in_progress", runner_name=vm)
+        self.runners.update(self.joins_later)
+        if self.polls == 2 and not self.joins_later:
+            name, number = self.taker or (vm, self.runners.get(vm))
+            job.update(status="in_progress", runner_name=name, runner_id=number)
         if self.polls == 5:
             job.update(status="completed", conclusion=self.conclusion)
             self.runners.pop(vm, None)
@@ -279,7 +286,7 @@ class ScriptTest(unittest.TestCase):
         self.dir = directory.name
         os.mkdir(self.dir + "/bin")
         os.mkdir(self.dir + "/tmp")
-        for tool in ("az", "ssh-keygen"):
+        for tool in ("az", "gh", "ssh-keygen"):
             with open(f"{self.dir}/bin/{tool}", "w") as f:
                 f.write(FAKE_TOOL)
             os.chmod(f"{self.dir}/bin/{tool}", 0o755)
@@ -378,6 +385,55 @@ class ScriptTest(unittest.TestCase):
             code, output = self.script("run", "publish", "--run", str(RUN))
             self.assertEqual((code, self.cloud.runners), (1, {}), output)
             self.assertIn("has not passed", output)
+
+    def assertStopped(self, *text, cancelled=True):
+        code, output = self.run_build()
+        self.assertEqual(code, 1, output)
+        for t in text:
+            self.assertIn(t, output)
+        with open(self.dir + "/arguments", "a+") as f:
+            f.seek(0)
+            calls = [line for line in f if "/gh " in line]
+        self.assertEqual([line.rstrip().endswith(f"-X POST /repos/{REPO}/actions/runs/{RUN}/cancel") for line in calls], [True] * cancelled, output)
+        self.assertEmpty()
+        self.assertFalse([n for n in self.cloud.runners if release_vm.NAME.fullmatch(n)])
+
+    def test_group_must_be_empty(self):
+        for name in ("someone-else", vm_name()):
+            with self.subTest(name):
+                self.cloud.runners = {name: 9}
+                code, output = self.run_build()
+                self.assertEqual((code, self.cloud.runners), (1, {name: 9}), output)
+                self.assertFalse([entry for entry in self.cloud.log if entry[0] != "GET"])
+
+    def test_another_runner_takes_the_job(self):
+        self.cloud.taker = ("someone-else", 9)
+        self.assertStopped("ANOTHER RUNNER TOOK THE JOB test", "asked GitHub to cancel run 7")
+
+    def test_another_runner_with_our_name_takes_the_job(self):
+        class Copied(Cloud):
+            def advance(self):
+                super().advance()
+                if self.test_job.get("runner_id"):
+                    self.test_job["runner_id"] = 9
+
+        self.use(Copied())
+        self.assertStopped("ANOTHER RUNNER TOOK THE JOB test")
+
+    def test_the_run_can_not_be_cancelled(self):
+        with open(self.dir + "/gh-fails", "w"):
+            pass
+        self.cloud.taker = ("someone-else", 9)
+        self.assertStopped("RUN 7 IS NOT CANCELLED. Do it now: gh api")
+
+    def test_another_runner_registers_beside_ours(self):
+        self.cloud.join = {"someone-else": 9}
+        self.assertStopped("another runner is in the runner group")
+        self.assertNotIn("PUT", [method for method, _, _, _ in self.cloud.log])  # no VM was made
+
+    def test_another_runner_registers_while_the_job_waits(self):
+        self.cloud.joins_later = {"someone-else": 9}
+        self.assertStopped("another runner is in the runner group")
 
     def test_failed_job(self):
         self.cloud.conclusion = "failure"

@@ -37,7 +37,7 @@ cp dist/agentsmith-* dist/checksums.txt dist/install.sh dist/install.ps1 ~/.agen
 
 The `v0.1.*` versions are released from the branch `release/v0.1`, all others from `main`. The workflow refuses a tag on the wrong one, and a `v0.1.*` tag on a commit that is also on `main`, such as any from before the branch was made.
 
-Two people's rights are needed: organization admin for the runner registration, and repository admin for the tag. `CONF` is your settings file ([Release VMs](#release-vms)), `VM` stands for `python3 scripts/release-vm/release_vm.py --config "$CONF"`, and `TOKEN` for a command that prints the token, so that it is in no argument.
+Three rights are needed: organization admin for the runner registration, repository admin for the tag, and write access for `gh`, which starts and cancels runs and publishes the draft. `CONF` is your settings file ([Release VMs](#release-vms)), `VM` stands for `python3 scripts/release-vm/release_vm.py --config "$CONF"`, and `TOKEN` for a command that prints the token, so that it is in no argument.
 
 The order matters. A tag push runs the `release.yml` of the *tagged* commit, and older commits have one that starts on tag pushes. So **the Release workflow stays disabled except while you use it**, and the tag is pushed while it is disabled.
 
@@ -47,7 +47,10 @@ The order matters. A tag push runs the `release.yml` of the *tagged* commit, and
    gh api orgs/ORG/actions/runner-groups/GROUP_ID \
      --jq '{visibility, allows_public_repositories, restricted_to_workflows, selected_workflows}'
    gh api orgs/ORG/actions/runner-groups/GROUP_ID/repositories --jq '.repositories[].full_name'
+   gh api orgs/ORG/actions/runner-groups/GROUP_ID/runners --jq .total_count      # 0
    ```
+
+   Whoever may register runners in the organization could add one with our labels. So `VM run` reads the group again while the job waits, and refuses unless it is empty. It registers our runner and checks that it is alone. As soon as the job starts, it compares the runner's name and id with ours. If another runner is in the group or has the job, it cancels the run at once and says so. **If another runner had a job, treat all that the job could read as exposed, and stop: no second try before that is cleared up.** If it says that the run is not cancelled, run the command that it prints.
 
 2. **Trial**, before there is a tag:
 
@@ -75,7 +78,7 @@ The order matters. A tag push runs the `release.yml` of the *tagged* commit, and
    ```
 
    Tag and push in one line, so that a failed tag pushes nothing, such as one left from an earlier try.
-5. **Publish.** Start the second VM only once the test job has passed; the script refuses before that.
+5. **Build the release as a draft.** Start the second VM only once the test job has passed; the script refuses before that. `publish` here only uploads: nothing becomes public in this step.
 
    ```sh
    gh workflow enable release.yml
@@ -86,14 +89,30 @@ The order matters. A tag push runs the `release.yml` of the *tagged* commit, and
    gh workflow disable release.yml
    ```
 
-   The publishing job uploads a draft, proves its files, compares them with what GitHub holds, reads the tag from GitHub once more, and then makes it public. If anything fails, it deletes the draft. `releases/latest` (the README's one-line install) moves only to the highest version, and never to a pre-release such as `v0.2.0-rc.1`. If the VM dies in between, the draft stays: only people with write access see it, and the next run for the tag deletes it. To delete it by hand (this never deletes a published release):
+   The job uploads a draft, proves its files and compares them with what GitHub holds. If anything fails, it deletes the draft. If the VM dies in between, the draft stays: only people with write access see it, and the next run for the tag deletes it. To delete it by hand (this never deletes a published release):
 
    ```sh
    GITHUB_TOKEN=$(gh auth token) GITHUB_REPOSITORY=ORG/REPO RELEASE_TAG='<new version>' python3 scripts/release-draft.py delete
    ```
 
-6. **After.** `VM status` exits 0. If not, `VM sweep`, and `TOKEN | VM sweep --registrations` after a killed run.
-7. Check the exact tag you cut, not "latest" (which skips pre-releases). Download it as above, verify it, and install from it on a scratch machine through a local server:
+6. **Make it public.** Only if both `VM run` commands exited 0. Compare the runner of each job with the name and number that `VM run` printed:
+
+   ```sh
+   gh api repos/ORG/REPO/actions/runs/RUN_ID/jobs --jq '.jobs[] | [.name, .conclusion, .runner_name, .runner_id]'
+   ```
+
+   Then download the draft to a new directory and publish it. `SHA256` is the last line under `checksums.txt` in the log of the `release` job:
+
+   ```sh
+   gh release download '<new version>' --repo ORG/REPO --dir proven
+   GITHUB_TOKEN=$(gh auth token) GITHUB_REPOSITORY=ORG/REPO RELEASE_TAG='<new version>' RELEASE_COMMIT='<sha>' \
+     python3 scripts/release-draft.py publish proven SHA256
+   ```
+
+   It refuses unless the files are exactly those that the job proved and the draft holds. It reads the tag from GitHub once more: when that is no longer the released commit, it deletes the draft. `releases/latest` (the README's one-line install) moves only to the highest version, and never to a pre-release such as `v0.2.0-rc.1`.
+
+7. **After.** `VM status` exits 0. If not, `VM sweep`, and `TOKEN | VM sweep --registrations` after a killed run.
+8. Check the exact tag you cut, not "latest" (which skips pre-releases). Download it as above, verify it, and install from it on a scratch machine through a local server:
 
    ```sh
    (cd dist && sha256sum -c --ignore-missing checksums.txt)   # shasum -a 256 on macOS
@@ -131,7 +150,7 @@ goreleaser release --snapshot --clean    # output in dist/
 
 **Settings.** Copy [`example.env`](../scripts/release-vm/example.env) to a place outside the repository. The resource group holds nothing else, is tagged `agentsmith-role=release`, and has one virtual network whose subnet has a security group with a rule that denies all inbound traffic. The script checks both.
 
-**Tokens.** `run build`, `run publish` and `sweep --registrations` need a fine-grained token with only the organization permission *Self-hosted runners: read and write*. Pass it on standard input or with `--token-fd N`. Azure access is the login of `az`.
+**Tokens.** `run build`, `run publish` and `sweep --registrations` need a fine-grained token with only the organization permission *Self-hosted runners: read and write*. Pass it on standard input or with `--token-fd N`. It can't cancel a run: for that the script uses the login of `gh`. Azure access is the login of `az`.
 
 **A newer runner.** `run` refuses to start when GitHub has released a newer runner than the pinned one, and says which two lines to change.
 

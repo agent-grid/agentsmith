@@ -1,7 +1,8 @@
 name: Release
 
-# Builds a release with GoReleaser and publishes it, or tries that out. By hand
-# only, on main. See packaging/README.md.
+# Builds a release with GoReleaser as a draft, or tries that out. By hand only,
+# on main. Nothing here makes a release public: an operator does that, after
+# checking which runner had the job. See packaging/README.md.
 #
 #   a release  an annotated tag, its full commit SHA, and publish. A v0.1.* tag
 #              must be on release/v0.1 alone, any other on main (release-ref.sh).
@@ -28,7 +29,7 @@ on:
         description: Full commit SHA (leave empty for a trial of this main commit)
         type: string
       publish:
-        description: Publish the tag (off for a trial)
+        description: Upload the tag's files as a draft (off for a trial)
         type: boolean
         default: false
 
@@ -88,9 +89,6 @@ jobs:
         name: fetch govulncheck
         run: GOBIN="$RUNNER_TEMP/bin" go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
       - name: test
-        env:
-          # Also run the cases that ordinary CI leaves to its daily run.
-          AGENTSMITH_RACE_SQLITE: "true"
         run: go test -race -timeout 40m ./...
       - name: build a snapshot of the release
         if: ${{ !inputs.publish }}
@@ -146,12 +144,10 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: python3 -I "$RUNNER_TEMP/bin/release-proof.py" dist "$RUNNER_TEMP/files" --tag "$RELEASE_TAG" --govulncheck "$RUNNER_TEMP/bin/govulncheck"
-      - name: publish the draft
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
-          RELEASE_COMMIT: ${{ inputs.release_commit }}
-        run: python3 -I "$RUNNER_TEMP/bin/release-draft.py" publish "$RUNNER_TEMP/files"
+      # The draft stays one. packaging/README.md: "Make it public".
+      - name: compare the draft with the proven files
+        env: *github
+        run: python3 -I "$RUNNER_TEMP/bin/release-draft.py" check "$RUNNER_TEMP/files"
       - name: delete the draft of a failed release
         if: (failure() || cancelled()) && steps.upload.outcome != 'skipped'
         env: *github
