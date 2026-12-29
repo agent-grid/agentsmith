@@ -3,6 +3,7 @@
 package server
 
 import (
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -57,6 +58,21 @@ func (j *judged) job(repo, status string, labels ...string) *github.Job {
 func (j *judged) verdict() [3]holdWhy {
 	v := j.m.judge(j.r, j.watched)
 	return [3]holdWhy{v.end, v.on, v.block}
+}
+
+// A runner that is only guessed to be registered somewhere is not looked for
+// there: another one can have its name.
+func TestHoldAsksForKnownRunners(t *testing.T) {
+	j := newJudged()
+	j.m.agent[1].hinted = true
+	j.m.ID, j.m.Roster = 0, toHold(j.m.agent)
+	if want := []scaler.Listener{{Scope: "acme", ID: 101, Name: "Build-1-a"}, {Name: "build-1-b"}}; !reflect.DeepEqual(j.m.Roster, want) {
+		t.Fatalf("asks for %+v", j.m.Roster)
+	}
+	j.m.Roster, j.m.agent = j.m.Roster[1:], j.m.agent[1:]
+	if got := j.verdict(); got != [3]holdWhy{{holdRunnerLost, "build-1-b"}} {
+		t.Errorf("held for all that: %+v", got)
+	}
 }
 
 func TestHoldJudgesRunners(t *testing.T) {

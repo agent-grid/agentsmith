@@ -158,6 +158,19 @@ The alarm comes 40 to 50 minutes after the last renewal, so keep the loop's lead
 
 **After you first set it, starts are refused for up to about 20 minutes** with "waiting to see its shutdown time in Azure renewed once". That is no fault: one look can't tell a time that is renewed from one that is left over. Turning starts on is refused until then as well. A restart of the dashboard does not begin the wait again.
 
+## What a stop needs besides
+
+Before the dashboard stops a machine, its runners must not be able to get a new job for 5 minutes. Otherwise GitHub could hand one a job in the last second, and that job would be lost. For that, another program has to take the job labels off the machine's runners at GitHub and put them back afterwards. The dashboard only asks for it and checks. **Until you run such a program no machine is stopped,** and the settings card says "Waits until its job labels are off". `agentsmith keeper` will be that program (SPEC.md §3.12); it can't be switched on yet.
+
+Such a program reads the tool `scaler_holds` over [MCP](connect-an-agent.md). It gives the runners of a machine in phase `hold` the single label `stop-hold`, and those in phase `release` their old labels. For the dashboard to accept it:
+
+- **No runner of the machine may have GitHub's own labels** (`self-hosted`, its system, its architecture), because they can't be taken off. Register such a runner again with `--no-default-labels`.
+- **A runner of an organization** has to be in a group that is limited to selected repositories, and the dashboard has to watch all of them.
+- **No workflow may ask for the label `stop-hold`.**
+- **The waiting jobs** have to be read at least every 90 seconds (`queue_interval_s`; with a GitHub App it is 60 unless you change it).
+
+A job that waits and could run on the machine ends the hold, so with one pool of equal runners machines are stopped only when nothing waits. See SPEC.md §3.10 "The hold before a stop".
+
 ## Limit starts on a shared Linux machine
 
 In its entry in the scaler's `machines` list, set `"os":"linux"` and add a nonempty list such as `"linux_wake_labels":["docs","linux-checks"]`. A matching runner must have access to the repository and every requested label. Platform labels can narrow a match. They cannot start the machine on their own. Read them back from the scaler settings in the API.

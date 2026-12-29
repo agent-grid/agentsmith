@@ -116,6 +116,20 @@ func TestHoldReadsAFinishedRunOnce(t *testing.T) {
 	h.wantHold(store.HoldRelease, holdWhy{holdJobEnded, holdWeb})
 }
 
+// client is what the reads of a hold are made with.
+func (h *heldFixture) client() *github.Client {
+	h.t.Helper()
+	cred, ok, err := h.e.srv.scalerCredential(h.t.Context())
+	if err != nil || !ok {
+		h.t.Fatal(ok, err)
+	}
+	client, err := h.e.srv.fastClientKeeping(cred, func(int) {}, 0)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return client
+}
+
 // A job that was open and that its run no longer lists is looked up by its id.
 // One that GitHub does not have either has ended without a runner.
 func TestHoldFollowsJobs(t *testing.T) {
@@ -127,21 +141,13 @@ func TestHoldFollowsJobs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cred, ok, err := s.scalerCredential(t.Context())
-	if err != nil || !ok {
-		t.Fatal(ok, err)
-	}
-	client, err := s.fastClientKeeping(cred, func(int) {}, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
 	hr := h.q.add(holdWeb, 50, h.e.now(), "in_progress", []string{"docs"}, "queued")
 	jobs := slices.Clone(hr.jobs)
 	for _, id := range []int64{waiting, 777} {
 		jobs = append(jobs, github.Job{ID: id, Attempt: 1, Status: "queued", Labels: customS})
 	}
 	done := github.Job{ID: 778, Attempt: 1, Status: "completed", Labels: customS}
-	r := s.readHolds(t.Context(), client, 2, machines, map[string]map[int64]holdRun{holdWeb: {50: {hr.run, append(jobs, done)}}})
+	r := s.readHolds(t.Context(), h.client(), 2, machines, map[string]map[int64]holdRun{holdWeb: {50: {hr.run, append(jobs, done)}}})
 	got := map[int64]string{}
 	for _, j := range r.runs[holdWeb][50].jobs {
 		got[j.ID] = j.Status
@@ -210,6 +216,32 @@ func TestHoldIsNotAskedForInVain(t *testing.T) {
 			c.undo(h)
 			h.asks()
 		})
+	}
+}
+
+// GitHub is read for a machine only while a decision wants to stop it. One that
+// could not be held is left alone for two minutes. A run that came after the
+// decision and has no jobs yet is reason enough.
+func TestHoldIsWantedForAWhile(t *testing.T) {
+	h := newHeldFixture(t)
+	s, id := h.e.srv, h.id[0]
+	h.q.add(holdWeb, 50, h.e.now(), "queued", nil).jobs = []github.Job{}
+	for age, want := range map[time.Duration]int{0: 1, holdWantFor: 1, holdWantFor + time.Second: 0, -time.Second: 0} {
+		s.scaler.holds.want[id] = h.e.now().Add(-age)
+		if machines, _, _, err := s.heldMachines(t.Context()); err != nil || len(machines) != want {
+			t.Errorf("wanted %v ago: %d machines, %v", age, len(machines), err)
+		}
+	}
+	s.wantHold(id)
+	h.follow()
+	if got := s.scaler.holds.refused[id].why; got != (holdWhy{holdRunNoJobs, holdWeb}) {
+		t.Fatalf("refused for %+v", got)
+	}
+	for age, want := range map[time.Duration]bool{0: false, refusedPause - time.Second: false, refusedPause: true, -time.Second: true} {
+		s.scaler.holds.refused[id] = holdRefused{at: h.e.now().Add(-age)}
+		if hold, err := s.openHold(t.Context(), id); err != nil || hold.ask != want {
+			t.Errorf("refused %v ago: asked for again %v, %v", age, hold.ask, err)
+		}
 	}
 }
 

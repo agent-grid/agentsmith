@@ -176,6 +176,40 @@ func TestHoldLastLookReadsAnew(t *testing.T) {
 	}
 }
 
+// Stops that are due within 8 s share a look, if the wait of each was over when it
+// began. One from before the clock was set back is shared by none.
+func TestHoldsShareALook(t *testing.T) {
+	h := newHeldFixtureN(t, 3)
+	holds := &h.e.srv.scaler.holds
+	one, other := h.ask(0), h.ask(1)
+	h.proven(one, h.e.now())
+	h.proven(other, h.e.now())
+	look := func(name string, id int64, anew bool) {
+		t.Helper()
+		before := holds.look
+		if _, read, err := h.e.srv.lookAtHolds(t.Context(), h.client(), id); err != nil || read == nil {
+			t.Fatalf("%s: %v, %v", name, read, err)
+		}
+		if got := holds.look != before; got != anew {
+			t.Errorf("%s: read anew %v", name, got)
+		}
+	}
+	look("the first", one, true)
+	look("another stop", other, false)
+	h.e.advance(holdLookShare)
+	look("8 s later", other, false)
+	h.e.advance(time.Second)
+	look("9 s later", other, true)
+	h.e.advance(-time.Second)
+	look("with the clock set back", other, true)
+
+	h.e.advance(holdLookShare + time.Second)
+	holds.watch[other].off = h.e.now().Add(time.Second - scaler.StopHoldWait)
+	look("while the other one waits", one, true)
+	h.e.advance(time.Second)
+	look("the other one, a second later", other, true)
+}
+
 // One read serves all holds, each minute and right before the stops. Five of them
 // in the same organization and repositories cost what one does.
 func TestHoldsShareTheirReads(t *testing.T) {

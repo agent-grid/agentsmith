@@ -273,12 +273,13 @@ func TestHoldDuringTheWait(t *testing.T) {
 			hr := h.q.add(web, 50, now, "completed", customS, "completed")
 			hr.jobs[0].Conclusion, hr.jobs[0].Completed = "cancelled", &now
 		}, holdWhy{holdJobEnded, web}},
-		"busy at GitHub":                        {gh(func(h *heldFixture) { h.gh.busy[101] = true }), holdWhy{holdRunnerBusy, "build-1-a"}},
-		"gone from GitHub":                      {gh(func(h *heldFixture) { h.gh.gone[101] = true }), holdWhy{holdRunnerNew, "build-1-a"}},
-		"a label of its own":                    {gh(func(h *heldFixture) { h.gh.own[101] = true }), holdWhy{holdOwnLabels, "build-1-a"}},
-		"the group is open":                     {gh(func(h *heldFixture) { h.visibility = "all" }), holdWhy{holdGroupOpen, "ci"}},
-		"one repository more that nobody reads": {gh(func(h *heldFixture) { h.admits = append(h.admits, "acme/docs") }), holdWhy{holdNotWatched, "acme/docs"}},
-		"the jobs are read every two minutes":   {func(h *heldFixture) { h.queueEvery(2 * time.Minute) }, holdWhy{holdQueueSlow, ""}},
+		"busy at GitHub":                            {gh(func(h *heldFixture) { h.gh.busy[101] = true }), holdWhy{holdRunnerBusy, "build-1-a"}},
+		"gone from GitHub":                          {gh(func(h *heldFixture) { h.gh.gone[101] = true }), holdWhy{holdRunnerNew, "build-1-a"}},
+		"a label of its own":                        {gh(func(h *heldFixture) { h.gh.own[101] = true }), holdWhy{holdOwnLabels, "build-1-a"}},
+		"the group is open":                         {gh(func(h *heldFixture) { h.visibility = "all" }), holdWhy{holdGroupOpen, "ci"}},
+		"one repository more that nobody reads":     {gh(func(h *heldFixture) { h.admits = append(h.admits, "acme/docs") }), holdWhy{holdNotWatched, "acme/docs"}},
+		"the jobs are read every two minutes":       {func(h *heldFixture) { h.queueEvery(2 * time.Minute) }, holdWhy{holdQueueSlow, ""}},
+		"the clock is from before it was asked for": {func(h *heldFixture) { h.e.advance(-10 * time.Minute) }, holdWhy{holdClockBack, ""}},
 		"a job that only the store knows": {func(h *heldFixture) {
 			h.stored("queued", "", 0)
 		}, holdWhy{holdJobWaits, web}},

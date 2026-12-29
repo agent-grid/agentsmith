@@ -66,6 +66,9 @@ func TestHoldWait(t *testing.T) {
 	if w.over(end.Add(-time.Second)) || !w.over(end) {
 		t.Error("the wait is not over after 300 s from the end of the first read")
 	}
+	if w.last = end.Add(-store.QueueStaleAfter - time.Second); w.over(end) {
+		t.Error("it is over, although GitHub was not read for over 90 s")
+	}
 }
 
 // Besides GitHub the machine's agent has to show every runner idle, by its last

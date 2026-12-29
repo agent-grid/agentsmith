@@ -198,7 +198,7 @@ func (s *Server) openHold(ctx context.Context, machine string) (stopHold, error)
 		}
 		return stopHold{id: h.ID,
 			look: func(ctx context.Context, client *github.Client) (time.Time, *holdRead, error) {
-				return s.lookAtHolds(ctx, client, h.ID, off)
+				return s.lookAtHolds(ctx, client, h.ID)
 			},
 			check: func(ctx context.Context, read *holdRead, p waitPicture, fresh map[string][]runnerNow, check *store.ScalerCheck) bool {
 				return s.checkHold(ctx, h, off, read, p, fresh, check)
@@ -256,8 +256,8 @@ func (s *Server) agentIdle(ctx context.Context, machine string, since time.Time)
 	if err != nil {
 		return false, err
 	}
-	for _, r := range runners {
-		if _, known := idle[[2]string{machine, r.RootHash}]; !r.StoppedOnPurpose() && (!known || !r.Listener || r.Busy) {
+	for _, r := range runners { // idle lacks those that are busy, down or not known
+		if _, ok := idle[[2]string{machine, r.RootHash}]; !ok && !r.StoppedOnPurpose() {
 			return false, nil
 		}
 	}
@@ -273,10 +273,10 @@ type holdLook struct {
 	read  *holdRead
 }
 
-// lookAtHolds reads once more, or shares a read that began after the wait from
-// off was over. Nothing of it comes from a cache. nil: the hold is not proven any
-// more.
-func (s *Server) lookAtHolds(ctx context.Context, client *github.Client, id int64, off time.Time) (time.Time, *holdRead, error) {
+// lookAtHolds reads once more, or shares a read that began when the wait of this
+// hold was over too. Nothing of it comes from a cache. nil: the hold is not proven
+// any more.
+func (s *Server) lookAtHolds(ctx context.Context, client *github.Client, id int64) (time.Time, *holdRead, error) {
 	c := &s.scaler.holds
 	c.mu.Lock()
 	now := s.Now()
@@ -285,7 +285,7 @@ func (s *Server) lookAtHolds(ctx context.Context, client *github.Client, id int6
 		return now, nil, nil
 	}
 	l := c.look
-	if l == nil || !l.holds[id] || l.began.Before(off.Add(scaler.StopHoldWait)) || now.Before(l.began) || now.Sub(l.began) > holdLookShare {
+	if l == nil || !l.holds[id] || now.Before(l.began) || now.Sub(l.began) > holdLookShare {
 		l = &holdLook{began: now, holds: map[int64]bool{}, done: make(chan struct{})}
 		for id, w := range c.watch {
 			l.holds[id] = w.over(now)
@@ -435,17 +435,25 @@ func (s *Server) heldMachines(ctx context.Context) (machines []heldMachine, sett
 			}
 		}
 		if m.ID == 0 {
-			for _, a := range m.agent {
-				l := scaler.Listener{Scope: a.scope, ID: a.githubID, Name: a.name}
-				if a.hinted { // where it is registered is only guessed
-					l.Scope = ""
-				}
-				m.Roster = append(m.Roster, l)
-			}
+			m.Roster = toHold(m.agent)
 		}
 		machines = append(machines, m)
 	}
 	return machines, settings, now, nil
+}
+
+// toHold are a machine's runners as its agent reports them, for the read that
+// says their labels. One that is only guessed to be registered somewhere has no
+// scope: another runner there can have its name.
+func toHold(agent []routeRunner) (roster []scaler.Listener) {
+	for _, a := range agent {
+		l := scaler.Listener{Scope: a.scope, ID: a.githubID, Name: a.name}
+		if a.hinted {
+			l.Scope = ""
+		}
+		roster = append(roster, l)
+	}
+	return roster
 }
 
 // holdLoop looks after the holds.
