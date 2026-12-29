@@ -24,11 +24,13 @@ func powerSince(in *scaler.Input, last scalerLast, now time.Time) {
 		switch {
 		case m.Power == scaler.Off:
 			proof := offProof(*m, in.Known[m.ID])
+			newer := func(at time.Time) bool { return at.After(proof) && !at.After(now) }
 			switch {
 			case known && !proof.After(since): // an older list than what made it unknown
-				m.UnknownFrom = since
+				m.UnknownFrom, m.StopMissed = since, last.MissedFrom[m.ID].Equal(since)
 			case startedUnseen(*m, in.Known[m.ID]):
-			case last.OnlineAt[m.ID].After(proof): // a newer list had it on, and is too old by now
+			// A newer list had it on, and is too old by now, or a job ended on it.
+			case newer(last.OnlineAt[m.ID]), newer(m.IdleFrom):
 				m.UnknownFrom = now.UTC()
 			default:
 				m.OffAt = proof.UTC()
@@ -40,12 +42,12 @@ func powerSince(in *scaler.Input, last scalerLast, now time.Time) {
 		case stillOff(*m, last.OffAt[m.ID], in.Known[m.ID], now):
 			m.OffAt = last.OffAt[m.ID]
 		case known:
-			m.UnknownFrom, m.StopMissed = since, stopMissed(last, m.ID)
-			// It called while nothing was decided, as with the mode off: this is
-			// another missed stop. One that is refused doesn't report.
-			if now.Sub(last.At) > decisionGap && m.BusyWhy != scalerRefused && m.AgentAt.After(since) && !m.AgentAt.After(now) {
-				m.UnknownFrom, m.StopMissed = m.AgentAt.UTC(), false
+			// It reported while nothing was decided, as with the mode off: this is
+			// another missed stop.
+			if now.Sub(last.At) > decisionGap && m.ReportAt.After(since) && !m.ReportAt.After(now) {
+				since = m.ReportAt.UTC()
 			}
+			m.UnknownFrom, m.StopMissed = since, last.MissedFrom[m.ID].Equal(since)
 		default:
 			m.UnknownFrom = now.UTC()
 		}

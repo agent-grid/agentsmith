@@ -158,15 +158,19 @@ func TestRoomGoesOnWithAHold(t *testing.T) {
 	}
 }
 
-// The last check says that the power is unknown, not that work waits.
-func TestRecheckRoomPowerUnknown(t *testing.T) {
+// The last check says what is unknown of the machine, not that work waits.
+func TestRecheckRoomUnknown(t *testing.T) {
 	in := roomInput()
 	in.Machines[0].Power, in.Machines[0].BusyWhy = PowerNotKnown, "list_old"
 	want := Refusal{Machine: "a", Stop: true, Reason: PowerUnknown, Requires: ci, Detail: "list_old"}
 	if r := RecheckRoom(in, "a", ci, MaxOn, []string{"1"}); r != want {
 		t.Errorf("got %+v", r)
 	}
-	in.Machines[0].Power, in.Machines[0].Busy = On, Working
+	in.Machines[0].Power, in.Machines[0].Busy, want.Reason = On, BusyNotKnown, BusyUnknown
+	if r := RecheckRoom(in, "a", ci, MaxOn, []string{"1"}); r != want {
+		t.Errorf("silent, but online: %+v", r)
+	}
+	in.Machines[0].Busy = Working
 	if r := RecheckRoom(in, "a", ci, MaxOn, []string{"1"}); r.Reason != WorkWaits {
 		t.Errorf("it works: %+v", r)
 	}

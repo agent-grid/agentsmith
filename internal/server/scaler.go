@@ -126,6 +126,8 @@ type scalerLast struct {
 	OffAt        map[string]time.Time `json:"off_at,omitempty"`
 	// OnlineAt is from when the newest list is that has a runner online.
 	OnlineAt map[string]time.Time `json:"online_at,omitempty"`
+	// MissedFrom is PowerUnknown of a missed stop that has its row.
+	MissedFrom map[string]time.Time `json:"missed_from,omitempty"`
 }
 
 // readySince is since when each queued job is ready for a runner: from when it
@@ -183,10 +185,13 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 	if err != nil {
 		return err
 	}
-	onSince, unknown, offAt, onlineAt := map[string]time.Time{}, map[string]time.Time{}, map[string]time.Time{}, map[string]time.Time{}
+	onSince, unknown, offAt, onlineAt, missedFrom := map[string]time.Time{}, map[string]time.Time{}, map[string]time.Time{}, map[string]time.Time{}, map[string]time.Time{}
 	for _, m := range in.Machines {
 		if !m.UnknownFrom.IsZero() {
 			unknown[m.ID] = m.UnknownFrom
+			if last.MissedFrom[m.ID].Equal(m.UnknownFrom) {
+				missedFrom[m.ID] = m.UnknownFrom
+			}
 		}
 		if !m.OffAt.IsZero() {
 			offAt[m.ID] = m.OffAt
@@ -209,7 +214,7 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 	next := scalerLast{Excluded: in.ExcludedRoutes(), HandsOffVersion: in.HandsOffVersion, At: now.UTC(), Stale: d.Stale, On: d.On, USDToday: in.Spend.USD, DryRunUSD: in.DryRunUSD, ClockBackAt: last.ClockBackAt, USDLimit: settings.VMLimit.USDPerDay,
 		Misses: d.Misses, Returned: d.Returned, Routes: in.Routes, LastOnRules: lastOnRules(settings.Scaler),
 		NoPrice: nonNil(in.Spend.NoPrice), NotRecorded: nonNil(in.Spend.NotRecorded),
-		Machines: []api.ScalerMachineStatus{}, Refusals: []api.ScalerRefusal{}, OnSince: onSince, PowerUnknown: unknown, OffAt: offAt, OnlineAt: onlineAt,
+		Machines: []api.ScalerMachineStatus{}, Refusals: []api.ScalerRefusal{}, OnSince: onSince, PowerUnknown: unknown, OffAt: offAt, OnlineAt: onlineAt, MissedFrom: missedFrom,
 		Ready: readySince(last, now, in.Stale, p.queued), WrongPool: []api.ScalerWrongPool{}}
 	for _, m := range d.Mismatch {
 		next.WrongPool = append(next.WrongPool, api.ScalerWrongPool{Requires: m.Requires, Jobs: m.Demand, Machines: m.Machines})
@@ -253,7 +258,12 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 	}
 	refuse := func(ref api.ScalerRefusal, row api.ScalerAction) {
 		next.Refusals = append(next.Refusals, ref)
-		if !slices.Contains(last.Refusals, ref) && !(missedStop(ref) && stopMissed(last, ref.MachineID)) {
+		told := slices.Contains(last.Refusals, ref)
+		if missedStop(ref) {
+			_, told = missedFrom[ref.MachineID]
+			missedFrom[ref.MachineID] = unknown[ref.MachineID]
+		}
+		if !told {
 			row.Refused, row.Detail, row.EndedAt = ref.Reason, ref.Detail, &now
 			rows = append(rows, row)
 		}
@@ -908,6 +918,7 @@ func (f scalerFacts) machine(rm routeMachine, listed bool) scaler.Machine {
 	if rm.row.LastSeenAt != nil {
 		called = *rm.row.LastSeenAt
 	}
+	m.ReportAt = called.Truncate(time.Second)
 	if r := rm.row.Rejected; r != nil && r.LastAt.After(called) {
 		called = r.LastAt
 	}

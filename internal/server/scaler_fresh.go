@@ -148,11 +148,13 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 		maps.Copy(last.Returned, returned)
 	}
 	if in.Stale { // what it would do, for the record only
-		// No list is read again now, and an old one is no proof that a machine
-		// whose agent is silent is on.
+		// No list is read again now. An old one is no proof that a machine whose
+		// agent is silent is on, nor that one is off for which something newer spoke.
 		in.Machines = slices.Clone(in.Machines)
 		for i, m := range in.Machines {
-			if j := slices.IndexFunc(sure.Machines, func(x scaler.Machine) bool { return x.ID == m.ID }); m.BusyWhy == scalerSilent && j >= 0 && sure.Machines[j].Power == scaler.PowerNotKnown {
+			j := slices.IndexFunc(sure.Machines, func(x scaler.Machine) bool { return x.ID == m.ID })
+			doubt := m.BusyWhy == scalerSilent || m.Power == scaler.Off && !m.UnknownFrom.IsZero()
+			if doubt && j >= 0 && sure.Machines[j].Power == scaler.PowerNotKnown {
 				in.Machines[i] = sure.Machines[j]
 			}
 		}
