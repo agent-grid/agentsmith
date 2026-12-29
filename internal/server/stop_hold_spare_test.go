@@ -17,7 +17,7 @@ import (
 
 // What a request made now can cost the fast read and the starts: it counts for 61
 // minutes in our own hour, and until the reset in GitHub's. Until then every read
-// of 45 has to fit in, and 150 for starts, besides what still counts.
+// of 42 has to fit in, and 150 for starts, besides what still counts.
 func TestFastSpare(t *testing.T) {
 	now := jobTestNow.Truncate(time.Minute).Add(20 * time.Second)
 	for name, c := range map[string]struct {
@@ -28,18 +28,18 @@ func TestFastSpare(t *testing.T) {
 		every   time.Duration
 		want    int
 	}{
-		"nothing used":                {nil, -1, 0, 45, time.Minute, 3000 - 150 - 61*45},
-		"used just now":               {map[int]int{0: 50}, -1, 0, 45, time.Minute, 55},
-		"none is left":                {map[int]int{0: 105}, -1, 0, 45, time.Minute, 0},
-		"used half an hour ago":       {map[int]int{30: 1400}, -1, 0, 45, time.Minute, 2850 - 31*45 - 1400},
-		"used since half an hour ago": {map[int]int{30: 1300, 10: 100, 0: 3}, -1, 0, 45, time.Minute, 2850 - 31*45 - 1403},
-		"over in a minute":            {map[int]int{60: 2750}, -1, 0, 45, time.Minute, 2850 - 45 - 2750},
-		"over":                        {map[int]int{61: 3000}, -1, 0, 45, time.Minute, 105},
-		"the clock was set back":      {map[int]int{-1: 8}, -1, 0, 45, time.Minute, 2850 - 62*45 - 8},
-		"GitHub has less":             {nil, 2905, 59 * time.Minute, 45, time.Minute, 2905 - 150 - 60*45},
-		"GitHub has less for a while": {nil, 700, 10 * time.Minute, 45, time.Minute, 700 - 150 - 11*45},
-		"GitHub's hour is over":       {nil, 0, -time.Second, 45, time.Minute, 105},
-		"reads every 90 seconds":      {nil, -1, 0, 67, 90 * time.Second, 2850 - 41*67},
+		"nothing used":                {nil, -1, 0, 42, time.Minute, 3000 - 150 - 61*42},
+		"used just now":               {map[int]int{0: 50}, -1, 0, 42, time.Minute, 238},
+		"none is left":                {map[int]int{0: 288}, -1, 0, 42, time.Minute, 0},
+		"used half an hour ago":       {map[int]int{30: 1400}, -1, 0, 42, time.Minute, 2850 - 31*42 - 1400},
+		"used since half an hour ago": {map[int]int{30: 1300, 10: 100, 0: 3}, -1, 0, 42, time.Minute, 2850 - 31*42 - 1403},
+		"over in a minute":            {map[int]int{60: 2750}, -1, 0, 42, time.Minute, 2850 - 42 - 2750},
+		"over":                        {map[int]int{61: 3000}, -1, 0, 42, time.Minute, 288},
+		"the clock was set back":      {map[int]int{-1: 8}, -1, 0, 42, time.Minute, 2850 - 62*42 - 8},
+		"GitHub has less":             {nil, 2905, 59 * time.Minute, 42, time.Minute, 2905 - 150 - 60*42},
+		"GitHub has less for a while": {nil, 700, 10 * time.Minute, 42, time.Minute, 700 - 150 - 11*42},
+		"GitHub's hour is over":       {nil, 0, -time.Second, 42, time.Minute, 288},
+		"reads every 90 seconds":      {nil, -1, 0, 63, 90 * time.Second, 2850 - 41*63},
 		"reads that take the hour":    {nil, -1, 0, 50, time.Minute, 2850 - 61*50},
 	} {
 		b := githubBudget{FastMinutes: map[int64]int{}}
@@ -85,7 +85,7 @@ func (c sharedHours) run() (paused, late, got, most int) {
 			}
 			return made
 		}
-		hold := func() { got += request(b.fastSpare(now, limit, floor, 45, time.Minute)) }
+		hold := func() { got += request(b.fastSpare(now, limit, floor, 42, time.Minute)) }
 		if c.holds && !c.holdsLast {
 			hold()
 		}
@@ -118,10 +118,10 @@ func (c sharedHours) run() (paused, late, got, most int) {
 func TestHoldsDontPauseTheQueueRead(t *testing.T) {
 	always := func(n int) func(int) int { return func(int) int { return n } }
 	for name, load := range map[string]func(int) int{
-		"busy": always(30), "at its cap": always(45),
-		"rising":                 func(m int) int { return min(45, 6+max(0, m-60)/2) },
-		"quiet, then at its cap": func(m int) int { return 6 + 39*min(1, m/90) },
-		"up and down":            func(m int) int { return 5 + 40*(m/30%2) },
+		"busy": always(30), "at its cap": always(42),
+		"rising":                 func(m int) int { return min(42, 6+max(0, m-60)/2) },
+		"quiet, then at its cap": func(m int) int { return 6 + 36*min(1, m/90) },
+		"up and down":            func(m int) int { return 5 + 37*(m/30%2) },
 	} {
 		for _, c := range []struct {
 			github, every int
@@ -154,7 +154,7 @@ func (h *heldFixture) shares() (used, spare int) {
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	return b.fastUsed(h.e.now()), b.fastSpare(h.e.now(), queueRequestsOwn, cred.queueFloor(), 45, time.Minute)
+	return b.fastUsed(h.e.now()), b.fastSpare(h.e.now(), queueRequestsOwn, cred.queueFloor(), 42, time.Minute)
 }
 
 // A read for the holds makes only requests that can be spared, out of our own hour
@@ -165,7 +165,7 @@ func TestHoldReadsTakeWhatCanBeSpared(t *testing.T) {
 	for _, c := range []struct {
 		cap, used, left int // cap 0: the default; left -1: GitHub says nothing of it
 		whole           bool
-	}{{0, 80, -1, true}, {0, 105, -1, false}, {0, 0, 3000, true}, {0, 0, 2895, false}, {1000, 0, -1, true}, {500, 0, -1, false}} {
+	}{{0, 260, -1, true}, {0, 288, -1, false}, {0, 0, 3000, true}, {0, 0, 2712, false}, {1000, 0, -1, true}, {500, 0, -1, false}} {
 		t.Run(fmt.Sprintf("cap %d, %d used, %d left", c.cap, c.used, c.left), func(t *testing.T) {
 			h := newHeldFixture(t)
 			h.held()
@@ -185,7 +185,7 @@ func TestHoldReadsTakeWhatCanBeSpared(t *testing.T) {
 	}
 }
 
-// One read has an end also in a quiet hour, however long the queue is: at most 105
+// One read has an end also in a quiet hour, however long the queue is: at most 288
 // requests that count, and 300 with those that GitHub answers as not changed, which
 // are free. What it did not get to proves nothing, and the reason says it.
 func TestHoldReadsNoMoreThanItMay(t *testing.T) {
@@ -200,7 +200,7 @@ func TestHoldReadsNoMoreThanItMay(t *testing.T) {
 		h.spent(0, -1, time.Hour)
 		sent, counted := h.cost(h.follow)
 		most = max(most, sent)
-		if _, left := h.shares(); i == 0 && (counted < 105 || left > 0) || counted > 106 { // two are made at once
+		if _, left := h.shares(); i == 0 && (counted < 288 || left > 0) || counted > 289 { // two are made at once
 			t.Errorf("read %d: %d requests, %d of them counted, %d could be spared after it", i, sent, counted, left)
 		}
 		if why, off := h.waits(); why != (holdWhy{refusedTooMuch, ""}) || !off.IsZero() {
@@ -242,17 +242,17 @@ func TestHoldReadCutByTheHour(t *testing.T) {
 		h.follow()
 	}
 	read(0, 0)
-	for i := range 120 { // more than an hour can spare, fewer than one read may ask for
+	for i := range 120 { // more than can be spared then, fewer than one read may ask for
 		h.q.add("acme/api", int64(1000+i), h.e.now().Add(-24*time.Hour), []string{"queued", "in_progress", "waiting"}[i%3], []string{"docs"}, "queued")
 	}
 	h.quiet(holdEvery)
-	read(1, 0)
+	read(1, 183)
 	if got := c.refused[h.id[1]].why; !slices.Equal(h.open(), h.id[:1]) || got != (holdWhy{refusedTooMuch, ""}) || !c.tried[h.id[1]].alone {
 		t.Fatalf("after a read that was cut: held %q, refused for %+v, tried %+v", h.open(), got, c.tried)
 	}
 	for n := range 14 {
 		h.quiet(holdEvery)
-		read(1, map[bool]int{true: 106}[n > 3]) // the first ones are whole
+		read(1, map[bool]int{true: 289}[n > 3]) // the first ones are whole
 		if got := h.open(); !slices.Equal(got, h.id[:1]) {
 			t.Fatalf("read %d while machine 1 waits: held %q", n, got)
 		}
@@ -315,7 +315,7 @@ func TestHoldIsClosedWithNothingToSpare(t *testing.T) {
 // whichever other hold needs the same one.
 func TestHoldReadsClosingListsOnly(t *testing.T) {
 	h := newHeldFixture(t)
-	h.spent(106, -1, time.Hour)
+	h.spent(289, -1, time.Hour)
 	at := func(phase, scope string) heldMachine {
 		return heldMachine{ScalerHold: store.ScalerHold{ID: 1, Phase: phase, Since: h.e.now(), Roster: []scaler.Listener{{Scope: scope, ID: 101, Name: "build-1-a"}}}}
 	}
