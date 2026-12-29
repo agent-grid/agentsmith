@@ -182,6 +182,12 @@ func TestStillSoIsNotOver(t *testing.T) {
 		x.want("it isn't running", x.hear(runner))
 		beat(false, true)
 		x.want("it runs", x.hear(runner), "sound|ALARM ENDED")
+		beat(true, false)
+		x.want("fails again", x.hear(runner), "sound|ACT NOW")
+		e.login()
+		e.mustStatus(http.StatusOK, "PUT", "/api/ui/machines/"+er.MachineID+"/drain", api.DrainRequest{Until: api.UntilUndrain})
+		beat(false, false)
+		x.want("drained, nobody starts it", x.hear(runner), "sound|ALARM ENDED")
 	})
 }
 
@@ -210,6 +216,24 @@ func TestSilentMachineGoesQuiet(t *testing.T) {
 	x.want("it is back", x.hear("disk", "memory"), "sound|STILL OPEN", "sound|STILL OPEN")
 	x.ok(e.st.RevokeMachine(t.Context(), er.MachineID, e.now()))
 	x.want("removed", x.hear("disk", "memory"), "sound|"+alarmNoteLeft, "sound|"+alarmNoteLeft)
+}
+
+// An agent that calls and is refused isn't silent.
+func TestRefusedAgentIsNotSilent(t *testing.T) {
+	e := newTestEnv(t)
+	e.freeze()
+	x, er := listen(e), e.mustEnroll()
+	x.machineBeat(er, api.Sample{})
+	x.want("well", x.hear("agent"))
+	for hour := range 30 {
+		e.advance(time.Hour)
+		if code, _ := e.heartbeat(er.AgentToken, map[string]any{"protocol_version": 99, "sent_at": e.now()}); code != http.StatusUpgradeRequired {
+			t.Fatal(code)
+		}
+		x.want(fmt.Sprint("hour ", hour), x.hear("refuses its agent"), "sound|")
+	}
+	e.advance(25 * time.Hour)
+	x.want("silent", x.hear("refuses its agent"))
 }
 
 // What happened, or can still cost money or cut off work, is told also when its
