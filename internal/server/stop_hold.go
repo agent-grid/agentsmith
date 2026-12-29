@@ -26,6 +26,8 @@ const (
 	holdEvery    = time.Minute      // how often GitHub is read for them, while there is any
 	holdReadTime = 45 * time.Second // of such a read
 	holdWantFor  = 90 * time.Second // so long after a decision its machine is still to be held
+	holdLead     = time.Hour        // so long before Azure's own shutdown no hold is asked for
+	holdSetLate  = 2 * time.Minute  // so long after it was asked for the labels should be off
 	holdPause    = 15 * time.Minute // so long after a hold the machine is left alone
 	holdShown    = 5 * time.Minute  // so long the dashboard says why a machine can't be held; it is tried again sooner
 	holdBackLate = 10 * time.Minute // so long after a hold somebody has to look where the labels are
@@ -62,6 +64,8 @@ type holdRefused struct {
 
 // holdWatch is the wait of one hold.
 type holdWatch struct {
+	began   time.Time  // when the hold was asked for, or the server restarted
+	on      time.Time  // when the last read began that showed other labels, zero once one showed them off
 	off     time.Time  // the end of the first whole read since which every one shows the labels off, zero for none
 	last    time.Time  // when the last of those reads began
 	repos   [][]string // which repositories may use each runner, by those reads
@@ -100,6 +104,9 @@ func (w *holdWatch) admitsOthers(v holdVerdict) bool {
 func (w *holdWatch) saw(r *holdRead, v holdVerdict) {
 	switch {
 	case v.on.Why != "":
+		if w.on = (time.Time{}); v.on.Why == holdLabelsOn || v.on.Why == holdNoLabel {
+			w.on = r.began
+		}
 		w.restart(v.on)
 		return
 	case r.ended.Before(r.began):
@@ -116,8 +123,11 @@ func (w *holdWatch) saw(r *holdRead, v holdVerdict) {
 	if w.off.IsZero() {
 		w.off, w.woken = r.ended, false
 	}
-	w.last, w.repos, w.why, w.block = r.began, v.access(), holdWhy{}, v.block
+	w.on, w.last, w.repos, w.why, w.block = time.Time{}, r.began, v.access(), holdWhy{}, v.block
 }
+
+// notSet: GitHub still showed other labels holdSetLate after the hold was asked for.
+func (w *holdWatch) notSet() bool { return !w.on.IsZero() && w.on.Sub(w.began) >= holdSetLate }
 
 // over: the wait is over, and the last read that says so is not old.
 func (w *holdWatch) over(now time.Time) bool {
@@ -405,7 +415,7 @@ func (s *Server) heldMachines(ctx context.Context) (machines []heldMachine, sett
 	}
 	for _, h := range holds {
 		if c.watch[h.ID] == nil {
-			c.watch[h.ID] = &holdWatch{why: holdWhy{holdLabelsOn, ""}, again: holdWhy{holdRestarted, ""}, gone: map[string]time.Time{}}
+			c.watch[h.ID] = &holdWatch{began: now, why: holdWhy{holdLabelsOn, ""}, again: holdWhy{holdRestarted, ""}, gone: map[string]time.Time{}}
 		}
 		delete(c.want, h.MachineID)
 	}
@@ -480,6 +490,7 @@ func (s *Server) followHolds(ctx context.Context) error {
 		return err
 	}
 	slow := s.queueInterval(ctx) > store.QueueStaleAfter
+	enough := openHolds(machines) >= settings.Scaler.MaxHeld
 	var read []heldMachine
 	for _, m := range machines {
 		var why holdWhy
@@ -491,6 +502,8 @@ func (s *Server) followHolds(ctx context.Context) error {
 			why = holdWhy{holdSwitchedOff, ""}
 		case slow:
 			why = holdWhy{holdQueueSlow, ""}
+		case m.ID == 0 && enough:
+			why = holdWhy{holdEnough, ""}
 		case m.ID != 0 && now.Sub(m.Since) >= store.HoldSendFor:
 			why = holdWhy{holdTooLong, s.holdWaitsFor(m.ID, now).Why}
 		case m.ID != 0 && store.Ahead(m.Since, now):
@@ -507,7 +520,7 @@ func (s *Server) followHolds(ctx context.Context) error {
 		}
 		read = append(read, m)
 	}
-	if err := s.readForHolds(ctx, read, watchedRepos(settings)); err != nil {
+	if err := s.readForHolds(ctx, read, watchedRepos(settings), settings.Scaler.MaxHeld-openHolds(machines)); err != nil {
 		return err
 	}
 	c := &s.scaler.holds
@@ -527,6 +540,17 @@ func (s *Server) followHolds(ctx context.Context) error {
 		c.mu.Unlock()
 	}
 	return nil
+}
+
+// openHolds is how many of the machines have a hold that is not closed. Until
+// then a machine is no capacity, or its labels may still be missing.
+func openHolds(machines []heldMachine) (n int) {
+	for _, m := range machines {
+		if m.ID != 0 {
+			n++
+		}
+	}
+	return n
 }
 
 // dropHolds lets go the machines that d, a decision which had read all it needs,
@@ -571,8 +595,10 @@ func (s *Server) cantHold(machine string, why holdWhy) {
 }
 
 // readForHolds reads GitHub once for all machines, not more often than every
-// holdEvery, and acts on what it says of each.
-func (s *Server) readForHolds(ctx context.Context, machines []heldMachine, watched map[string]bool) error {
+// holdEvery, and acts on what it says of each. At most room holds are asked for.
+// Which ones is known only after the read: a machine that can't be held must not
+// keep the others waiting.
+func (s *Server) readForHolds(ctx context.Context, machines []heldMachine, watched map[string]bool, room int) error {
 	machines = slices.DeleteFunc(slices.Clone(machines), func(m heldMachine) bool { return m.Phase == store.HoldSent })
 	c := &s.scaler.holds
 	c.mu.Lock()
@@ -606,7 +632,10 @@ func (s *Server) readForHolds(ctx context.Context, machines []heldMachine, watch
 	for _, m := range machines {
 		switch {
 		case m.ID == 0:
-			err = s.askHold(ctx, m, r, watched)
+			var asked bool
+			if asked, err = s.askHold(ctx, m, r, watched, room > 0); asked {
+				room--
+			}
 		case m.Phase == store.HoldRelease:
 			err = s.closeHold(ctx, m, r)
 		default:
@@ -618,8 +647,9 @@ func (s *Server) readForHolds(ctx context.Context, machines []heldMachine, watch
 }
 
 // askHold asks for the hold of a machine that is due for a stop, with the labels
-// that r shows, unless something speaks against the stop already.
-func (s *Server) askHold(ctx context.Context, m heldMachine, r *holdRead, watched map[string]bool) error {
+// that r shows, unless something speaks against the stop already or there is no
+// room for one more.
+func (s *Server) askHold(ctx context.Context, m heldMachine, r *holdRead, watched map[string]bool, room bool) (asked bool, err error) {
 	for i, l := range m.Roster {
 		if n, ok := r.runner(l); ok {
 			m.Roster[i].ID, m.Roster[i].Name, m.Roster[i].Labels = n.id, n.name, n.labels
@@ -629,9 +659,12 @@ func (s *Server) askHold(ctx context.Context, m heldMachine, r *holdRead, watche
 	why := v.end
 	why.set(v.on.Why, v.on.Detail)
 	why.set(v.block.Why, v.block.Detail)
+	if !room {
+		why.set(holdEnough, "")
+	}
 	if why.Why != "" {
 		s.cantHold(m.MachineID, why)
-		return nil
+		return false, nil
 	}
 	h, err := s.Store.AskHold(ctx, m.MachineID, m.Roster, s.Now())
 	c := &s.scaler.holds
@@ -639,15 +672,15 @@ func (s *Server) askHold(ctx context.Context, m heldMachine, r *holdRead, watche
 	defer c.mu.Unlock()
 	delete(c.want, m.MachineID)
 	if errors.Is(err, store.ErrHoldOpen) || errors.Is(err, store.ErrHandsOff) {
-		return nil // the next decision knows
+		return false, nil // the next decision knows
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	delete(c.refused, m.MachineID)
-	c.watch[h.ID] = &holdWatch{why: holdWhy{holdLabelsOn, ""}, gone: map[string]time.Time{}}
+	c.watch[h.ID] = &holdWatch{began: h.PhaseAt, why: holdWhy{holdLabelsOn, ""}, gone: map[string]time.Time{}}
 	s.Log.Info("scaler hold asked for", "hold", h.ID, "machine_id", h.MachineID, "runners", len(h.Roster))
-	return nil
+	return true, nil
 }
 
 // watchHold adds a read to the wait of a hold, or ends the hold.
@@ -742,6 +775,15 @@ func (s *Server) holdWaitsFor(id int64, now time.Time) holdWhy {
 		return w.waitsFor(now)
 	}
 	return holdWhy{}
+}
+
+// holdNotSet: nobody took the labels off for the hold, as the last read shows.
+func (s *Server) holdNotSet(id int64) bool {
+	c := &s.scaler.holds
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	w := c.watch[id]
+	return w != nil && w.notSet()
 }
 
 // holdStatus is, by machine, what it waits for before its stop, why it was let

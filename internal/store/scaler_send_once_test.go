@@ -53,6 +53,30 @@ func wantState(t *testing.T, s *Store, id, state, reason, by string) StopRequest
 	return r
 }
 
+// A start needs the hold of its machine closed, whatever the machine looks like.
+func TestStartNeedsClosedHold(t *testing.T) {
+	s, hold, now := stopFixture(t)
+	start := func() error {
+		a := api.ScalerAction{At: now, MachineID: "m1", AzureID: "vm-1", Action: "start", Takes: []string{"1"}}
+		return s.SendScalerAction(t.Context(), now, &a, ScalerCheck{})
+	}
+	if err := start(); !errors.Is(err, ErrHoldOpen) {
+		t.Fatalf("while it is wanted: %v", err)
+	}
+	if err := s.ReleaseHold(t.Context(), hold, now, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := start(); !errors.Is(err, ErrHoldOpen) {
+		t.Fatalf("after its end: %v", err)
+	}
+	if err := s.CloseHold(t.Context(), hold, now, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := start(); err != nil {
+		t.Errorf("once it is closed: %v", err)
+	}
+}
+
 // The abort and the send take the same permit: one of them gets it.
 func TestStopAbortAgainstSend(t *testing.T) {
 	ctx := t.Context()

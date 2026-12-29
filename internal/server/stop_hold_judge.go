@@ -35,6 +35,8 @@ const (
 	holdRunDeleted   = "run_deleted"      // since the read before, and nobody can say which jobs it had
 	holdRunnerBusy   = "runner_busy"      // it has a job, or had one since
 	holdRunnerNew    = "runner_changed"   // it is new, gone or registered again
+	holdRepoRunner   = "repo_runner"      // it belongs to a repository, and the keeper changes only those of an organization
+	holdEnough       = "held_enough"      // max_held others are held
 	holdRunnerLost   = "runner_unknown"   // GitHub does not list it where its agent says it is
 	holdOwnLabels    = "own_labels"       // GitHub gave it some itself
 	holdGroupOpen    = "group_open"       // detail: the group, which is not limited to selected repositories
@@ -103,6 +105,8 @@ func (m heldMachine) judge(r *holdRead, watched map[string]bool) (v holdVerdict)
 			v.end.set(holdRunnerBusy, l.Name)
 		case n.own:
 			v.end.set(holdOwnLabels, l.Name)
+		case m.ID == 0 && strings.Contains(scope, "/"):
+			v.end.set(holdRepoRunner, l.Name)
 		case m.ID == 0:
 			v.end.set(l.CantHold(), l.Name)
 		case n.labels == nil:

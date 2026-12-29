@@ -284,6 +284,24 @@ func (s *Server) newStartGuard(power machinePower, vmID string, set api.ScalerSe
 	return &startGuard{s: s, power: power, vmID: vmID, lead: time.Duration(set.GuardLeadS) * time.Second}
 }
 
+// holdTooLate is why no hold may be asked for now: Azure's own shutdown is so near
+// that it could fall into the hold or the return of the labels, or nobody can say
+// when it is. Without guard_lead_s the time isn't read, and with no shutdown there
+// is nothing to fall into.
+func (s *Server) holdTooLate(ctx context.Context, power machinePower, vmID string, set api.ScalerSettings) (why, detail string) {
+	if set.GuardLeadS == 0 {
+		return "", ""
+	}
+	seen, why, detail := s.readGuard(ctx, power, vmID)
+	switch {
+	case why == guardOff:
+		return "", ""
+	case why == "" && seen.Due.Sub(s.Now()) < holdLead:
+		return guardShort, ""
+	}
+	return why, detail
+}
+
 // check is why the machine may not be started, "" when it may. It asks Azure
 // unless it just did.
 func (g *startGuard) check(ctx context.Context) (why, detail string) {

@@ -148,13 +148,18 @@ func TestHoldNotAskedFor(t *testing.T) {
 		"not listed":          {func(j *judged) { j.r.runners["acme"] = nil }, holdWhy{holdRunnerLost, "build-1-a"}},
 		"registered nobody knows where": {func(j *judged) { j.m.Roster[0].Scope, j.m.agent[0].scope = "", "" },
 			holdWhy{holdRunnerLost, "build-1-a"}},
-		"no runners":               {func(j *judged) { j.m.Roster, j.m.agent = nil, nil }, holdWhy{holdRunnerLost, ""}},
+		"no runners": {func(j *judged) { j.m.Roster, j.m.agent = nil, nil }, holdWhy{holdRunnerLost, ""}},
+		"of a repository": {func(j *judged) {
+			own := newJudged()
+			j.m.Roster, j.m.agent = own.m.Roster[1:], own.m.agent[1:]
+		}, holdWhy{holdRepoRunner, "build-1-b"}},
 		"a job asks for stop-hold": {func(j *judged) { j.job("acme/api", "queued", "stop-hold") }, holdWhy{holdJobWaits, "acme/api"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			j := newJudged()
 			j.m.ID = 0
 			j.r.runners["acme"][0].labels, j.r.runners["acme/web"][0].labels = j.m.Roster[0].Labels, j.m.Roster[1].Labels
+			j.m.Roster, j.m.agent = j.m.Roster[:1], j.m.agent[:1] // the other one is a repository's
 			c.with(j)
 			if got := j.verdict(); got != [3]holdWhy{c.want} {
 				t.Errorf("%+v, want %+v", got, c.want)

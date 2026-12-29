@@ -2337,6 +2337,7 @@ The other half of on-demand capacity (#637, related to #504): a fixed list of ma
 | `min_on` | `[]` | at most 50 | `{labels, on}`: so many machines stay on for jobs that ask for these labels. It never starts one |
 | `assumed_start_s` | 0 | 0–3600 | from the start to a runner that is online, until it is measured. 0: not known |
 | `guard_lead_s` | 0 | 0, 2700–72000 | what must at least be left until Azure's own shutdown of a machine before it is started ("The guard of a start"). It also switches the watch over the shutdown times on, in every mode. 0: neither, and no alarm comes when they are no longer renewed |
+| `max_held` | 1 | 1–20 | the most machines held at once before a stop ("The hold before a stop"). Not more than `max_held` in the keeper's list (§3.12): the keeper leaves the rest waiting |
 
 **Owner exclusions and longer waits (#753).** Existing installations keep their current behavior until the owner of the server data directory enrolls the pool. No dashboard, agent or MCP write can edit or disable this record. Run the following locally against the existing database, with `--data-dir DIR` if needed.
 
@@ -2448,7 +2449,7 @@ Turning `stop_enabled` or `start_enabled` on needs the admin password, and so do
 
 Turning one off, or sending a `mode` alone, which turns both off, needs only a session. It works at once, also while Azure or GitHub is down. What was sent before that is looked up to its end and not sent again; until then `azure` and that machine's `azure_id` can't change (409 `scaler_action_open`), unless it takes too long or Azure can't be read: then the change may be the repair. For an enrolled start that Azure confirmed, a failed read of the VM is kept apart from an error of the start itself. By itself it opens only `azure` and that machine's `azure_id`, not more wake labels or adding the machine again. Only what a request alters counts for that, so one that turns off or tightens is never refused for an open action, whatever became of it. The command line on the server can turn off, never on.
 
-While either is on, what loosens the rules needs the password and every gate again: a higher `max_on`, one hold label less, one more machine or another `azure_id`, another `azure` or `tag`. A higher `vm_limit`, or a lower or first price of a listed machine, by the price list or by its name, needs the password (§3.9). What tightens them needs only a session, neither Azure nor GitHub: a machine less, a lower number, one more hold label. An action on a machine that left the list is still followed to its end, by the id it was sent with.
+While either is on, what loosens the rules needs the password and every gate again: a higher `max_on` or `max_held`, one hold label less, one more machine or another `azure_id`, another `azure` or `tag`. A higher `vm_limit`, or a lower or first price of a listed machine, by the price list or by its name, needs the password (§3.9). What tightens them needs only a session, neither Azure nor GitHub: a machine less, a lower number, one more hold label. An action on a machine that left the list is still followed to its end, by the id it was sent with.
 
 #### Shared Linux machines
 
@@ -2667,7 +2668,7 @@ What was decided is checked again on what is read right before, and only then se
 - If the server's store can't be read, the alerts are an error, never an empty list.
 - Settings always shows the state, as the note `guard_watch`: how many are renewed, the last read, for how many it is not known, the machines still without a result and those set aside. With `guard_lead_s` at 0 it says that none is watched. MCP gives number and time only, no names in the summary.
 
-Anything not known refuses it, with a reason in the refusals: `switched_off`, `no_hold`, `azure_unreadable`, `tag_missing`, `power_changed`, `guard_*`, `github_login`, `github_unreadable`, `too_much_to_read`, `job_gone`, or one of the rules. Only that machine's action is dropped. When the reason is about the machine, it is left alone for 2 minutes and others get their turn, but a refusal for the daily limit (`max_usd`, also as the detail of `last_on`) holds it no longer than 00:00 UTC; when it is about GitHub, the job, the hold or idle time, the next decision tries again, except after `too_much_to_read`, which also waits 2 minutes.
+Anything not known refuses it, with a reason in the refusals: `switched_off`, `no_hold`, `hold_open`, `azure_unreadable`, `tag_missing`, `power_changed`, `guard_*`, `github_login`, `github_unreadable`, `too_much_to_read`, `job_gone`, or one of the rules. Only that machine's action is dropped. When the reason is about the machine, it is left alone for 2 minutes and others get their turn, but a refusal for the daily limit (`max_usd`, also as the detail of `last_on`) holds it no longer than 00:00 UTC; when it is about GitHub, the job, the hold or idle time, the next decision tries again, except after `too_much_to_read`, which also waits 2 minutes.
 
 - While Azure says `stopping`, the machine counts as on and its compute is counted until Azure says `deallocated`.
 - For unenrolled starts only, an unclear answer may have worked, so the machine is read, not asked again. If Azure says after a minute that nothing happened, the start is sent again, after every check. When Azure still says so after three tries, or 10 minutes after it was first sent, it has `failed`. A stop has `failed` only when it is `refused`. The machine is not chosen again for an hour after that, however long ago it was decided (`start_failed`, `stop_failed`).
@@ -2721,6 +2722,7 @@ Only the Settings card shows the account, reason, time, repair origin and whethe
 | `stop_late` | a stop is decided, no check refuses it, and it was not sent for 3 minutes | warning |
 | `stop_check_slow` | a shared machine stays on because the final check took too long, with the duration of the hold | warning |
 | `labels_not_back` | the hold on a machine ended 10 minutes ago, but GitHub still doesn't show its runners' job labels ("The hold before a stop"). It takes no jobs without them. Until they are back | warning |
+| `hold_not_set` | a machine is to be stopped, but 2 minutes after its hold was asked for GitHub still shows job labels on its runners ("The hold before a stop"). It isn't stopped. Until they are off, or the hold ends | warning |
 | `making_room` | settings only. Shows which job hit which limit, why the idle machine was chosen and whether Azure has confirmed it off. Clears after 90 seconds off or a newer action on that machine | info |
 | `limit_reached` | jobs wait and the limit lets no machine start. An open stop to free the hourly reserve suppresses this warning only for its own route. It clears at 00:00 UTC, also when no decision was made since or the queue is stale | warning |
 | `last_on_budget` | with starts and stops on, the daily limit keeps the last machine on for a requirement. One warning per machine, with `requires` (repo and labels), `usd_per_hour` (its compute price) and `day_start` (00:00 UTC). A change to any of the three shows a dismissed warning again. The text says when labels are unknown. No waiting job is needed. It clears at the reset, when the decision or queue is stale, or when the refusal no longer applies. Changes to the rules, connected list, limit or prices require a fresh decision. MCP puts the repo and labels in the subject | warning |
@@ -2760,6 +2762,18 @@ GitHub can give a machine a job between the last look at it and the call to Azur
 | `closed` | after that | |
 
 A machine has at most one hold that isn't closed. None is asked for while a start or stop of it is under way, nor in the 15 minutes after the last one was let go: otherwise a machine that is needed now and then would be held again and again. The holds are in `scaler_holds`; `Store.ScalerHolds` is the one way to read the open ones, here and for MCP (§5.5 "Holds before a stop").
+
+**When no hold is asked for** although a stop is due:
+
+| Reason | When |
+|---|---|
+| `held_enough` | `max_held` machines have a hold that isn't closed. One whose labels don't come back counts too. A machine that can't be held doesn't keep the others waiting: which one gets the place is decided after the read |
+| `guard_short` | with `guard_lead_s` set: less than 60 minutes are left until Azure's own shutdown of the machine, which could otherwise fall into the hold or the return of the labels. `guard_unreadable` and `guard_wrong`: nobody can say how long. A machine without a shutdown time can be held. Without `guard_lead_s` the time isn't read, and this isn't checked |
+| `repo_runner` | a runner belongs to a repository. The keeper changes only runners of an organization |
+
+**A start needs a closed hold.** While a hold of the machine is open in any phase, the machine isn't started (`hold_open`), also when GitHub shows its labels already. The transaction that writes the start checks it again.
+
+**Nobody sets the labels.** `hold_not_set` warns when a read that began 2 minutes or more after the hold was asked for still shows other labels than `stop-hold`, or none. A read that can't say ends the warning, and after a restart of the server the 2 minutes begin again. The usual causes: the keeper isn't running, doesn't list the machine, or allows fewer machines at once than `max_held`.
 
 **The labels from before.** The read right before the hold is asked for also gives each runner's id, name and labels. They are stored with the hold exactly as GitHub gave them and never change. The runners get them back, and they say what the machine is there for. So no hold is asked for when they aren't known (`labels_unknown`), when there are none (`no_job_labels`), when `stop-hold` is among them (`held_already`: somebody else holds it), or when GitHub set one itself (`own_labels`). Nobody can take those off. So a runner with GitHub's default labels (`self-hosted`, its system, its architecture) can't be held until it is registered again with `--no-default-labels` of GitHub's `config.sh`; `agentsmith runner add` refuses that flag (§3.2).
 

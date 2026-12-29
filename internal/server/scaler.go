@@ -423,7 +423,7 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 		in.Returned = map[int64]bool{}
 	}
 	maps.Copy(in.Returned, last.Returned)
-	held, err := s.heldLabels(ctx, p)
+	held, open, err := s.heldLabels(ctx, p)
 	if err != nil {
 		return in, err
 	}
@@ -563,6 +563,9 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 	for _, rm := range p.machines {
 		m, pending := f.machine(rm, listed[rm.row.ID]).After(in.Known[rm.row.ID])
 		m.WakeLabels, m.Leaving = wake[m.ID], held[m.ID]
+		if open[m.ID] && m.Power == scaler.Off { // on, it would count as one that can't be started again
+			m.CantStart = refusedHoldOpen
+		}
 		if m.Listed && in.Settings.Starts && len(in.Demand) > 0 {
 			m.RoomUnknown = roomUncertain || !roomRoutes(now, rm, in.Demand, needs, ambiguous)
 			m.RoomServes = roomServes(now, rm, in.Demand, needs, ambiguous)

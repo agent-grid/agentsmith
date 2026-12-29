@@ -51,6 +51,9 @@ const (
 	// The jobs that only their labels rule out are too many for one stop.
 	refusedTooMuch = "too_much_to_read"
 	refusedNoHold  = "no_hold" // nobody holds new jobs back from the machine
+	// refusedHoldOpen: the hold before the last stop is not closed, so its job
+	// labels may still be missing.
+	refusedHoldOpen = "hold_open"
 )
 
 // refusedFellBack is the error of a start after which Azure turned the machine
@@ -471,6 +474,9 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 	case !ok:
 		return no(refusedGitHub, "")
 	case stop && hold.id == 0: // nothing else speaks against the stop
+		if why, detail := s.holdTooLate(ctx, power, vmID, set); why != "" {
+			return no(why, detail)
+		}
 		s.wantHold(row.MachineID)
 		return no(refusedNoHold, "")
 	}
@@ -779,6 +785,9 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 	}
 	if errors.Is(err, store.ErrScalerWork) {
 		return false, readAt, scaler.Refusal{Reason: scaler.WorkWaits}, nil
+	}
+	if errors.Is(err, store.ErrHoldOpen) {
+		return false, readAt, scaler.Refusal{Reason: refusedHoldOpen}, nil
 	}
 	if errors.Is(err, store.ErrNoHold) {
 		return false, readAt, scaler.Refusal{Reason: refusedNoHold}, nil

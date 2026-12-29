@@ -296,6 +296,11 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 			add("labels_not_back", mcp.SeverityWarning, h.MachineID, &h.PhaseAt, "The hold on %s ended %s ago, but GitHub still doesn't show its runners' job labels. It takes no jobs without them. Check the program that changes the labels, or set them at GitHub.", name(h.MachineID), humanDur(late))
 		}
 	}
+	for _, h := range holds {
+		if h.Phase == store.HoldWanted && s.holdNotSet(h.ID) {
+			add("hold_not_set", mcp.SeverityWarning, h.MachineID, &h.PhaseAt, "%s is to be stopped, but %s after the hold was asked for GitHub still shows other labels than stop-hold on its runners. It isn't stopped until they are off. Check the program that changes the labels, and that it lists this machine.", name(h.MachineID), humanDur(now.Sub(h.PhaseAt)))
+		}
+	}
 	guard, err := s.guardAlerts(ctx, set, now, name)
 	if err != nil {
 		return nil, err

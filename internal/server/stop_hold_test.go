@@ -65,6 +65,7 @@ func newHeldFixtureN(t *testing.T, n int) *heldFixture {
 			testJSON(t, w, body)
 		}
 	})
+	l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.MaxHeld = max(1, n-1) })
 	l.sync()
 	l.e.srv.scaler.holdOf = l.e.srv.openHold
 	return h

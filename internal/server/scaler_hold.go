@@ -15,14 +15,15 @@ import (
 )
 
 // heldLabels adds the labels from before their hold to those that p's runners
-// have now, and returns the machines that are held: what waits for one, or needs
+// have now, and returns the machines that are held, and all with a hold that is not closed: what waits for one, or needs
 // it, is judged by the jobs that it is there for. Of the labels from now only
 // stop-hold does not count: it is there for this stop. Once a hold is let go, or
 // its stop is over, what GitHub says counts again.
-func (s *Server) heldLabels(ctx context.Context, p waitPicture) (map[string]bool, error) {
+func (s *Server) heldLabels(ctx context.Context, p waitPicture) (held, open map[string]bool, err error) {
 	holds, err := s.Store.ScalerHolds(ctx)
-	held := map[string]bool{}
+	held, open = map[string]bool{}, map[string]bool{}
 	for _, h := range holds {
+		open[h.MachineID] = true
 		if h.Phase == store.HoldRelease {
 			continue
 		}
@@ -44,7 +45,7 @@ func (s *Server) heldLabels(ctx context.Context, p waitPicture) (map[string]bool
 			}
 		}
 	}
-	return held, err
+	return held, open, err
 }
 
 // onlyStopHold: it is held and there for no job, not even one without labels.

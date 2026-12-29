@@ -147,9 +147,9 @@ func TestHeldLabels(t *testing.T) {
 		{scope: "acme", githubID: 102, name: "build-1-b", unknown: api.LabelsNotListed},
 		{scope: "acme", githubID: 103, name: "build-1-c", unknown: api.LabelsNotListed},
 	}}}}
-	held, err := l.e.srv.heldLabels(t.Context(), p)
-	if err != nil || !held[l.id[0]] {
-		t.Fatal(held, err)
+	held, open, err := l.e.srv.heldLabels(t.Context(), p)
+	if err != nil || !held[l.id[0]] || !open[l.id[0]] || len(open) != 1 {
+		t.Fatal(held, open, err)
 	}
 	for i, want := range []routeRunner{{labels: []string{"docs"}}, {labels: []string{"gpu"}}, {unknown: api.LabelsNotListed}} {
 		if got := p.machines[0].runners[i]; !slices.Equal(got.labels, want.labels) || got.unknown != want.unknown {
