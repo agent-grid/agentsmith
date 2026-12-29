@@ -856,4 +856,9 @@ ALTER TABLE dropped_runners ADD COLUMN machine_id TEXT NOT NULL DEFAULT '';
 	`
 ALTER TABLE runners ADD COLUMN no_default_labels INTEGER NOT NULL DEFAULT 0;
 `,
+	// v49: the first of the reports in a row that had the runner busy, at the
+	// server's receipt (§3.1 "Busy without a job"). NULL: not busy, or not known.
+	`
+ALTER TABLE runners ADD COLUMN busy_since INTEGER;
+`,
 }

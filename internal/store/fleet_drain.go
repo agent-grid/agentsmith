@@ -244,10 +244,14 @@ func gitHubJobInProgress(ctx context.Context, q queryer, id string) (bool, error
 // observed runner (actions.runner.<owner>-<repo>.<name>.service gives
 // "<owner>-<repo>"), so both are unknown.
 func runnerScopeFits(a string) string {
+	return `(NOT ` + runnerScopeKnown(a) + ` OR LOWER(` + a + `.scope) = j.repo)`
+}
+
+// runnerScopeKnown: the scope of runner alias a is a well-formed owner/repo.
+func runnerScopeKnown(a string) string {
 	sc := a + `.scope`
-	known := `(instr(` + sc + `, '/') > 1 AND substr(` + sc + `, instr(` + sc + `, '/') + 1) <> ''
+	return `(instr(` + sc + `, '/') > 1 AND substr(` + sc + `, instr(` + sc + `, '/') + 1) <> ''
 		AND instr(substr(` + sc + `, instr(` + sc + `, '/') + 1), '/') = 0 AND ` + sc + ` NOT GLOB '*[^A-Za-z0-9._/-]*')`
-	return `(NOT ` + known + ` OR LOWER(` + sc + `) = j.repo)`
 }
 
 // runnerMatchesJob: runner alias a is the runner GitHub says runs job j.
