@@ -110,6 +110,9 @@ func TestUnreadRunsHoldStops(t *testing.T) {
 		e.hub.edit(func() { e.hub.morePages = false })
 		e.hub.add("acme/web", 2, e.t0.Add(90*time.Second), "queued", selfHosted, "queued") // or it is a 304 with the old link
 		e.hub.add("acme/web", 3, e.t0.Add(90*time.Second), "in_progress", selfHosted, "in_progress")
+		for i, held := range heldStatuses {
+			e.hub.add("acme/web", int64(4+i), e.t0.Add(90*time.Second), held, selfHosted, held)
+		}
 		e.read(2 * time.Minute)
 		if q := e.status().Queue; q.ListCapped || e.holds() != "" {
 			t.Fatalf("after a whole one: %+v, %q", q, e.holds())
@@ -164,8 +167,9 @@ func TestRunReadLongBeforeTheQueueHoldsStops(t *testing.T) {
 		}
 	}
 	t.Run("a fast read cut at its request cap", func(t *testing.T) {
-		// 13 requests a read: the two lists, and 11 runs that changed.
-		e, others := start(t, 11)
+		// 13 requests a read: the five lists, each read for the first time, and
+		// 8 runs that changed.
+		e, others := start(t, 8)
 		e.s.jobs.requestLimit = 400
 		for _, hr := range others {
 			e.hub.start(hr, 0, e.t0.Add(90*time.Second))
@@ -849,7 +853,7 @@ func TestTheDeadlineCutsAGroup(t *testing.T) {
 	e.hub.edit(func() {
 		e.hub.paths = nil
 		e.hub.gate = func(p string) {
-			if !strings.HasSuffix(p, "/jobs") {
+			if p, _, _ = strings.Cut(p, "?"); !strings.HasSuffix(p, "/jobs") {
 				return
 			}
 			first.Do(func() { stored = e.s.jobs.etags.Len() }) // the lists

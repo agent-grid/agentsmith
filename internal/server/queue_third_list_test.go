@@ -72,15 +72,24 @@ func TestTheSecondQueuedListIsConditional(t *testing.T) {
 				}
 			}
 		})
-		if !slices.Equal(lists, queueLists) {
+		// Those asked for at once come in any order.
+		asked, at := slices.Clone(lists), 0
+		for _, together := range queueLists {
+			end := min(at+len(together), len(asked))
+			if slices.Sort(asked[at:end]); !slices.Equal(asked[at:end], slices.Sorted(slices.Values(together))) {
+				t.Fatalf("lists asked for: %q", lists)
+			}
+			at = end
+		}
+		if at != len(asked) {
 			t.Fatalf("lists asked for: %q", lists)
 		}
 		return tags, e.fastCount() - before
 	}
 	// The first read: every list and the jobs count, the second queued list not.
-	last := len(queueLists) - 1
-	if tags, n := read(time.Minute, nil); tags[0] != "" || tags[last] == "" || n != len(queueLists) {
-		t.Errorf("the first read: ETags %q, %d requests counted, want %d", tags, n, len(queueLists))
+	last := queueListCount - 1
+	if tags, n := read(time.Minute, nil); tags[0] != "" || tags[last] == "" || n != queueListCount {
+		t.Errorf("the first read: ETags %q, %d requests counted, want %d", tags, n, queueListCount)
 	}
 	if tags, n := read(2*time.Minute, nil); tags[0] == "" || tags[0] != tags[last] || n != 0 {
 		t.Errorf("nothing changed: ETags %q, %d requests counted, want 0", tags, n)

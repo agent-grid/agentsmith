@@ -675,40 +675,65 @@ func refusesAll(err error) bool {
 }
 
 // queueLists are the lists of one repository's open runs, in the order they are
-// asked for. Queued first: a run that starts in between is then in one of them.
-// Then the runs that GitHub holds back: it lists one with a held job there also
-// while its other jobs run or wait for a runner (#962). They come before those in
-// progress, since a held run goes on to there. Queued again last, for the other way round: a run in progress whose next job
-// waits is queued again, and one that is not stored as open would be in neither
-// (#892). That request is conditional like the first, so it is free unless the
-// list changed since.
-var queueLists = []string{"queued", "requested", "waiting", "pending", "in_progress", "queued"}
+// asked for; those in one row are asked for at once (at most queueParallel).
+// Queued first: a run that starts in between is then in one of them. Then those
+// in progress, and those that GitHub holds back: it lists a run with a held job
+// there also while its other jobs run or wait for a runner (#962). They go
+// together, so that a slow GitHub leaves as much time for the jobs as without
+// the held ones. Queued again last, for the other way round: a run in progress
+// whose next job waits is queued again, and one that is not stored as open would
+// be in neither (#892). That request is conditional like the first, so it is
+// free unless the list changed since.
+var queueLists = [][]string{{"queued"}, {"requested", "waiting", "pending", "in_progress"}, {"queued"}}
 
-// list reads name's open runs and stores them. Of a run in
-// more than one list the newest state counts (github.Run.Replaces). complete: no
-// list was cut at queueListPages.
+// list reads name's open runs and stores them. Of a run in more than one list
+// the newest state counts (github.Run.Replaces). complete: no list was cut at
+// queueListPages.
 func (c *queueCycle) list(name string) (listed map[int64]github.Run, complete, ok bool) {
 	listed, complete = map[int64]github.Run{}, true
-	for _, status := range queueLists {
-		runs, all, err := c.client.RunsWithStatus(c.req, name, status, queueListPages)
-		if err != nil {
-			return nil, false, c.fail(name, "list "+status+" runs", err)
-		}
-		runs = slices.DeleteFunc(runs, func(run github.Run) bool {
-			had, ok := listed[run.ID]
-			return ok && !run.Replaces(had)
-		})
-		if len(runs) > 0 {
-			if err := c.server.Store.SaveRunPage(c.ctx, name, runs); err != nil {
-				return nil, false, c.fail(name, "store workflow runs", err)
+	for _, together := range queueLists {
+		for i, a := range c.fetchLists(name, together) {
+			if a.err != nil {
+				return nil, false, c.fail(name, "list "+together[i]+" runs", a.err)
 			}
+			runs := slices.DeleteFunc(a.runs, func(run github.Run) bool {
+				had, ok := listed[run.ID]
+				return ok && !run.Replaces(had)
+			})
+			if len(runs) > 0 {
+				if err := c.server.Store.SaveRunPage(c.ctx, name, runs); err != nil {
+					return nil, false, c.fail(name, "store workflow runs", err)
+				}
+			}
+			for _, run := range runs {
+				listed[run.ID] = run
+			}
+			complete = complete && a.all
 		}
-		for _, run := range runs {
-			listed[run.ID] = run
-		}
-		complete = complete && all
 	}
 	return listed, complete, true
+}
+
+// listAnswer is one list of runs. all: it was not cut at queueListPages.
+type listAnswer struct {
+	runs []github.Run
+	all  bool
+	err  error
+}
+
+// fetchLists asks GitHub for name's runs of each status, all at once, and stores
+// nothing.
+func (c *queueCycle) fetchLists(name string, statuses []string) []listAnswer {
+	out := make([]listAnswer, len(statuses))
+	var wg sync.WaitGroup
+	for i, status := range statuses {
+		client := *c.client // one makes one request at a time
+		wg.Go(func() {
+			out[i].runs, out[i].all, out[i].err = client.RunsWithStatus(c.req, name, status, queueListPages)
+		})
+	}
+	wg.Wait()
+	return out
 }
 
 func (c *queueCycle) fail(repo, operation string, err error) bool {
