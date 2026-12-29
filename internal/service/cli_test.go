@@ -281,6 +281,8 @@ func TestKeeperAccountInEffect(t *testing.T) {
 		"the agent has an unknown":   {loaded("keeper"), absent, loaded("nobody-knows"), false},
 		"the agent's can't be read":  {loaded("keeper"), absent, "LoadState=bad-setting\nUser=\n", false},
 		"systemd says nothing of it": {loaded("keeper"), "", absent, false},
+		"systemd names no account":   {loaded("keeper"), absent, "LoadState=loaded\n", false},
+		"the reload fails":           {"reload", absent, absent, false},
 		"systemd doesn't answer":     {loaded("keeper"), "fail", absent, false},
 	} {
 		for _, previous := range []string{"", "old definition"} {
@@ -294,6 +296,9 @@ func TestKeeperAccountInEffect(t *testing.T) {
 			ctl := func(args ...string) ([]byte, error) {
 				if args[0] != "show" {
 					calls = append(calls, args[0])
+					if c.keeper == "reload" && len(calls) == 1 {
+						return nil, errors.New("fixture")
+					}
 					return nil, nil
 				}
 				if len(calls) != 1 {

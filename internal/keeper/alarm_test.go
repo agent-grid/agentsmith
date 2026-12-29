@@ -68,7 +68,7 @@ func TestPingOnlyAfterACompleteGoodRound(t *testing.T) {
 			w.setClock(w.f.Machines[1], "0400")
 			w.fail["PUT "+schedulePath(w.f.Machines[1])] = 409
 		}, false},
-		"another organization": {func(w *world) { w.f.Connection.GitHub.AppID = "9" }, false},
+		"another sign-in": {func(w *world) { w.f.Connection.GitHub.AppID = "9" }, false},
 		"times confirmed long ago": {func(w *world) {
 			w.renew()
 			for id, r := range w.k.times.last {

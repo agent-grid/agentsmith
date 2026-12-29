@@ -161,7 +161,7 @@ func isAccount(target *user.User, name string, lookup lookupUser) (bool, error) 
 	}
 	u, err := lookup(name)
 	if err != nil {
-		return false, errors.New("could not see which account another service has: it can't be looked up")
+		return false, errors.New("could not see which account a service has: it can't be looked up")
 	}
 	return u.Uid == target.Uid, nil
 }
@@ -176,21 +176,21 @@ func systemdAccounts(target *user.User, lookup lookupUser) func(serviceControl) 
 			if err != nil {
 				return fmt.Errorf("could not see which account %s has: %w", name, err)
 			}
-			state, account := "", ""
+			state, account, told := "", "", false
 			for line := range strings.Lines(string(out)) {
 				key, value, _ := strings.Cut(strings.TrimSpace(line), "=")
 				switch key {
 				case "LoadState":
 					state = value
 				case "User":
-					account = value
+					account, told = value, true
 				}
 			}
 			if role != "keeper" && state == "not-found" {
 				continue
 			}
-			if state != "loaded" {
-				return fmt.Errorf("could not see which account %s has: systemd calls it %q", name, state)
+			if state != "loaded" || !told {
+				return fmt.Errorf("could not see which account %s has: systemd says it is %q", name, state)
 			}
 			if account == "" { // systemd's word for root
 				account = "0"
@@ -497,11 +497,12 @@ func applySystemd(ctl serviceControl, action, path string, u unit, stdout io.Wri
 		if err := writeUnit(path, renderSystemd(u)); err != nil {
 			return err
 		}
-		if _, err := ctl("daemon-reload"); err != nil {
-			return err
-		}
+		_, err = ctl("daemon-reload")
 		if u.accounts != nil {
-			if err := u.accounts(ctl); err != nil { // nothing was started: put back what was there
+			if err == nil {
+				err = u.accounts(ctl)
+			}
+			if err != nil { // nothing was started: put back what was there
 				restore := os.Remove
 				if hadPrevious {
 					restore = func(path string) error { return writeUnit(path, previous) }
@@ -510,6 +511,9 @@ func applySystemd(ctl serviceControl, action, path string, u unit, stdout io.Wri
 				_, reloadErr := ctl("daemon-reload")
 				return errors.Join(err, restoreErr, reloadErr)
 			}
+		}
+		if err != nil {
+			return err
 		}
 		if _, err := ctl("enable", name); err != nil {
 			return err
