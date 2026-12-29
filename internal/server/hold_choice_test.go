@@ -26,6 +26,18 @@ func (h *heldFixture) open() (machines []string) {
 	return machines
 }
 
+// wanted is a complete decision that wants to stop these machines, in this order.
+func (h *heldFixture) wanted(machines ...string) {
+	h.t.Helper()
+	var d scaler.Decision
+	for _, id := range machines {
+		d.Actions = append(d.Actions, scaler.Action{Stop: true, Machine: id})
+	}
+	if err := h.e.srv.dropHolds(h.t.Context(), d); err != nil {
+		h.t.Error(err)
+	}
+}
+
 // No more than max_held machines are held at once, also while the labels of one
 // are not back. One that can't be held does not keep the others waiting.
 func TestHoldsAtOnce(t *testing.T) {
@@ -121,6 +133,7 @@ func TestHoldGoesByTheSettingsAfterTheRead(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := newHeldFixtureN(t, 4) // three are due
 			now := h.e.now()
+			h.wanted(h.id[:3]...)
 			for i, id := range h.id[:3] {
 				h.e.srv.wantHold(id, holdWanted{vm: testVM(i)})
 			}
@@ -225,14 +238,10 @@ func TestHoldGoesByWhatWasChecked(t *testing.T) {
 			settings(h, func(s *api.ScalerSettings) { s.Machines = s.Machines[1:] })
 		}, false},
 		"a newer decision wants another": {left(9 * time.Hour), func(h *heldFixture) {
-			if err := h.e.srv.dropHolds(h.t.Context(), h.e.now().Add(time.Second), scaler.Decision{Actions: []scaler.Action{{Stop: true, Machine: h.id[1]}}}); err != nil {
-				h.t.Error(err)
-			}
+			h.wanted(h.id[1])
 		}, false},
 		"a newer decision wants it too": {left(9 * time.Hour), func(h *heldFixture) {
-			if err := h.e.srv.dropHolds(h.t.Context(), h.e.now().Add(time.Second), scaler.Decision{Actions: []scaler.Action{{Stop: true, Machine: h.id[0]}}}); err != nil {
-				h.t.Error(err)
-			}
+			h.wanted(h.id[0])
 		}, true},
 		"a newer try found something against it": {left(9 * time.Hour), func(h *heldFixture) {
 			h.e.srv.setRefused(api.ScalerAction{MachineID: h.id[0], Action: "stop"}, scaler.Refusal{Reason: guardShort})
@@ -240,6 +249,7 @@ func TestHoldGoesByWhatWasChecked(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHeldFixture(t)
+			h.wanted(h.id[0])
 			h.e.srv.wantHold(h.id[0], c.want(h))
 			read := false
 			h.q.edit(func() {
@@ -259,6 +269,205 @@ func TestHoldGoesByWhatWasChecked(t *testing.T) {
 				t.Error("it is still asked for")
 			}
 		})
+	}
+}
+
+// A stop that a newer decision doesn't want any more is not asked for by the checks
+// of the older one, which end later.
+func TestHoldOfAnOlderDecision(t *testing.T) {
+	for name, keep := range map[string]bool{"it is still wanted": false, "one has to stay on": true} {
+		t.Run(name, func(t *testing.T) {
+			h := newHeldFixture(t)
+			decided := false
+			h.az.set(func() {
+				h.az.during = func(string) {
+					c := &h.e.srv.scaler.holds
+					c.mu.Lock()
+					due := c.isDue(h.id[0])
+					c.mu.Unlock()
+					if decided || !due {
+						return
+					}
+					decided = true
+					if keep {
+						h.set(func(s *api.ScalerSettings) {
+							h.liveSet(s)
+							s.MinOn = []api.ScalerMinOn{{Labels: customS, On: 2}}
+						})
+					}
+					h.e.advance(time.Second)
+					h.e.srv.decideNow(h.t.Context())
+				}
+			})
+			for range 4 {
+				if h.minute(); decided {
+					break
+				}
+			}
+			if !decided {
+				t.Fatal("the VM was not read")
+			}
+			h.follow()
+			if got := h.open(); (len(got) == 0) != keep {
+				t.Errorf("held: %q", got)
+			}
+		})
+	}
+}
+
+// Whenever a decision drops the stop while the hold is written, none is left.
+func TestHoldDroppedWhileItIsWritten(t *testing.T) {
+	h := newHeldFixture(t)
+	now, c := h.e.srv.Now, &h.e.srv.scaler.holds
+	for at := 0; ; at++ {
+		if at > 200 {
+			t.Fatal("it never ends")
+		}
+		h.exec(`DELETE FROM scaler_holds`)
+		h.e.srv.Now = now
+		h.wanted(h.id[0])
+		h.e.srv.wantHold(h.id[0], holdWanted{vm: testVM(0)})
+		c.began = time.Time{}
+		n, dropped := 0, false
+		h.e.srv.Now = func() time.Time {
+			// Some hold the lock: then it is the next one's turn.
+			if n++; n > at && !dropped && c.mu.TryLock() {
+				c.mu.Unlock()
+				dropped = true
+				h.e.srv.stopsDue(scaler.Decision{}, true)
+			}
+			return now()
+		}
+		h.follow()
+		h.e.srv.Now = now
+		holds, err := h.e.st.ScalerHolds(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !dropped {
+			if len(holds) != 1 || at < 3 {
+				t.Errorf("nothing was dropped after %d looks at the clock: %+v", at, holds)
+			}
+			return
+		}
+		if len(holds) > 0 && holds[0].Phase != store.HoldRelease {
+			t.Errorf("dropped at look %d: %+v", at, holds)
+		}
+	}
+}
+
+// The last free place goes to the first in the order of the decision that can be held.
+func TestHoldPlace(t *testing.T) {
+	for name, c := range map[string]struct {
+		tried []int // failed lately, the longest ago first
+		own   int   // can't be held, 0 for none
+		want  int
+	}{
+		"the dearest":              {nil, 0, 2},
+		"it failed":                {[]int{2}, 0, 3},
+		"all failed":               {[]int{1, 3, 2}, 0, 1},
+		"the first can't be held":  {nil, 2, 3},
+		"and the next failed once": {[]int{3}, 2, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHeldFixtureN(t, 4)
+			h.prices(1, 9, 5, 1)
+			h.set(func(s *api.ScalerSettings) { h.liveSet(s); s.MaxHeld = 1 })
+			h.hub(func() { h.gh.own[int64(100+c.own)] = c.own != 0 })
+			for i, n := range c.tried {
+				h.e.srv.scaler.holds.tried[h.id[n-1]] = h.e.now().Add(time.Duration(i-10) * time.Minute)
+			}
+			for range 4 {
+				if h.minute(); len(h.e.srv.scaler.holds.want) == 3 {
+					break
+				}
+			}
+			if n := len(h.e.srv.scaler.holds.want); n != 3 {
+				t.Fatalf("%d are asked for", n)
+			}
+			h.follow()
+			if got := h.open(); !slices.Equal(got, []string{h.id[c.want-1]}) {
+				t.Errorf("held: %q, want %q of %q", got, h.id[c.want-1], h.id)
+			}
+		})
+	}
+}
+
+// Sixteen machines whose holds nobody carries out take over four hours to fail one
+// after the other. The seventeenth gets its turn all the same.
+func TestHoldTurnsOfSlowFailures(t *testing.T) {
+	s := newLiveFixture(t).e.srv
+	at := s.Now()
+	s.Now = func() time.Time { return at }
+	in := scaler.Input{Settings: scaler.Settings{Stops: true, Idle: time.Minute, MinOn: map[string]int{"linux": 16}}}
+	for i := range 17 {
+		usd := float64(20 - i)
+		in.Machines = append(in.Machines, scaler.Machine{ID: buildN(i), Listed: true, Power: scaler.On, Busy: scaler.Idle, IdleFrom: at.Add(-time.Hour), USDPerHour: &usd,
+			Slots: []scaler.Slot{{Serves: map[string]bool{"linux": true}, Online: true}}})
+	}
+	for n := range 17 {
+		_, tried := s.holdTurns()
+		for i := range in.Machines {
+			in.Machines[i].Tried = s.triedFor(in.Machines[i], tried[in.Machines[i].ID])
+		}
+		in.Now = at
+		d := scaler.Decide(in)
+		if len(d.Actions) != 1 || d.Actions[0].Machine != buildN(n) {
+			t.Fatalf("turn %d: %+v, refused %+v", n+1, d.Actions, d.Refusals)
+		}
+		at = at.Add(17 * time.Minute)
+		s.stopTried(d.Actions[0].Machine, holdWhy{holdTooLong, holdLabelsOn})
+	}
+}
+
+// Only what is about the machine itself counts as a failed stop of it.
+func TestStopTried(t *testing.T) {
+	s := newLiveFixture(t).e.srv
+	for why, want := range map[holdWhy]bool{
+		{holdTooLong, holdLabelsOn}:           true,
+		{holdJobWaits, "acme/web"}:            true,
+		{guardShort, ""}:                      true,
+		{holdNotWanted, scaler.OffersUnknown}: true,
+		{holdNotWanted, scaler.LastOn}:        false,
+		{holdNotWanted, ""}:                   false,
+		{holdEnough, ""}:                      false,
+		{holdStopped, ""}:                     false,
+	} {
+		clear(s.scaler.holds.tried)
+		s.stopTried("m", why)
+		if got := !s.scaler.holds.tried["m"].IsZero(); got != want {
+			t.Errorf("%+v: %v", why, got)
+		}
+	}
+}
+
+// How long a failed stop counts for whose turn it is.
+func TestTriedFor(t *testing.T) {
+	s := newLiveFixture(t).e.srv
+	at := s.Now()
+	s.Now = func() time.Time { return at }
+	idle := func(from time.Duration) scaler.Machine {
+		return scaler.Machine{ID: "m", Busy: scaler.Idle, IdleFrom: at.Add(from)}
+	}
+	for name, c := range map[string]struct {
+		ago  time.Duration
+		m    scaler.Machine
+		want bool
+	}{
+		"idle since before":         {9 * time.Hour, idle(-10 * time.Hour), true},
+		"it worked since, not long": {turnsKept - time.Second, idle(-time.Hour), true},
+		"it worked since":           {turnsKept, idle(-time.Hour), false},
+		"it works":                  {turnsKept, scaler.Machine{ID: "m", Busy: scaler.Working}, false},
+		"nobody knows what it does": {turnsKept, scaler.Machine{ID: "m", Busy: scaler.BusyNotKnown}, true},
+		"the clock was set back":    {-time.Hour, idle(-10 * time.Hour), true},
+		"noted since the decision":  {0, idle(-10 * time.Hour), true},
+	} {
+		s.scaler.holds.tried["m"] = at.Add(-c.ago)
+		_, tried := s.holdTurns()
+		got := s.triedFor(c.m, tried["m"])
+		if _, kept := s.scaler.holds.tried["m"]; got.IsZero() == c.want || kept != c.want || got.After(at) {
+			t.Errorf("%s: %v, kept %v", name, got, kept)
+		}
 	}
 }
 

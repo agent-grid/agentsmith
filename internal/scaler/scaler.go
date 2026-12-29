@@ -153,8 +153,8 @@ type Machine struct {
 	// labels are on their way back.
 	HoldOpen bool
 	// Asked: a hold for a stop is being asked for. Tried is when a stop of it last
-	// failed for a reason of its own, zero for not lately. Both only say whose turn
-	// it is (stopTurns).
+	// failed for a reason of its own, zero when that doesn't count any more. Both
+	// only say whose turn it is (stopTurns).
 	Asked    bool
 	Tried    time.Time
 	Hold     string // what holds it, "" for nothing
@@ -1433,26 +1433,27 @@ func (d *decider) stop() {
 }
 
 // stopTurns is the machines in the order in which a stop is tried. One whose hold
-// is under way or asked for goes on: another choice would end that, and none would
-// get through its wait. Then those that did not fail lately, and at last the
-// others, the one that waited longest first: several that can't be stopped must not
-// take turns among themselves for ever.
+// is under way goes on, and then one for which a hold is asked for: another choice
+// would end that, and none would get through its wait. Of the others, and of those
+// asked for, first come those that did not fail, and then the one that waited
+// longest: several that can't be stopped must not take turns among themselves for
+// ever.
 func stopTurns(machines []Machine) []Machine {
 	order := stopOrder(machines)
 	rank := func(m Machine) int {
 		switch {
-		case m.Leaving || m.Asked:
+		case m.Leaving:
 			return 0
-		case m.Tried.IsZero():
+		case m.Asked:
 			return 1
 		}
 		return 2
 	}
 	slices.SortStableFunc(order, func(a, b Machine) int {
-		if c := cmp.Compare(rank(a), rank(b)); c != 0 || rank(a) != 2 {
+		if c := cmp.Compare(rank(a), rank(b)); c != 0 || a.Leaving {
 			return c
 		}
-		return a.Tried.Compare(b.Tried)
+		return a.Tried.Compare(b.Tried) // zero is the earliest
 	})
 	return order
 }

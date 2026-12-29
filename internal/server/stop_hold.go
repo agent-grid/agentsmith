@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,7 +30,7 @@ const (
 	holdLead     = time.Hour        // the least that is left until Azure's own shutdown when a hold is asked for
 	holdSetLate  = 2 * time.Minute  // so long after it was asked for the labels should be off
 	holdPause    = 15 * time.Minute // so long after a hold the machine is left alone
-	turnsKept    = 4 * time.Hour    // so long a failed stop counts for whose turn it is: over 200 machines, one a minute
+	turnsKept    = 4 * time.Hour    // so long a failed stop counts at least for whose turn it is (triedFor)
 	holdShown    = 5 * time.Minute  // so long the dashboard says why a machine can't be held; it is tried again sooner
 	holdBackLate = 10 * time.Minute // so long after a hold somebody has to look where the labels are
 
@@ -53,7 +54,8 @@ type holdState struct {
 	began   time.Time                    // of the last read for all
 	runs    map[string]map[int64]holdRun // by repository, as last read whole
 	watch   map[int64]*holdWatch         // by hold
-	want    map[string]holdWanted        // the machines without one that the last decision wants to stop
+	due     map[string]int               // the machines that the last decision wants to stop, and its order
+	want    map[string]holdWanted        // those of them without a hold that were checked for one
 	tried   map[string]time.Time         // when a stop of a machine last failed for a reason of its own
 	refused map[string]holdRefused       // the machines that could not be held
 	look    *holdLook
@@ -240,7 +242,7 @@ func (s *Server) openHold(ctx context.Context, machine string) (stopHold, error)
 	_, left := ended[machine]
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	refused := now.Sub(c.refused[machine].at)
+	refused := s.Now().Sub(c.refused[machine].at)
 	return stopHold{ask: !left && (refused < 0 || refused >= refusedPause)}, nil
 }
 
@@ -262,6 +264,7 @@ func (s *Server) holdsPaused(ctx context.Context, now time.Time, held, open map[
 	c := &s.scaler.holds
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	now = s.Now() // one can have been refused since the decision began
 	for id, r := range c.refused {
 		if age := now.Sub(r.at); age >= 0 && age < refusedPause {
 			out[id] = !held[id]
@@ -270,10 +273,15 @@ func (s *Server) holdsPaused(ctx context.Context, now time.Time, held, open map[
 	return out, nil
 }
 
+// ownReasons are why a decision drops a stop for what the machine itself is like.
+var ownReasons = []string{scaler.BusyUnknown, scaler.OffersUnknown, scaler.Draining, scaler.Reserved, scaler.Held}
+
 // stopTried notes that a stop of the machine came to nothing, unless that was not
-// about the machine.
+// about the machine. A stop that Azure refused is noted when it does: its hold only
+// says that it is over.
 func (s *Server) stopTried(machine string, why holdWhy) {
-	if slices.Contains([]string{holdStopped, holdNotWanted, holdSwitchedOff, holdQueueSlow, holdEnough}, why.Why) {
+	if slices.Contains([]string{holdStopped, holdSwitchedOff, holdQueueSlow, holdEnough}, why.Why) ||
+		why.Why == holdNotWanted && !slices.Contains(ownReasons, why.Detail) {
 		return
 	}
 	c := &s.scaler.holds
@@ -283,25 +291,82 @@ func (s *Server) stopTried(machine string, why holdWhy) {
 }
 
 // holdTurns says for which machines a hold is asked for, and when a stop of each
-// last failed.
-func (s *Server) holdTurns(now time.Time) (asked map[string]bool, tried map[string]time.Time) {
+// last failed (triedFor).
+func (s *Server) holdTurns() (asked map[string]bool, tried map[string]time.Time) {
 	c := &s.scaler.holds
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	now := s.Now() // what came since the decision began counts too
 	asked = map[string]bool{}
 	for id, w := range c.want {
 		age := now.Sub(w.at)
 		asked[id] = age >= 0 && age <= holdWantFor
 	}
-	maps.DeleteFunc(c.tried, func(_ string, at time.Time) bool { return at.After(now) || now.Sub(at) >= turnsKept })
+	for id, at := range c.tried {
+		if at.After(now) { // the clock was set back
+			c.tried[id] = now
+		}
+	}
 	return asked, maps.Clone(c.tried)
 }
 
-// wantHold is that the machine is due for a stop and has no hold.
+// triedFor is when a stop of m last failed, at, as long as that counts for whose
+// turn it is. After turnsKept it does until the machine has worked: a hold can take
+// a quarter of an hour to fail, so for those that stay idle no time is long enough
+// for every other one to get its turn.
+func (s *Server) triedFor(m scaler.Machine, at time.Time) time.Time {
+	if at.IsZero() || s.Now().Sub(at) < turnsKept || m.Busy != scaler.Working && !m.IdleFrom.After(at) {
+		return at
+	}
+	c := &s.scaler.holds
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.tried[m.ID].Equal(at) {
+		delete(c.tried, m.ID)
+	}
+	return time.Time{}
+}
+
+// stopsDue notes which machines d wants to stop, and in which order. A request for
+// a hold of another one ends, also while it is still being checked (wantHold). Of a
+// decision that had not read all it needs only the stops count.
+func (s *Server) stopsDue(d scaler.Decision, complete bool) {
+	c := &s.scaler.holds
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	due := map[string]int{}
+	for _, a := range d.Actions {
+		if a.Stop {
+			due[a.Machine] = len(due)
+		}
+	}
+	if !complete {
+		n := len(due)
+		for id, i := range c.due {
+			if _, ok := due[id]; !ok {
+				due[id] = n + i
+			}
+		}
+	}
+	c.due = due
+	maps.DeleteFunc(c.want, func(id string, _ holdWanted) bool { return !c.isDue(id) })
+}
+
+// isDue: the last decision wants to stop the machine. Under mu.
+func (c *holdState) isDue(machine string) bool {
+	_, ok := c.due[machine]
+	return ok
+}
+
+// wantHold is that the machine has no hold and nothing else speaks against its stop.
+// The checks take a while: a newer decision can want something else by now.
 func (s *Server) wantHold(machine string, w holdWanted) {
 	c := &s.scaler.holds
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if !c.isDue(machine) {
+		return
+	}
 	w.at = s.Now()
 	c.want[machine] = w
 }
@@ -478,9 +543,9 @@ func (s *Server) heldMachines(ctx context.Context) (machines []heldMachine, sett
 	if err != nil {
 		return nil, settings, now, err
 	}
-	now = s.Now()
 	c := &s.scaler.holds
 	c.mu.Lock()
+	now = s.Now() // not before a request that came meanwhile
 	for id := range c.watch {
 		if !slices.ContainsFunc(holds, func(h store.ScalerHold) bool { return h.ID == id }) {
 			delete(c.watch, id)
@@ -495,8 +560,11 @@ func (s *Server) heldMachines(ctx context.Context) (machines []heldMachine, sett
 	for id, w := range c.want {
 		if age := now.Sub(w.at); age < 0 || age > holdWantFor {
 			delete(c.want, id)
-			continue
 		}
+	}
+	// In the order of the decision: the last free place goes to the first of them
+	// that can be held.
+	for _, id := range slices.SortedFunc(maps.Keys(c.want), func(a, b string) int { return cmp.Or(cmp.Compare(c.due[a], c.due[b]), cmp.Compare(a, b)) }) {
 		holds = append(holds, store.ScalerHold{MachineID: id, Since: now})
 	}
 	if len(holds) == 0 {
@@ -628,17 +696,13 @@ func openHolds(machines []heldMachine) (n int) {
 
 // dropHolds lets go the machines that d, a decision which had read all it needs,
 // does not want to stop any more. First those for which a hold is only asked for:
-// askHold looks at them again when it writes one down.
-func (s *Server) dropHolds(ctx context.Context, now time.Time, d scaler.Decision) error {
-	c := &s.scaler.holds
-	c.mu.Lock()
-	maps.DeleteFunc(c.want, func(id string, w holdWanted) bool {
-		return w.at.Before(now) && !slices.ContainsFunc(d.Actions, func(a scaler.Action) bool { return a.Stop && a.Machine == id })
-	})
-	c.mu.Unlock()
+// askHold looks at them again before and after it writes one down, so none slips
+// through between the two.
+func (s *Server) dropHolds(ctx context.Context, d scaler.Decision) error {
+	s.stopsDue(d, true)
 	holds, err := s.Store.ScalerHolds(ctx)
 	for _, h := range holds {
-		if h.Phase != store.HoldWanted || !h.Since.Before(now) || slices.ContainsFunc(d.Actions, func(a scaler.Action) bool { return a.Stop && a.Machine == h.MachineID }) {
+		if h.Phase != store.HoldWanted || slices.ContainsFunc(d.Actions, func(a scaler.Action) bool { return a.Stop && a.Machine == h.MachineID }) {
 			continue
 		}
 		why := holdWhy{holdNotWanted, ""}
@@ -747,9 +811,11 @@ func (s *Server) askHold(ctx context.Context, m heldMachine, r *holdRead, watche
 		return nil
 	}
 	c := &s.scaler.holds
+	var checked holdWanted
 	h, err := s.Store.AskHold(ctx, m.MachineID, m.Roster, s.Now(), func(set api.ScalerSettings, open int) error {
 		c.mu.Lock()
 		w, wanted := c.want[m.MachineID]
+		checked = w
 		c.mu.Unlock()
 		switch {
 		case !stopsReally(set, m.MachineID):
@@ -768,17 +834,25 @@ func (s *Server) askHold(ctx context.Context, m heldMachine, r *holdRead, watche
 		return nil
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	delete(c.want, m.MachineID)
+	if !errors.Is(err, errHoldOutdated) || c.want[m.MachineID] == checked { // not a newer one
+		delete(c.want, m.MachineID)
+	}
+	due := c.isDue(m.MachineID)
+	if err == nil {
+		delete(c.refused, m.MachineID)
+		c.watch[h.ID] = &holdWatch{began: h.PhaseAt, why: holdWhy{holdLabelsOn, ""}, gone: map[string]time.Time{}}
+	}
+	c.mu.Unlock()
 	if errors.Is(err, errHoldOutdated) || errors.Is(err, store.ErrHoldOpen) || errors.Is(err, store.ErrHandsOff) {
 		return nil // the next decision knows
 	}
 	if err != nil {
 		return err
 	}
-	delete(c.refused, m.MachineID)
-	c.watch[h.ID] = &holdWatch{began: h.PhaseAt, why: holdWhy{holdLabelsOn, ""}, gone: map[string]time.Time{}}
 	s.Log.Info("scaler hold asked for", "hold", h.ID, "machine_id", h.MachineID, "runners", len(h.Roster))
+	if !due { // a decision dropped it before it could see the hold
+		return s.endHold(ctx, &h, holdWhy{holdNotWanted, ""})
+	}
 	return nil
 }
 

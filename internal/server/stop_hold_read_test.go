@@ -357,6 +357,7 @@ func TestHoldIsWantedForAWhile(t *testing.T) {
 			t.Errorf("wanted %v ago: %d machines, %v", age, len(machines), err)
 		}
 	}
+	h.wanted(id)
 	s.wantHold(id, holdWanted{vm: testVM(0)})
 	h.follow()
 	if got := s.scaler.holds.refused[id].why; got != (holdWhy{holdRunNoJobs, holdWeb}) {

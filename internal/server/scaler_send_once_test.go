@@ -221,6 +221,9 @@ func TestStopRefusedByAzure(t *testing.T) {
 	if a := l.auto(); len(a) != 1 || a[0].Ended != "failed" || a[0].Error != "conflict" {
 		t.Fatalf("rows %+v", a)
 	}
+	if l.e.srv.scaler.holds.tried[l.id[0]].IsZero() {
+		t.Error("it doesn't count for whose turn it is")
+	}
 	l.minute()
 	if got := l.refusal(0, "stop"); got != "stop_failed" {
 		t.Errorf("refusal %q", got)

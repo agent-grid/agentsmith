@@ -88,6 +88,7 @@ func (s *Server) sendStop(ctx context.Context, power machinePower, row *api.Scal
 	}
 	switch {
 	case answer.Refused:
+		s.stopTried(row.MachineID, holdWhy{refusedAzure, answer.Code})
 		err = s.Store.RefuseStop(ctx, request.ID, s.Now(), answer.Code)
 	case answer.Code != "":
 		err = s.Store.SetScalerActionError(ctx, row.ID, answer.Code)
@@ -163,6 +164,7 @@ func (s *Server) followStop(ctx context.Context, row api.ScalerAction) {
 		s.Log.Info("scaler", "row", row.ID, "action", row.Action, "machine_id", row.MachineID, "stage", store.ScalerConfirmed,
 			"decided_at", row.At, "sent_at", *row.SentAt, "confirmed_at", now)
 	case operation == azureOperationFailed:
+		s.stopTried(row.MachineID, holdWhy{refusedAzure, store.StopOperationFailed})
 		if err := s.Store.RefuseStop(ctx, request.ID, now, store.StopOperationFailed); err != nil {
 			warn("could not end a stop", err)
 			return

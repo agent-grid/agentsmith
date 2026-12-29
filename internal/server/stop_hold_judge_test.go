@@ -133,8 +133,6 @@ func TestHoldJudgesRunners(t *testing.T) {
 	}
 }
 
-// What a machine to be held was there for must be known from the read right
-// before, or its hold would hide the very job that needs it.
 // That GitHub shows a runner with other labels is known whatever else could not be
 // read, and in whatever order.
 func TestHoldSeesLabelsBesideAFailedRead(t *testing.T) {
@@ -155,6 +153,8 @@ func TestHoldSeesLabelsBesideAFailedRead(t *testing.T) {
 	}
 }
 
+// What a machine to be held was there for must be known from the read right
+// before, or its hold would hide the very job that needs it.
 func TestHoldNotAskedFor(t *testing.T) {
 	for name, c := range map[string]struct {
 		with func(j *judged)

@@ -158,4 +158,17 @@ func TestStopTurns(t *testing.T) {
 	if d := Decide(in); len(d.Actions) != 1 || d.Actions[0].Machine != "c" {
 		t.Errorf("%+v", d.Actions)
 	}
+
+	// A hold that is there goes before one that is only asked for. Among those, one
+	// that did not fail goes first.
+	for want, change := range map[string]func(m []Machine){
+		"d": func(m []Machine) { m[0].Asked, m[3].Leaving, m[3].Tried = true, true, t0.Add(-time.Hour) },
+		"b": func(m []Machine) { m[0].Asked, m[0].Tried, m[1].Asked = true, t0.Add(-time.Hour), true },
+	} {
+		m := four(nil)
+		change(m)
+		if got := stopTurns(m)[0].ID; got != want {
+			t.Errorf("first %q, want %q", got, want)
+		}
+	}
 }

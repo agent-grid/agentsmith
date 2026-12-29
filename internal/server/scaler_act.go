@@ -1109,6 +1109,9 @@ func (s *Server) refusedTries(in *scaler.Input, now time.Time) {
 	defer s.scaler.actMu.Unlock()
 	for key, r := range s.scaler.refused {
 		age := now.Sub(r.at)
+		if age < 0 && !r.at.After(s.Now()) {
+			age = 0 // refused since the decision began: the clock was not set back
+		}
 		if age < 0 || age >= refusedKept || key.stop && !in.Settings.Stops || !key.stop && !in.Settings.Starts {
 			delete(s.scaler.refused, key)
 			continue
