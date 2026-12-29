@@ -157,10 +157,11 @@ func (w *holdWatch) over(now time.Time) bool {
 }
 
 // holdReason is ScalerHold.Reason: why the hold ended, and which of its runners
-// GitHub no longer has.
+// GitHub no longer has. Of is the detail of the reason that holdTooLong has as its own.
 type holdReason struct {
 	Why    string   `json:"why"`
 	Detail string   `json:"detail,omitempty"`
+	Of     string   `json:"of,omitempty"`
 	Gone   []string `json:"gone,omitempty"`
 }
 
@@ -176,15 +177,21 @@ func (r holdReason) String() string {
 
 // endHold lets the machine's runners go, unless a stop was sent under the hold
 // and may still turn the machine off, and notes in h that it did, when and why.
+// The detail of holdTooLong is what held the stop up.
 func (s *Server) endHold(ctx context.Context, h *store.ScalerHold, why holdWhy) error {
-	now, reason := s.Now(), holdReason{Why: why.Why, Detail: why.Detail}.String()
+	now, up := s.Now(), holdWhy{}
+	if why.Why == holdTooLong {
+		up = s.heldUp(h.ID, now)
+		why.Detail = up.Why
+	}
+	reason := holdReason{Why: why.Why, Detail: why.Detail, Of: up.Detail}.String()
 	err := s.Store.ReleaseHold(ctx, h.ID, now, reason)
 	if errors.Is(err, store.ErrHoldSent) {
 		return nil
 	}
 	if err == nil {
 		h.Phase, h.PhaseAt, h.Reason = store.HoldRelease, now, reason
-		if why.Why == holdTooLong && s.heldUpElsewhere(h.ID, now) {
+		if slices.Contains(upElsewhere, up.Why) {
 			s.stopHeldUp(h.MachineID)
 		} else {
 			s.stopTried(h.MachineID, why, true)
@@ -328,8 +335,11 @@ var (
 	allReasons  = []string{holdEnough, holdSwitchedOff, holdQueueSlow}
 	workReasons = []string{holdJobWaits, holdApproval, holdJobEnded, holdRunDeleted, holdRunnerBusy}
 	elsewhere   = []string{holdStopped, holdClockBack, refusedLogin, scaler.MinOn, scaler.LastOn, scaler.HistoryUnknown}
+	// upElsewhere are why a hold got no further because GitHub could not be read, or
+	// for something with the server.
+	upElsewhere = []string{holdReadFailed, holdTooSlow, holdReadGap, holdClockBack, holdRestarted, refusedTooMuch}
 	// lastReasons stay until somebody changes something, and each costs a read.
-	lastReasons = []string{holdRepoRunner, holdOwnLabels, holdGroupOpen, holdNotWatched, scaler.NoJobLabels, scaler.HeldAlready}
+	lastReasons = []string{holdRepoRunner, holdOwnLabels, holdGroupOpen, holdNotWatched, holdTooBig, scaler.NoJobLabels, scaler.HeldAlready}
 	// ownReasons are why a decision drops a stop for what the machine itself is like.
 	ownReasons = []string{scaler.BusyUnknown, scaler.PowerUnknown, scaler.OffersUnknown, scaler.Draining, scaler.Reserved, scaler.Held}
 )
@@ -366,26 +376,9 @@ func azureOut(why holdWhy) bool {
 	return (why.Why == refusedAzure || why.Why == guardUnreadable) && slices.Contains([]string{"", azureCredential, azureUnavailable, azureRateLimited}, why.Detail)
 }
 
-// heldUpElsewhere: the hold got no further because GitHub could not be read, or for
-// something with the server.
-func (s *Server) heldUpElsewhere(id int64, now time.Time) bool {
-	c := &s.scaler.holds
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	w := c.watch[id]
-	if w == nil {
-		return false
-	}
-	why := w.waitsFor(now)
-	if why.Why == "" { // the time ran again, but too late
-		why = w.again
-	}
-	return slices.Contains([]string{holdReadFailed, holdReadGap, holdClockBack, holdRestarted, refusedTooMuch}, why.Why)
-}
-
-// stopHeldUp notes a hold that came to nothing for that. The first in turnsKept does
-// not count for whose turn it is. The next does: it may be about this machine after
-// all, such as a repository that can't always be read, and the others wait.
+// stopHeldUp notes a hold that came to nothing for upElsewhere. The first in turnsKept
+// does not count for whose turn it is. The next does: it may be about this machine
+// after all, such as a repository that can't always be read, and the others wait.
 func (s *Server) stopHeldUp(machine string) {
 	c := &s.scaler.holds
 	c.mu.Lock()
@@ -564,7 +557,7 @@ func (s *Server) lookAtHolds(ctx context.Context, client *github.Client, id int6
 		s.scaler.actMu.Unlock()
 		s.goBackground(func() {
 			defer close(l.done)
-			ctx, cancel := context.WithTimeout(base, holdLookTime)
+			ctx, cancel := context.WithTimeout(base, s.scaler.lookTime)
 			defer cancel()
 			machines, _, _, err := s.heldMachines(ctx)
 			if err != nil {
@@ -762,7 +755,7 @@ func (s *Server) followHolds(ctx context.Context) error {
 		case m.ID == 0 && m.ofRepo() != "": // known without a read
 			why = holdWhy{holdRepoRunner, m.ofRepo()}
 		case m.ID != 0 && now.Sub(m.Since) >= store.HoldSendFor:
-			why = holdWhy{holdTooLong, s.holdWaitsFor(m.ID, now).Why}
+			why = holdWhy{holdTooLong, ""}
 		case m.ID != 0 && store.Ahead(m.Since, now):
 			why = holdWhy{holdClockBack, ""}
 		}
@@ -971,6 +964,9 @@ func (s *Server) askHold(ctx context.Context, m heldMachine, r *holdRead, watche
 	}
 	v := m.judge(r, watched)
 	why := v.end
+	if z := r.lookSize(m); z.tooBig() { // before what was not read for that (reposFor)
+		why.set(holdTooBig, z.String())
+	}
 	why.set(v.on.Why, v.on.Detail)
 	why.set(v.block.Why, v.block.Detail)
 	if r.cut && r.waits { // the next reads would be cut too, and the wait of the other one never end
@@ -978,7 +974,7 @@ func (s *Server) askHold(ctx context.Context, m heldMachine, r *holdRead, watche
 	}
 	c := &s.scaler.holds
 	if why.Why != "" {
-		s.cantHold(m.MachineID, why, r.cut && (why.Why == holdReadFailed || why.Why == refusedTooMuch))
+		s.cantHold(m.MachineID, why, r.cut && slices.Contains([]string{holdReadFailed, holdTooSlow, refusedTooMuch}, why.Why))
 		return nil
 	}
 	var checked holdWanted
@@ -1117,12 +1113,14 @@ func (w *holdWatch) waitsFor(now time.Time) holdWhy {
 	return holdWhy{}
 }
 
-func (s *Server) holdWaitsFor(id int64, now time.Time) holdWhy {
+// heldUp is what keeps the stop of a hold back or, while its time runs, why that
+// began again. Why "" for neither.
+func (s *Server) heldUp(id int64, now time.Time) holdWhy {
 	c := &s.scaler.holds
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if w := c.watch[id]; w != nil {
-		return w.waitsFor(now)
+		return cmp.Or(w.waitsFor(now), w.again)
 	}
 	return holdWhy{}
 }

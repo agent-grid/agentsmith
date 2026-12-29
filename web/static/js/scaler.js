@@ -150,12 +150,23 @@ const reasonWith = (code, detail) => reasonWords(code) + (DETAIL[code] && detail
 // of a sentence (internal/server/stop_hold_judge.go). d: the runner or the
 // repository it is about, '' when that is not known.
 const runner = d => (d ? `runner ${d}` : 'a runner'), where = d => (d ? ` in ${d}` : '');
+// size reads the four numbers of the last check before a stop: the requests that it needs at
+// least, how many it can ever have, the repositories that may use the runners, and the runs
+// that are open there. null when there are none. load says the last two.
+const size = d => (/^\d+(\/\d+){3}$/.test(d) ? d.split('/').map(Number) : null);
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const load = ([, , repos, runs]) => `(${plural(repos, 'repository', 'repositories')} may use its runners, ${plural(runs, 'run is', 'runs are')} open there)`;
+const tooSlow = z => `GitHub answered too slowly${z ? `; its last check needs at least ${plural(z[0], 'answer', 'answers')} within seconds ${load(z)}` : ''}`;
+const tooBig = z => (!z ? 'its last check needs more requests to GitHub in one go than can ever be spared'
+  : !z[1] ? 'its last check needs GitHub, and the limit on requests an hour leaves none for it' // so nobody knows the load
+    : `its last check needs at least ${plural(z[0], 'request', 'requests')} to GitHub in one go, and at most ${z[1]} can ever be spared ${load(z)}`);
 const HOLD = {
   labels_on: d => `labels other than stop-hold on ${runner(d)}`,
   no_label: d => `no label at all on ${runner(d)}, which GitHub refuses; it needs stop-hold`,
   labels_unknown: d => `GitHub does not say which labels ${runner(d)} has`,
   read_failed: d => `GitHub could not be read whole${d ? ` for ${d.replace(/:\d+$/, '')}` : ''}`, // an organization's runner group has its number
   too_much_to_read: () => 'there is too much to read at GitHub at once',
+  read_too_slow: d => tooSlow(size(d)),
   read_gap: () => 'GitHub was not read for over 90 seconds',
   clock_back: () => 'the server\'s clock was set back',
   server_restarted: () => 'the server was restarted',
@@ -179,6 +190,7 @@ const HOLD = {
   no_job_labels: d => `${runner(d)} has no job labels, so nobody can tell which jobs need it`,
   held_already: d => `${runner(d)} already has the label stop-hold, so its job labels are not known`,
   queue_interval: () => 'waiting jobs are read less often than every 90 seconds',
+  check_too_big: d => tooBig(size(d)),
   too_long: d => `15 minutes passed${d ? `; last reason: ${holdReason(d)}` : ''}`,
   switched_off: () => 'stops were switched off, or it left the list',
   not_wanted: d => `it is not due any more${d ? ` (${reasonWords(d)})` : ''}`,

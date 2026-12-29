@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -65,9 +66,69 @@ type holdRead struct {
 	runners map[string][]runnerNow       // by scope
 	access  map[string][]string          // by group: the repositories that may use it
 	runs    map[string]map[int64]holdRun // by repository
+	open    map[string]int               // by repository: the runs that are not over
 	failed  map[string]holdWhy
+	most    int  // the requests that a last look could ever get (mostOfLook)
 	cut     bool // it ended before everything was asked: too many requests, or no time
 	waits   bool // it was for a hold that waits for its proof too
+}
+
+// lookSize is what the last look before the stop of a machine takes: need requests or
+// more, while it could never get more than most, for so many repositories and open
+// runs. It leaves out what could not be read, and the runner lists: another read can
+// share those.
+type lookSize struct{ need, most, repos, runs int }
+
+// tooBig: that look can't be made, not even with the whole hour to itself.
+func (z lookSize) tooBig() bool { return z.need > z.most }
+
+// String is the detail of holdTooBig and holdTooSlow.
+func (z lookSize) String() string {
+	return fmt.Sprintf("%d/%d/%d/%d", z.need, z.most, z.repos, z.runs)
+}
+
+// readLookSize is the detail as numbers, ok false for anything else.
+func readLookSize(detail string) (z lookSize, ok bool) {
+	n, err := fmt.Sscanf(detail, "%d/%d/%d/%d", &z.need, &z.most, &z.repos, &z.runs)
+	return z, err == nil && n == 4
+}
+
+// lookSize is that of m by what r read. It goes by nothing older, so a machine whose
+// repositories or open runs got fewer is held after all.
+func (r *holdRead) lookSize(m heldMachine) lookSize {
+	groups, repos := map[string]bool{}, map[string]bool{}
+	for _, l := range m.Roster {
+		if g := m.group(r, l); g != "" && !strings.Contains(l.Scope, "/") {
+			groups[g], groups[strings.ToLower(l.Scope)] = true, true // whom it admits, and the list of them all
+		}
+		for _, repo := range m.access(r, l) {
+			repos[repo] = true
+		}
+	}
+	z := lookSize{most: r.most, repos: len(repos)}
+	for repo := range repos {
+		z.runs += r.open[repo] // the jobs of each are read
+	}
+	z.need = len(groups) + z.repos*(len(github.ListsForHold)+1) + z.runs
+	return z
+}
+
+// reposFor are the repositories whose jobs are read for the machines: those that may
+// use their runners. A machine that is yet to be held and whose last look would be too
+// big adds none: it isn't held, and others need the requests.
+func (r *holdRead) reposFor(machines []heldMachine) map[string]bool {
+	used := map[string]bool{}
+	for _, m := range machines {
+		if m.ID == 0 && r.lookSize(m).tooBig() {
+			continue
+		}
+		for _, l := range m.Roster {
+			for _, repo := range m.access(r, l) {
+				used[repo] = true
+			}
+		}
+	}
+	return used
 }
 
 // isRunner: a is l as its machine's agent reports it.
@@ -118,27 +179,47 @@ func (m heldMachine) access(r *holdRead, l scaler.Listener) []string {
 // the others from being read.
 type holdBatch func(keys []string, read func(ctx context.Context, c *github.Client, i int) error)
 
-// errNoSpare is why a read for the holds is not whole although GitHub did not fail.
-var errNoSpare = fmt.Errorf("the queue read and starts can need all the requests that are left: %w", holdWhy{refusedTooMuch, ""})
+var (
+	// errNoSpare is why a read for the holds is not whole although GitHub did not fail.
+	errNoSpare = fmt.Errorf("the queue read and starts can need all the requests that are left: %w", holdWhy{refusedTooMuch, ""})
+	// errNoTime: it was not asked for before the read ended, or not answered.
+	errNoTime = errors.New("there was no time left for it")
+)
 
-// spareForHolds returns what one read for the holds asks before each request:
-// errNoSpare while none can be spared (fastSpare), by the settings of now.
-func (s *Server) spareForHolds(ctx context.Context) func(context.Context) error {
+// spareForHolds returns the check of each request of one read for the holds: errNoSpare
+// while none can be spared (fastSpare), by the settings of now. key is that of the budget
+// it goes by, and most how many requests a last look could ever get.
+func (s *Server) spareForHolds(ctx context.Context) (spare spareCheck, key string, most int) {
 	settings, err := s.Store.Settings(ctx)
 	cred, err1 := s.pollingCredential(ctx)
 	limit, err2 := s.hourlyLimit(ctx, cred)
 	if err := errors.Join(err, err1, err2); err != nil {
-		return func(context.Context) error { return err }
+		return func(githubBudget, time.Time) error { return err }, "", holdReads // nobody knows
 	}
 	limit = cred.queueLimit(limit)
 	perRead, interval := cred.queuePerRead(settings, limit), time.Duration(cred.queueIntervalS(settings.QueueIntervalS))*time.Second
-	return func(ctx context.Context) error {
-		b, err := s.readGitHubBudget(ctx, cred.BudgetKey)
-		if err == nil && b.fastSpare(s.Now(), limit, cred.queueFloor(), perRead, interval) <= 0 {
-			err = errNoSpare
-		}
-		return err
+	left := func(b githubBudget, now time.Time) int {
+		return b.fastSpare(now, limit, cred.queueFloor(), perRead, interval)
 	}
+	return func(b githubBudget, now time.Time) error {
+		if left(b, now) <= 0 {
+			return errNoSpare
+		}
+		return nil
+	}, cred.BudgetKey, mostOfLook(left)
+}
+
+// mostOfLook is how many requests a last look could get if nothing else had been asked in
+// the last hour, wherever in a minute it begins. left is what can be spared. The most can
+// be at the very end of a minute: the fewest reads of the queue have to fit in until its
+// requests count no more. And the look has time to go on into the next minute. There one
+// read less may have to fit in until those first requests count no more, so what that one
+// would have taken can be spared too.
+func mostOfLook(left func(githubBudget, time.Time) int) int {
+	next := time.Unix(60, 0) // any full minute
+	first := max(0, left(githubBudget{}, next.Add(-1)))
+	b := githubBudget{FastMinutes: map[int64]int{0: first}}
+	return min(holdReads, first+max(0, left(b, next.Add(holdLookTime-1))))
 }
 
 // readHolds reads for all machines at once, so that five holds cost what one
@@ -149,24 +230,28 @@ func (s *Server) spareForHolds(ctx context.Context) func(context.Context) error 
 // any case: its machine waits for them.
 func (s *Server) readHolds(ctx context.Context, client *github.Client, parallel int, machines []heldMachine, before map[string]map[int64]holdRun) *holdRead {
 	client = limitedClient(client, holdReads, holdWhy{refusedTooMuch, ""})
-	spare, careful := s.spareForHolds(ctx), *client
+	spare, key, most := s.spareForHolds(ctx)
+	careful := *client
 	careful.BeforeRequest = func(ctx context.Context, path string) error {
-		if err := spare(ctx); err != nil {
-			return err
-		}
-		return client.BeforeRequest(ctx, path)
+		return client.BeforeRequest(context.WithValue(ctx, spareKey{}, spare), path)
 	}
-	r := &holdRead{began: s.Now(), runners: map[string][]runnerNow{}, access: map[string][]string{}, runs: map[string]map[int64]holdRun{}, failed: map[string]holdWhy{}}
+	r := &holdRead{began: s.Now(), runners: map[string][]runnerNow{}, access: map[string][]string{}, runs: map[string]map[int64]holdRun{}, open: map[string]int{}, failed: map[string]holdWhy{}, most: most}
 	slots := make(chan struct{}, parallel)
 	each := func(keys []string, read func(context.Context, *github.Client, int) error) {
-		errs := slices.Repeat([]error{context.Canceled}, len(keys)) // until it was read
+		errs := slices.Repeat([]error{errNoTime}, len(keys)) // until it was read
 		_ = stopBatch(ctx, slots, &careful, len(keys), func(ctx context.Context, c *github.Client, i int) error {
-			errs[i] = read(ctx, c, i)
+			if errs[i] = read(ctx, c, i); errs[i] != nil && ctx.Err() != nil {
+				errs[i] = errNoTime // the client only says that the request failed
+			}
 			return nil
 		})
+		late := errors.Is(ctx.Err(), context.DeadlineExceeded)
 		for i, err := range errs {
 			if err != nil {
 				why := holdWhy{holdReadFailed, keys[i]}
+				if late && errors.Is(err, errNoTime) && strings.Contains(keys[i], "/") {
+					why.Why = holdTooSlow // for all the repositories together
+				}
 				errors.As(err, &why)
 				r.failed[keys[i]] = why
 				s.Log.Warn("GitHub could not be read whole for a hold", "of", keys[i], "err", err)
@@ -174,7 +259,7 @@ func (s *Server) readHolds(ctx context.Context, client *github.Client, parallel 
 		}
 	}
 
-	scopes, groups, used := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	scopes, groups := map[string]bool{}, map[string]bool{}
 	for _, m := range machines {
 		for _, l := range m.Roster {
 			scope := strings.ToLower(l.Scope)
@@ -186,7 +271,8 @@ func (s *Server) readHolds(ctx context.Context, client *github.Client, parallel 
 	lists := make([]*sharedList, len(keys))
 	each(keys, func(ctx context.Context, _ *github.Client, i int) error {
 		if !scopes[keys[i]] { // it closes no hold
-			if err := spare(ctx); err != nil {
+			b, err := s.readGitHubBudget(ctx, key)
+			if err = cmp.Or(err, spare(b, s.Now())); err != nil {
 				return err
 			}
 		}
@@ -221,24 +307,25 @@ func (s *Server) readHolds(ctx context.Context, client *github.Client, parallel 
 	r.readGroups(slices.Sorted(maps.Keys(groups)), each)
 
 	r.jobsBegan = s.Now()
-	for _, m := range machines {
-		for _, l := range m.Roster {
-			for _, repo := range m.access(r, l) {
-				used[repo] = true
-			}
-		}
-	}
-	repos := slices.Sorted(maps.Keys(used))
+	repos := slices.Sorted(maps.Keys(r.reposFor(machines)))
 	from = from.Add(-holdSlack).Truncate(time.Minute) // the same for a hold's life, so that its list can come from the cache
 	listed := make([][]github.Run, len(repos))
 	each(repos, func(ctx context.Context, c *github.Client, i int) (err error) {
 		listed[i], err = runsForHold(ctx, c, repos[i], from, r.jobsBegan, before[repos[i]])
 		return err
 	})
+	for i, repo := range repos {
+		for _, run := range listed[i] {
+			if run.Status != "completed" {
+				r.open[repo]++
+			}
+		}
+	}
+	used := r.reposFor(machines) // fewer, once the open runs make a last look too big
 	var work []holdRun
 	keys = nil
 	for i, repo := range repos {
-		if _, failed := r.failed[repo]; failed {
+		if _, failed := r.failed[repo]; failed || !used[repo] {
 			continue
 		}
 		r.runs[repo] = map[int64]holdRun{}

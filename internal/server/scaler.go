@@ -58,6 +58,7 @@ type scalerState struct {
 	stopPause stopPause              // under actMu, shared by opt-in stops
 	every     time.Duration          // scalerEvery, but for tests
 	readTime  time.Duration          // scalerReadTime, but for tests
+	lookTime  time.Duration          // holdLookTime, but for tests
 	said      map[int64]jobSaid      // under actMu, by job id
 	asks      []time.Time            // under actMu: when decisions asked for a job (mayAsk)
 	wake      chan struct{}          // the queue was read
@@ -73,7 +74,7 @@ func (s *Server) initScaler() {
 	s.scaler.missing, s.scaler.holdOf, s.scaler.noHold = map[int64]missingVM{}, s.openHold, s.holdsPaused
 	s.scaler.lists, s.scaler.stops = map[string]*sharedList{}, make(chan struct{}, scalerStops)
 	s.scaler.jobReads = make(chan struct{}, 4)
-	s.scaler.listMax, s.scaler.every, s.scaler.readTime = scalerSendAge, scalerEvery, scalerReadTime
+	s.scaler.listMax, s.scaler.every, s.scaler.readTime, s.scaler.lookTime = scalerSendAge, scalerEvery, scalerReadTime, holdLookTime
 	s.scaler.said, s.scaler.wake = map[int64]jobSaid{}, make(chan struct{}, 1)
 	s.scaler.holds.watch, s.scaler.holds.want, s.scaler.holds.refused = map[int64]*holdWatch{}, map[string]holdWanted{}, map[string]holdRefused{}
 	s.scaler.holds.tried, s.scaler.holds.due = map[string]holdTried{}, map[string]int{}
@@ -128,6 +129,8 @@ type scalerLast struct {
 	OnlineAt map[string]time.Time `json:"online_at,omitempty"`
 	// MissedFrom is PowerUnknown of a missed stop that has its row.
 	MissedFrom map[string]time.Time `json:"missed_from,omitempty"`
+	// Unproven are the machines whose stops all fail for want of a proof (stillUnproven).
+	Unproven unprovenStops `json:"unproven,omitempty"`
 }
 
 // readySince is since when each queued job is ready for a runner: from when it
@@ -319,7 +322,7 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 		}
 	}
 	if in.Settings.Stops {
-		next.SlowStops = slowStopTimes(last, next, settings.Scaler)
+		next.SlowStops, next.Unproven = slowStopTimes(last, next, settings.Scaler), s.stillUnproven(ctx, last, now, in, d, refused)
 	}
 	ended := map[int64]store.ScalerEnd{}
 	for _, e := range d.Ended {
