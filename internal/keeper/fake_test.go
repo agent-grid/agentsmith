@@ -210,6 +210,9 @@ func (w *world) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		if !strings.Contains(string(body), `"scaler_holds"`) {
 			w.t.Errorf("asked the dashboard %s", body)
 		}
+		if w.before != nil {
+			w.before(what)
+		}
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		if w.holds == nil {

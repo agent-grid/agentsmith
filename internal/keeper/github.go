@@ -80,6 +80,9 @@ func (c *labelClient) bearer(ctx context.Context) (string, error) {
 		return c.token, nil
 	}
 	c.token = ""
+	if c.paused() {
+		return "", errPause // before the vault is asked for a signature
+	}
 	claims, err := json.Marshal(struct {
 		IssuedAt  int64  `json:"iat"`
 		ExpiresAt int64  `json:"exp"`
@@ -146,8 +149,8 @@ func (c *labelClient) do(ctx context.Context, o op, query string, body, dst any,
 
 // send is the only place that builds a request for GitHub.
 func (c *labelClient) send(ctx context.Context, o op, bearer, query string, body, dst any, args ...any) (http.Header, error) {
-	if c.now().Before(c.waitFor) {
-		return nil, errors.New("GitHub asked for a pause")
+	if c.paused() {
+		return nil, errPause
 	}
 	k, known := calls[o]
 	if !known {
@@ -181,12 +184,18 @@ func (c *labelClient) send(ctx context.Context, o op, bearer, query string, body
 	if status != http.StatusOK && status != http.StatusCreated {
 		return nil, statusError{"GitHub", status}
 	}
-	delete(c.limited, o)
-	if json.Unmarshal(answer, dst) != nil {
+	if o != opList { // a page is not the whole list
+		delete(c.limited, o)
+	}
+	if decode(answer, dst) != nil {
 		return nil, errGitHub
 	}
 	return header, nil
 }
+
+var errPause = errors.New("GitHub asked for a pause")
+
+func (c *labelClient) paused() bool { return c.now().Before(c.waitFor) }
 
 // pause obeys a rate limit: until the latest time that GitHub names, and at
 // least a minute, twice as long each further time in a row. GitHub names none
@@ -206,6 +215,8 @@ func (c *labelClient) pause(o op, header http.Header) {
 	}
 	if s, err := strconv.ParseInt(header.Get("Retry-After"), 10, 64); err == nil {
 		later(now.Add(time.Duration(min(max(s, 0), 24*3600)) * time.Second))
+	} else if at, err := http.ParseTime(header.Get("Retry-After")); err == nil {
+		later(now.Add(min(at.Sub(now), 24*time.Hour)))
 	}
 	if header.Get("X-RateLimit-Remaining") == "0" {
 		if unix, err := strconv.ParseInt(header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
@@ -268,9 +279,10 @@ func (c *labelClient) list(ctx context.Context) (map[int64]Runner, error) {
 			out[x.GitHubID] = x
 		}
 		if len(out) == total {
-			if strings.Contains(strings.Join(header.Values("Link"), ","), `rel="next"`) {
+			if strings.Contains(strings.ReplaceAll(strings.Join(header.Values("Link"), ","), `"`, ""), "rel=next") {
 				return nil, errGitHub // there is more than it counts
 			}
+			delete(c.limited, opList)
 			return out, nil
 		}
 		if len(body.Runners) == 0 || len(out) > total {

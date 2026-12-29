@@ -52,7 +52,7 @@ func (r *holdReader) read(ctx context.Context) (*Holds, error) {
 // answerKeys are the names that decide something, by their folded form.
 var answerKeys = func() map[string]string {
 	out := map[string]string{}
-	for _, k := range []string{"jsonrpc", "id", "result", "error", "isError", "structuredContent", "as_of", "complete", "last_decision_at",
+	for _, k := range []string{"jsonrpc", "id", "method", "result", "error", "code", "message", "isError", "structuredContent", "as_of", "complete", "last_decision_at",
 		"hold_label", "holds", "machine_id", "phase", "since", "runners", "github_id", "name", "scope", "labels"} {
 		out[fold(k)] = k
 	}
@@ -70,41 +70,53 @@ func holdsIn(answer []byte) (*Holds, error) {
 	}) != nil {
 		return nil, errUnfit
 	}
-	var out struct {
-		Version string `json:"jsonrpc"`
-		ID      *int   `json:"id"`
-		Error   *struct {
-			Code *int `json:"code"`
-		} `json:"error"`
-		Result *struct {
-			IsError bool                       `json:"isError"`
-			Holds   map[string]json.RawMessage `json:"structuredContent"`
-		} `json:"result"`
-	}
-	if json.Unmarshal(answer, &out) != nil || out.Version != "2.0" || (out.Error == nil) == (out.Result == nil) {
+	top := object(answer)
+	failure, failed := top["error"]
+	if raw, done := top["result"]; len(top) != 3 || top["id"] == nil || failed == done || string(top["jsonrpc"]) != `"2.0"` {
 		return nil, errUnfit
+	} else if failed {
+		// It has no id when the dashboard could not read ours.
+		e, id := object(failure), string(top["id"])
+		if id != "1" && id != "null" || !is[int](e["code"]) || !is[string](e["message"]) {
+			return nil, errUnfit
+		}
+		return nil, errNoHolds
+	} else if string(top["id"]) != "1" {
+		return nil, errUnfit
+	} else {
+		top = object(raw)
 	}
-	if out.Error != nil {
-		if out.Error.Code == nil || out.ID != nil && *out.ID != 1 {
+	content, found := top["structuredContent"]
+	if flag, there := top["isError"]; there && string(flag) != "false" {
+		if string(flag) != "true" || found {
 			return nil, errUnfit
 		}
 		return nil, errNoHolds
 	}
-	if out.ID == nil || *out.ID != 1 {
-		return nil, errUnfit
-	}
-	if out.Result.IsError {
-		return nil, errNoHolds
-	}
+	fields := object(content)
 	for _, k := range []string{"as_of", "complete", "hold_label", "holds"} {
-		if v := out.Result.Holds[k]; v == nil || string(v) == "null" {
+		if v := fields[k]; v == nil || string(v) == "null" {
 			return nil, errUnfit
 		}
 	}
-	raw, err := json.Marshal(out.Result.Holds)
 	var holds Holds
-	if err != nil || json.Unmarshal(raw, &holds) != nil {
+	if json.Unmarshal(content, &holds) != nil {
 		return nil, errUnfit
 	}
 	return &holds, nil
+}
+
+// object is raw's fields as they are there, or nil when it is no object.
+func object(raw json.RawMessage) map[string]json.RawMessage {
+	var out map[string]json.RawMessage
+	if json.Unmarshal(raw, &out) != nil {
+		return nil
+	}
+	return out
+}
+
+// is reports whether raw is there and a T, not null.
+func is[T any](raw json.RawMessage) bool {
+	var v *T
+	return json.Unmarshal(raw, &v) == nil && v != nil
 }
