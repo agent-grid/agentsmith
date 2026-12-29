@@ -189,7 +189,9 @@ class Cloud:
         if path == "/repos/actions/runner/releases/latest":
             return 200, {"tag_name": self.latest_runner}
         if path == f"{actions}/runs/{RUN}":
-            return 200, {"path": ".github/workflows/release.yml", "event": "workflow_dispatch", "head_branch": "main"}
+            ended = all(job["status"] == "completed" for job in (self.test_job, self.release_job))
+            status = "completed" if ended else "in_progress"
+            return 200, {"path": ".github/workflows/release.yml", "event": "workflow_dispatch", "head_branch": "main", "status": status}
         if path == actions + "/workflows/release.yml/runs":
             runs = [{"id": RUN, "status": "in_progress"}] + self.other_runs
             return 200, {"total_count": len(runs), "workflow_runs": runs}
@@ -462,7 +464,34 @@ class ScriptTest(unittest.TestCase):
             with self.subTest(status=status, runners=runners):
                 self.cloud.release_job.update(status=status)
                 self.cloud.runners = runners
-                self.assertStoppedBefore("ANOTHER RUNNER TOOK THE JOB release", arguments=PUBLISH)
+                ended = status == "completed"  # so there is nothing to cancel
+                self.assertStoppedBefore("ANOTHER RUNNER TOOK THE JOB release", "counts as exposed", cancelled=not ended, arguments=PUBLISH)
+
+    def test_another_runner_has_the_name_of_our_live_vm(self):
+        """The log of the test job shows the name while the VM is being deleted."""
+        ours = vm_name()
+        self.tested()
+        self.cloud.vm_comes_online = False  # it takes no job any more
+        self.cloud.add("Microsoft.Compute/virtualMachines", ours, {release_vm.VM_TAG: ours})
+        for taken in (False, True):
+            self.cloud.runners = {} if taken else {ours: 9}
+            if taken:
+                self.cloud.release_job.update(status="in_progress", runner_name=ours, runner_id=9)
+            code, output = self.script(*PUBLISH)
+            self.assertEqual(code, 1, output)
+            self.assertIn("ANOTHER RUNNER TOOK THE JOB release" if taken else "somebody else's runner", output)
+            self.assertIn("asked GitHub to cancel run 7", output)
+        self.cloud.release_job.update(status="queued", runner_name="", runner_id=0)
+        self.cloud.runners = {ours: 39}
+        code, output = self.script(*PUBLISH)
+        self.assertEqual(code, 1, output)
+        self.assertIn("a VM of ours is at work", output)
+        self.assertNotIn("cancel", output)
+
+    def test_a_trial_that_another_runner_had(self):
+        self.cloud.test_job.update(status="completed", conclusion="success", runner_name="someone-else", runner_id=9)
+        self.cloud.release_job.update(status="completed", conclusion="skipped")
+        self.assertStoppedBefore("ANOTHER RUNNER TOOK THE JOB test", "The run has ended", cancelled=False)
 
     def test_another_runner_had_the_test_job(self):
         self.tested("someone-else", 9)
@@ -473,26 +502,38 @@ class ScriptTest(unittest.TestCase):
                 self.assertStoppedBefore("ANOTHER RUNNER TOOK THE JOB test", arguments=PUBLISH)
 
     def test_the_run_has_ended(self):
-        class Ended(Cloud):
-            def github(self, method, path, body):
-                status, answer = super().github(method, path, body)
-                return status, dict(answer, status="completed") if path.endswith(f"/runs/{RUN}") else answer
-
-        self.use(Ended())
+        for job in (self.cloud.test_job, self.cloud.release_job):
+            job.update(status="completed", conclusion="cancelled")
         self.assertStoppedBefore("that run has ended", cancelled=False)
 
-    def test_the_runner_id_comes_late(self):
-        class Late(Cloud):
+    def test_the_group_can_not_be_read_during_the_job(self):
+        class Unreadable(Cloud):
             def advance(self):
                 super().advance()
                 if self.polls == 2:
-                    self.test_job["runner_id"] = None
-                if self.polls == 3:
-                    self.test_job["runner_id"] = self.runners[self.test_job["runner_name"]]
+                    self.fail[("GET", "/runner-groups/3/runners")] = [403, 10**6, {}]
 
-        self.use(Late())
+        self.use(Unreadable())
         code, output = self.run_build()
         self.assertEqual(code, 0, output)
+        minutes = int(re.search(r"VM-minutes used: (\d+)", output)[1])
+        self.assertLess(minutes, 10, output)
+
+    def test_half_of_the_runner_comes_late(self):
+        for half in ("runner_id", "runner_name"):
+            class Late(Cloud):
+                def advance(self):
+                    super().advance()
+                    if self.polls == 2:
+                        self.whole = dict(self.test_job)
+                        self.test_job[half] = None
+                    if self.polls == 3:
+                        self.test_job[half] = self.whole[half]
+
+            with self.subTest(half):
+                self.use(Late())
+                code, output = self.run_build()
+                self.assertEqual(code, 0, output)
 
     def test_another_runner_takes_the_job(self):
         self.cloud.taker = ("someone-else", 9)

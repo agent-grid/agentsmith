@@ -153,7 +153,9 @@ class Intruder(Fail):
 
 def taken_by_another(job):
     who = f"{job.get('runner_name')!r}, runner {job.get('runner_id')}"
-    return Intruder(f"ANOTHER RUNNER TOOK THE JOB {job.get('name')}: {who}. All that the job could read counts as exposed. Stop the release")
+    ours = NAME.fullmatch(str(job.get("runner_name")))
+    unless = " (unless that is the VM of an earlier command for this run, by name and number)" if ours else ""
+    return Intruder(f"ANOTHER RUNNER TOOK THE JOB {job.get('name')}: {who}{unless}. All that the job could read counts as exposed. Stop the release")
 
 
 class Stopped(BaseException):
@@ -589,9 +591,10 @@ class GitHub:
                 return found
         raise Fail(f"{what}: the list does not end")
 
-    def check_group(self, vms):
+    def check_group(self, vms, tested_by):
         """The runner group's id, when only release.yml on main can use it and
-        no runner is in it. vms are the names of the VMs that we have."""
+        no runner is in it. vms are the names of the VMs that we have. The one
+        that had the test job must also have the id tested_by, when we know it."""
         found = [g for g in self.pages("reading the runner groups", f"/orgs/{self.org}/actions/runner-groups", "runner_groups") if g.get("name") == GROUP]
         if len(found) != 1:
             raise Fail(f"there is not exactly one runner group named {GROUP}")
@@ -604,8 +607,8 @@ class GitHub:
             raise Fail("the runner group is not limited to this one repository")
         if group.get("allows_public_repositories") is not True:
             raise Fail("the runner group refuses public repositories")
-        runners = [str(r.get("name")) for r in self.group_runners(group["id"])]
-        if runners and all(name in vms for name in runners):
+        runners = self.group_runners(group["id"])
+        if runners and all(r.get("name") in vms and (not tested_by or r["name"].startswith("release-publish-") or r.get("id") == tested_by) for r in runners):
             raise Fail("the runner group is not empty: a VM of ours is at work")
         if runners:
             raise Intruder("the runner group is not empty: an earlier run left its registration (sweep --registrations), or somebody else's runner is in it")
@@ -630,9 +633,10 @@ class GitHub:
         """Whether our runner has the job. A name can be copied, an id can't."""
         if not job or not (job.get("runner_name") or job.get("runner_id")):
             return False
-        if name and job.get("runner_name") == name and not job.get("runner_id"):
-            return False  # the id may follow
-        if (job.get("runner_name"), job.get("runner_id")) != (name, runner):
+        shown = (job.get("runner_name"), job.get("runner_id"))
+        if name and shown in ((name, None), (name, 0), (None, runner), ("", runner)):
+            return False  # the other half may follow
+        if shown != (name, runner):
             raise taken_by_another(job)
         return True
 
@@ -645,28 +649,44 @@ class GitHub:
         found = self.call("reading the run", "GET", f"{path}/runs/{run}")
         if (str(found.get("path")).split("@")[0], found.get("event"), found.get("head_branch")) != (WORKFLOW, "workflow_dispatch", "main"):
             raise Fail("that is not a manual run of release.yml on main")
-        if found.get("status") == "completed":
+        ended = found.get("status") == "completed"
+        jobs = self.jobs(run)
+        try:
+            self.check_takers(jobs, role, tested_by, vms)
+        except Intruder as e:
+            if ended:  # nothing is left to cancel
+                raise Fail(f"{e}. The run has ended") from None
+            raise
+        if ended:
             raise Fail("that run has ended")
         runs = self.pages("reading the runs", f"{path}/workflows/release.yml/runs", "workflow_runs")
         others = [str(r.get("id")) for r in runs if r.get("status") != "completed" and r.get("id") != run]
         if others:
             raise Fail("another run of release.yml is active: " + ", ".join(others))
-        jobs = self.jobs(run)
-        test, job = jobs.get(JOBS["build"][0]) or {}, jobs.get(JOBS[role][0])
+        if role == "publish" and (jobs.get(JOBS["build"][0]) or {}).get("conclusion") != "success":
+            raise Fail("the test job of that run has not passed")
+        job = jobs.get(JOBS[role][0])
+        if not job or job.get("status") != "queued":
+            raise Fail(f"the job {JOBS[role][0]} of that run is not waiting for a runner")
+
+    def check_takers(self, jobs, role, tested_by, vms):
+        """Raises Intruder when a runner that is not ours had one of the jobs."""
+        test, busy = jobs.get(JOBS["build"][0]) or {}, None
         for taken in jobs.values():
-            if taken.get("runner_name") in vms and taken.get("status") != "completed":
-                raise Fail(f"a VM of ours has the job {taken.get('name')} already")
-            if role != "publish" or taken is not test:
+            # A name counts only on the job that its VM is for: the log shows it.
+            meant = next((f"release-{r}-" for r in JOBS if JOBS[r][0] == taken.get("name")), None)
+            name = str(taken.get("runner_name") or "")
+            if meant and name.startswith(meant) and name in vms and taken.get("status") != "completed":
+                busy = taken
+            elif role != "publish" or taken is not test:
                 self.check_taker(taken, None, None)
+        if busy:
+            raise Fail(f"a VM of ours has the job {busy.get('name')} already")
         if role == "publish":
             passed, name = test.get("conclusion") == "success", str(test.get("runner_name") or "")
             ours = name.startswith("release-build-") and NAME.fullmatch(name) and test.get("runner_id") == tested_by
             if (passed or name or test.get("runner_id")) and not ours:
                 raise taken_by_another(test)
-            if not passed:
-                raise Fail("the test job of that run has not passed")
-        if not job or job.get("status") != "queued":
-            raise Fail(f"the job {JOBS[role][0]} of that run is not waiting for a runner")
 
     def jobs(self, run):
         return {j.get("name"): j for j in self.pages("reading the run's jobs", f"/repos/{self.repo}/actions/runs/{run}/jobs", "jobs")}
@@ -788,7 +808,11 @@ def wait_for_job(azure, github, name, group, runner, run, role, start, end):
                 github.check_taker(jobs.get(JOBS["publish"][0]), None, None)
             mine = github.check_taker(job, name, runner)
             # Also while our runner is at work: another could wait for the next job.
-            if any(r.get("id") != runner for r in github.group_runners(group)):
+            try:
+                others = any(r.get("id") != runner for r in github.group_runners(group))
+            except HTTPFail as e:  # must not hide that the job has ended
+                others, last = False, note(e, last)
+            if others:
                 raise Intruder("another runner is in the runner group")
             if mine:
                 if not taken:
@@ -889,7 +913,7 @@ def run(config, args):
         names = {r.name for r in vms}
         try:
             github.check_run(args.run, role, args.tested_by, names)
-            group = github.check_group(names)
+            group = github.check_group(names, args.tested_by)
         except Intruder as e:
             say(reason(e))
             cancel(config["GITHUB_REPO"], args.run)
