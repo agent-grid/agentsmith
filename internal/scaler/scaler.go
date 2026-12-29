@@ -133,11 +133,16 @@ type Machine struct {
 	Listed    bool
 	Power     Power
 	Busy      Busy
-	BusyWhy   string        // for BusyNotKnown
+	BusyWhy   string        // for BusyNotKnown, and for PowerNotKnown
 	IdleFrom  time.Time     // for Idle
 	IdleFloor time.Duration // owner minimum, never shortens the pool wait
 	HandsOff  bool          // no new action, including in the dry run
 	OnFrom    time.Time     // since when it is seen on
+	// UnknownFrom is since when its power is not known. OffAt is when it was last
+	// seen off, while that power is not known and nothing says that it is on again.
+	UnknownFrom, OffAt time.Time
+	// StopMissed: that a stop is missed for it is recorded already.
+	StopMissed bool
 	// AgentAt is the last call of its agent, and OnlineAt the newest list that
 	// has a runner of it online: what speaks for it being on (Input.Known).
 	AgentAt, OnlineAt time.Time
@@ -1366,17 +1371,23 @@ func (d *decider) cantStart(m Machine, req string) string {
 
 func (m Machine) IdleWait(set Settings) time.Duration { return max(m.IdleFloor, set.Idle) }
 
+// UnknownKept is for how long the power of a machine may be unknown before a
+// stop counts as missed. An agent or a list is late now and then.
+const UnknownKept = 10 * time.Minute
+
 // CantStop is why a machine may not be stopped, whatever the others do; "" when
-// it may, and also while it is busy or not idle for long enough: due is false
-// then. The same check goes right before a real stop, on a machine read again.
+// it may, and also while it is off, busy or not idle for long enough: due is
+// false then. One of unknown power is never due, however long that lasts. The same check goes right before a real stop, on a machine read again.
 func CantStop(m Machine, set Settings, now time.Time) (due bool, why string) {
 	switch {
-	case m.Power != On:
+	case m.Power == Off || m.Power == PowerNotKnown && !m.OffAt.IsZero():
 		return false, ""
 	case m.HandsOff:
 		return false, HandsOff
 	case m.Draining:
 		return false, Draining
+	case m.Power != On:
+		return false, PowerUnknown
 	case m.Busy == Working:
 		return false, ""
 	case m.Busy != Idle:
@@ -1394,7 +1405,7 @@ func CantStop(m Machine, set Settings, now time.Time) (due bool, why string) {
 }
 
 func (m Machine) stopDetail(reason string) string {
-	if reason == BusyUnknown {
+	if reason == BusyUnknown || reason == PowerUnknown {
 		return m.BusyWhy
 	}
 	return ""
@@ -1406,6 +1417,9 @@ func (d *decider) stop() {
 			continue
 		}
 		due, why := CantStop(m, d.in.Settings, d.in.Now)
+		if why == PowerUnknown && d.in.Now.Sub(m.UnknownFrom) < UnknownKept && !m.StopMissed && m.CantStop != PowerUnknown {
+			continue
+		}
 		if why == Held && !d.in.Settings.Stops {
 			due = true // recorded as what would be done without the hold
 		} else if why != "" {

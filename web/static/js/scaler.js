@@ -99,7 +99,7 @@ const REASON = {
   reserved: 'kept for one kind of work',
   draining: 'being taken out of service',
   busy_unknown: 'can\'t read whether it is idle',
-  power_unknown: 'can\'t read whether it is off',
+  power_unknown: 'can\'t tell whether it is on or off',
   price_unknown: 'no price set',
   start_failed: 'it did not come on lately',
   stop_failed: 'it did not go off lately',

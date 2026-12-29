@@ -2490,8 +2490,8 @@ One every 60 seconds and at the server's start, by the scaler's own timer, wheth
 | on, busy (the agent, GitHub's list or a job in progress says so) | yes | no | no |
 | on, busy not known: a runner is missing from GitHub's list, its list was not read or is old, or its agent never showed it idle, also when only GitHub has it online | yes | no | no: `busy_unknown` |
 | agent silent, GitHub lists a runner as online | yes | no | no: `busy_unknown` |
-| agent silent, no runner known or the list not read or old | yes | no: `power_unknown` | no |
-| agent silent or refused by the server, and GitHub has a job in progress on it, or the list is from before the agent's last call | yes | no: `power_unknown` | no |
+| agent silent, no runner known or the list not read or old | yes | no: `power_unknown` | no: `power_unknown` after 10 minutes ("A missed stop") |
+| agent silent or refused by the server, and GitHub has a job in progress on it, or the list is from before the agent's last call | yes | no: `power_unknown` | the same |
 | off: agent silent, a current list from after its last call has every runner offline, and GitHub has no job on it | no | yes | no |
 | being stopped, until Azure says `deallocated` | yes | no: `stopping` | no; a waiting job does not count on it |
 | Azure said `deallocated`, and neither its agent called nor a list read since has a runner online | no | yes | no |
@@ -2521,6 +2521,15 @@ One every 60 seconds and at the server's start, by the scaler's own timer, wheth
 | the day's cost (UTC) so far + one hour of all machines on and of the new one passes the limit | none: `max_usd` |
 | no daily limit is set | none: `no_limit_set` |
 | what the day cost has no upper bound: a machine without a price was on, a start is charged to a machine that is not in the list, or the record can't be read | none: `spend_unknown`, naming the machines |
+
+**A missed stop (#953).** A machine whose power isn't known is never stopped, however long that lasts: time is no proof. But it may be on and cost money, so the scaler says so:
+
+- After 10 minutes without a break the stop is recorded as refused with `power_unknown`, in a dry run too. `detail` says what is missing: `agent_refused` (by this server, for its version), `no_runners` (none is known), `job_in_progress` (GitHub still shows one there), `runner_not_listed`, `idle_not_shown` (it went silent before it showed itself idle) or `list_old` (also: from before the agent's last call). It is one row for as long as this is the reason, also when the detail changes.
+- A stop that was decided and then dropped by the last check for this reason counts as refused with it at once.
+- With stops on, the alert `power_unknown` then names the machine. It comes also for a machine marked as stopped on purpose (§3.2), for which there is no `machine_offline`: the mark is no proof that it is off.
+- The time goes on over a restart of the server. It also goes on while GitHub shows a runner online and the agent stays silent (`busy_unknown`), so that a list that comes and goes hides nothing. It ends when the machine is known to be off or its agent reports again.
+- **Seen off before:** a machine that was last seen off counts as off for this while GitHub's list is only old or lacks a runner. That ends with a call of its agent, a runner online, a job on it, or a start by the scaler. So a pause of GitHub raises no alarm for each machine that is off.
+- Not for a machine that is set aside or draining, nor while a start or stop of it is under way.
 
 **When a stop is decided.**
 
@@ -2729,6 +2738,7 @@ Only the Settings card shows the account, reason, time, repair origin and whethe
 | `last_on_budget` | with starts and stops on, the daily limit keeps the last machine on for a requirement. One warning per machine, with `requires` (repo and labels), `usd_per_hour` (its compute price) and `day_start` (00:00 UTC). A change to any of the three shows a dismissed warning again. The text says when labels are unknown. No waiting job is needed. It clears at the reset, when the decision or queue is stale, or when the refusal no longer applies. Changes to the rules, connected list, limit or prices require a fresh decision. MCP puts the repo and labels in the subject | warning |
 | `azure_sign_in` | Azure refuses the certificate, or its files can't be used. After a refusal the next request reads both files again, so a certificate renewed at the same paths needs no change of the settings and no restart. With `guard_lead_s` set also before starts and stops are on, and also when only the read of a shutdown time is refused | critical |
 | `certificate` | it ends within 14 days; critical once it has ended. Meanwhile the files are read again before each use. It goes away once they hold one that is valid and ends later, and says why if they can't be used. With `guard_lead_s` set also before starts and stops are on. Once it has ended, not beside `azure_sign_in` | warning |
+| `power_unknown` | stops are on, and for 10 minutes nobody can say whether a machine is on ("A missed stop"). It may still be running and costing money. Takes the place of `cant_read` for this machine | warning |
 | `cant_read` | for 10 minutes a machine can't be started or stopped because GitHub, Azure or its agent can't be read, or it lacks the tag, or because its guard refuses every start (not for `guard_waiting`, nor when a `guard_` alert names the machine or `azure_sign_in` covers it), or because its shutdown time holds back every stop (`guard_*` under "When no hold is asked for") | warning |
 | `jobs_stale` | the waiting jobs were read too long ago and that holds back a start or stop, or for 10 minutes whatever is due; says how old they are, how many machines it holds back and the repo that can't be read, if known. Gone with the next read. A stop held back by a failing fast read is under `queue_not_read` instead, and while that is listed the 10 minutes don't count here | warning |
 | `queue_not_read` | for 10 minutes without a break a due stop is held back because not every run in the queue was read; says why, how many machines and the repo that can't be read, if known. While the fast read fails it stays through full syncs, and also while the last read is too old, when it adds that none is started either | warning |

@@ -455,6 +455,16 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 	out = append(out, guard.alerts...)
 
 	odd := map[string]bool{}
+	for _, m := range last.Machines {
+		since, ok := last.PowerUnknown[m.MachineID]
+		if !ok || !set.StopEnabled || m.State != scaler.StatePowerOdd || last.At.Sub(since) < scaler.UnknownKept || !stopMissed(last, m.MachineID) {
+			continue
+		}
+		odd[m.MachineID] = true
+		// Short: MCP cuts it at mcp.MaxText.
+		add(scaler.PowerUnknown, mcp.SeverityWarning, m.MachineID, &since, "%s may still be running and costing money. Not stopped: power unknown for %s%s.",
+			name(m.MachineID), humanDur(last.At.Sub(since)), powerWhy(last, m.MachineID))
+	}
 	for _, r := range last.Refusals {
 		if since, slow := last.SlowStops[r.MachineID]; slow && set.StopEnabled && r.Action == "stop" && r.Detail == "slow" {
 			if !odd[r.MachineID] {
@@ -488,7 +498,12 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 		if i := slices.IndexFunc(rows, func(a api.ScalerAction) bool {
 			return a.MachineID == r.MachineID && a.Action == r.Action && a.Refused == r.Reason
 		}); i >= 0 {
-			if since = &rows[i].At; now.Sub(*since) < scalerOdd {
+			since = &rows[i].At
+			// Its agent was silent before, and only GitHub's word changed.
+			if from, ok := last.PowerUnknown[r.MachineID]; ok && r.Action == "stop" && r.Reason == scaler.BusyUnknown && from.Before(*since) {
+				since = &from
+			}
+			if now.Sub(*since) < scalerOdd {
 				continue
 			}
 		}

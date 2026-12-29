@@ -417,7 +417,11 @@ func TestScalerRechecksAStop(t *testing.T) {
 		"GitHub down":       {change: func(l *liveFixture) { l.hub(func() { l.gh.down = true }) }, want: "github_unreadable"},
 		"runner busy":       {change: func(l *liveFixture) { l.hub(func() { l.gh.busy[101] = true }) }, want: "not_idle"},
 		"runner not listed": {change: func(l *liveFixture) { l.hub(func() { l.gh.gone[101] = true }) }, want: "busy_unknown runner_not_listed"},
-		"held at GitHub":    {change: func(l *liveFixture) { l.hub(func() { l.gh.labels[101] = append(slices.Clone(sizeS), "keep-off") }) }, want: "held"},
+		"agent silent, runner not listed": {change: func(l *liveFixture) {
+			l.hub(func() { l.up[0], l.gh.gone[101] = false, true })
+			l.e.advance(store.OnlineAfter + time.Second)
+		}, want: "power_unknown runner_not_listed"},
+		"held at GitHub": {change: func(l *liveFixture) { l.hub(func() { l.gh.labels[101] = append(slices.Clone(sizeS), "keep-off") }) }, want: "held"},
 		"reserved": {change: func(l *liveFixture) {
 			l.hub(func() { l.gh.labels[101] = []string{"self-hosted", "agentsmith-release"} })
 		}, want: "reserved"},

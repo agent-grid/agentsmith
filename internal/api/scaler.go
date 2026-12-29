@@ -106,7 +106,7 @@ type ScalerStatus struct {
 // ScalerAlert describes something that needs a person, or a progress note
 // (making_room, in ScalerStatus only). Alert codes are job_lost, job_not_taken, no_effect,
 // listeners_short, vm_gone, start_slow, stop_slow, stop_late, stop_check_slow, limit_reached, last_on_budget, azure_sign_in,
-// certificate, cant_read, jobs_stale, queue_not_read, runners_stale,
+// certificate, cant_read, power_unknown, jobs_stale, queue_not_read, runners_stale,
 // starts_held, hands_off, hands_off_new, hands_off_wait, start_unresolved, labels_not_back, hold_not_set,
 // guard_ends, guard_silent, guard_unread, guard_missing or guard_watch
 // (ScalerStatus only).
