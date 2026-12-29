@@ -248,6 +248,23 @@ func TestStopNeedsProvenHold(t *testing.T) {
 	h.wantSent("deallocate 1")
 }
 
+// A dry run decides as before: it holds no machine, and reads nothing for that.
+func TestDryRunHoldsNothing(t *testing.T) {
+	h := newHeldFixture(t)
+	h.live(false, false)
+	for range 4 {
+		h.minute()
+		if sent, _ := h.cost(h.follow); sent != 0 {
+			t.Errorf("GitHub was asked %d times", sent)
+		}
+	}
+	h.wantRows("stop 2 held", "stop 1") // its owner holds the other one
+	h.wantSent()
+	if holds, err := h.e.st.ScalerHolds(t.Context()); err != nil || len(holds) != 0 {
+		t.Errorf("holds %+v, %v", holds, err)
+	}
+}
+
 // What comes during the wait. Whatever could lose a job ends the hold at once,
 // and the reason says it: the owner puts the labels back. What only leaves a gap
 // in the proof lets the 300 s begin again.
