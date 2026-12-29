@@ -49,7 +49,7 @@ func TestLostJobOfADroppedRunner(t *testing.T) {
 	const later = 2 * 60 * 60
 	for _, c := range []struct {
 		name string
-		then string // what a machine reports: name#id and scope ("?": none), "none" or "removed"; "job": its machine or #id; "@n": the time
+		then string // what a machine reports: name#id and scope ("?": none), "none" or "removed"; "job": its machine or #id, "synced": the machine it is found to be on; "@n": the time
 		want string
 	}{
 		{"removed", "m_1 a#101 acme/web; @130 m_1 removed", "acme/web#7"},
@@ -99,6 +99,15 @@ func TestLostJobOfADroppedRunner(t *testing.T) {
 		{"still there, the job has no id, another machine has one of its name", "m_1 a#101 acme; m_2 a#105 acme/web; job #0", ""},
 		{"still there, another machine has another id", "m_1 a#101 acme/web; m_2 a#105 acme/web", "acme/web#7"},
 		{"still there, tied to the job, another machine reports the same id", "m_1 a#101 acme/web; m_2 a#101 acme/web; job m_1", "acme/web#7"},
+		{"tied by the name alone", "m_1 a#0 acme/web; job synced m_1", "acme/web#7"},
+		{"tied by the name alone, another machine had it", "m_1 a#0 acme/web; m_2 a#101 acme/web; @130 m_2 removed; job synced m_1", ""},
+		{"tied by its owner's name alone, another machine had it", "m_1 a#0 acme; m_2 a#101 acme/web; @130 m_2 removed; job synced m_1", ""},
+		{"tied by the name alone, another machine has it, scope flattened", "m_1 a#0 acme/web; m_2 a#101 acme-web; job synced m_1", ""},
+		{"tied by the id, another machine has one without an id", "m_1 a#101 acme/web; m_2 a#0 acme/web; job synced m_1", "acme/web#7"},
+		{"tied by the id, then removed", "m_1 a#101 acme/web; m_2 a#0 acme/web; job synced m_1; @130 m_1 removed", "acme/web#7"},
+		{"tied, but dropped before the stop was decided", "@-50 m_1 a#101 acme/web; @-40 m_1 none; m_2 a#0 acme/web; job m_1", ""},
+		{"tied, but its id is another repository's", "m_1 a#101 acme/api; m_2 a#101 acme/web; job m_1", ""},
+		{"tied, but its id is another name's", "m_1 b#101 acme/web; m_2 a#101 acme/web; job m_1", ""},
 		{"still there, the job is another machine's", "m_1 a#101 acme/web; @70 m_2 a#205 acme/web; job m_2", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -125,6 +134,13 @@ func TestLostJobOfADroppedRunner(t *testing.T) {
 					now, f = int(d/time.Second), f[1:]
 				}
 				if f[0] == "job" {
+					if f[1] == "synced" {
+						tied = f[2]
+						if err := attributeJobs(t.Context(), s.DB, "run_id=?", 1, at(now)); err != nil {
+							t.Fatal(err)
+						}
+						continue
+					}
 					set, to := "machine_id", f[1]
 					if id, ok := strings.CutPrefix(to, "#"); ok {
 						set, to = "runner_id", id

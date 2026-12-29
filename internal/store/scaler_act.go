@@ -365,18 +365,22 @@ const maybeJobsRunner = `LOWER(r.scope) IN ('', LOWER(j.repo), LOWER(SUBSTR(j.re
 // The 30 s are for GitHub's clock.
 //
 // A job without a machine is the stop's when the machine has its runner: by the
-// name, the scope and, where both are known, GitHub's id. No other machine, there
-// or removed, may have or have had a runner that could be the same: two machines
-// can fit equally well, and then the job is left without one.
+// name, the scope and, where both are known, GitHub's id. A machine that was
+// removed has no runners. Then it must have dropped the job's runner after the stop
+// was decided, however long after: by the id and the name together. Both times are
+// the server's: a clock set back can hide a job, or very rarely take a runner
+// dropped before the stop for one dropped after it.
 //
-// A machine that was removed has no runners. Then it must have dropped the job's
-// runner after the stop was decided, however long after: by the id and the name
-// together. Both times are the server's: a clock set back can hide a job, or very rarely
-// take a runner dropped before the stop for one dropped after it.
+// In doubt a job is no stop's: when another machine, there or removed, has or had a
+// runner that could be the same. That goes for one that is tied to the machine too,
+// because the name alone can have tied it. Only the job's very runner, by its id,
+// there or dropped since the decision, is beyond doubt.
 //
 // A stop that ended as "gone" isn't searched: Azure may only have the machine
 // under another id, and then its jobs run on.
 func (s *Store) MarkScalerLostJobs(ctx context.Context, now time.Time) (found int64, err error) {
+	const droppedIt = `j.runner_id > 0 AND EXISTS (SELECT 1 FROM dropped_runners r
+				WHERE r.machine_id = a.machine_id AND r.dropped_at >= a.at AND r.github_runner_id = j.runner_id AND ` + jobsRunner + `)`
 	res, err := s.DB.ExecContext(ctx, `UPDATE scaler_actions SET lost_job = found.job FROM (
 		SELECT a.id AS row, MIN(j.repo || '#' || j.id) AS job FROM scaler_actions a
 		JOIN jobs j ON j.started_at >= a.tried_at - 30 AND j.started_at <= a.ended_at
@@ -385,13 +389,11 @@ func (s *Store) MarkScalerLostJobs(ctx context.Context, now time.Time) (found in
 		AND (j.machine_id = a.machine_id OR j.machine_id IS NULL AND j.runner_name <> '' AND (EXISTS (
 				SELECT 1 FROM runners r WHERE r.machine_id = a.machine_id AND `+jobsRunner+`
 				AND (COALESCE(r.github_runner_id, 0) = 0 OR COALESCE(j.runner_id, 0) IN (0, r.github_runner_id)))
-				OR j.runner_id > 0 AND EXISTS (
-				SELECT 1 FROM dropped_runners r WHERE r.machine_id = a.machine_id AND r.dropped_at >= a.at
-				AND r.github_runner_id = j.runner_id AND `+jobsRunner+`))
-			AND NOT EXISTS (SELECT 1 FROM dropped_runners r WHERE r.machine_id <> a.machine_id
-				AND `+maybeJobsRunner+`)
-			AND NOT EXISTS (SELECT 1 FROM runners r WHERE r.machine_id <> a.machine_id
-				AND `+maybeJobsRunner+`))
+			OR `+droppedIt+`))
+		AND (j.machine_id = a.machine_id AND (`+droppedIt+` OR EXISTS (
+				SELECT 1 FROM runners r WHERE r.machine_id = a.machine_id AND r.github_runner_id = j.runner_id AND `+jobsRunner+`))
+			OR NOT EXISTS (SELECT 1 FROM dropped_runners r WHERE r.machine_id <> a.machine_id AND `+maybeJobsRunner+`)
+			AND NOT EXISTS (SELECT 1 FROM runners r WHERE r.machine_id <> a.machine_id AND `+maybeJobsRunner+`))
 		GROUP BY a.id) AS found
 		WHERE scaler_actions.id = found.row`, Unix(now.Add(-ScalerLostWindow)))
 	if err != nil {
