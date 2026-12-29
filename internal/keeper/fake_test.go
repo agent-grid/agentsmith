@@ -222,6 +222,9 @@ func (w *world) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		if !strings.Contains(string(body), `"scaler_holds"`) {
 			w.t.Errorf("asked the dashboard %s", body)
 		}
+		if w.before != nil {
+			w.before(what)
+		}
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		if w.holds == nil {
@@ -364,6 +367,12 @@ func (w *world) schedule(rw http.ResponseWriter, r *http.Request, what string, b
 	w.azure = append(w.azure, what)
 	if r.URL.RawQuery != "api-version=2018-09-15" || r.Method != http.MethodGet && r.Method != http.MethodPut {
 		w.t.Errorf("unexpected request %s?%s", what, r.URL.RawQuery)
+	}
+	if w.slow[what] {
+		w.mu.Unlock()
+		<-r.Context().Done()
+		w.mu.Lock()
+		return
 	}
 	if status := w.fail[what]; status != 0 {
 		http.Error(rw, "the body says "+fakeAzure, status)

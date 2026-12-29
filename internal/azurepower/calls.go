@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"reflect"
 	"strings"
 	"time"
 )
@@ -111,9 +112,15 @@ func (c *Client) once(ctx context.Context, method, address string, dst any, disp
 	if !accepted(status) {
 		return classify(status, answer)
 	}
-	if dst != nil && (status != http.StatusOK || json.Unmarshal(answer, dst) != nil) {
+	if dst == nil {
+		return nil
+	}
+	// A new value each time: half of a bad answer must not stay for the next.
+	next := reflect.New(reflect.TypeOf(dst).Elem())
+	if status != http.StatusOK || json.Unmarshal(answer, next.Interface()) != nil {
 		return unavailable
 	}
+	reflect.ValueOf(dst).Elem().Set(next.Elem())
 	return nil
 }
 
