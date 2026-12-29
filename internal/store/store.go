@@ -45,6 +45,9 @@ type Store struct {
 	// now; without one, open jobs are only last known (JobGitHubStatus). nil
 	// goes by the stored status alone. The server sets it.
 	GitHubUsable func(context.Context) bool
+	// ReleaseJob reports whether a job is a release job: only of those is it noted
+	// how they failed (noteSetups). nil: of none. The server sets it.
+	ReleaseJob func(labels []string, workflow, event string) bool
 }
 
 func (s *Store) now() time.Time {

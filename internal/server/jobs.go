@@ -13,6 +13,8 @@ import (
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
+// jobsState is what the poll loop keeps between its cycles. replyQueueFixture (in
+// the tests) copies it field by field: add a new field there too.
 type jobsState struct {
 	wake       chan struct{}
 	retry      syncRetry
