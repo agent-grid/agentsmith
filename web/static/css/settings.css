@@ -353,3 +353,8 @@ label:has(> input[type=checkbox]:disabled) { color: var(--as-text-faint); cursor
 .cost-row input, .cost-disk input { width: 100%; }
 .cost-disk .btn { justify-self: start; }
 #costs form > .burst-nums { margin-top: 12px; }
+
+/* Alarms: says in the card itself that nothing is sent yet */
+.alarms-not-yet { margin: 0 0 12px; padding: 8px 10px; border: 1px solid var(--as-border-strong); border-radius: var(--as-radius); }
+#alarms-check { margin-top: 12px; }
+#alarms-token { max-width: 420px; }

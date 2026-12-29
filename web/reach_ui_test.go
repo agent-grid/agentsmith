@@ -85,6 +85,10 @@ console.log([
   "http://tailscale.com/download/mac",
   "https://tailscale.com/",
   "javascript:alert(1)",
+  "https://t.me/fake_bot?startgroup=ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+  "https://t.me/fake_bot?start=ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+  "https://t.me/fake_bot?startgroup=ABCDEFGHIJKLMNOPQRSTUVWXYZ&admin=x",
+  "https://t.me.evil.example/fake_bot?startgroup=ABCDEFGHIJKLMNOPQRSTUVWXYZ",
 ].map(u => safeHref(u) === null ? "dropped" : "kept").join(","));`
 	if err := os.WriteFile(script, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
@@ -93,7 +97,7 @@ console.log([
 	if err != nil {
 		t.Fatalf("node: %v\n%s", err, out)
 	}
-	if got, want := strings.TrimSpace(string(out)), "kept,kept,dropped,dropped,dropped,dropped,dropped"; got != want {
+	if got, want := strings.TrimSpace(string(out)), "kept,kept,dropped,dropped,dropped,dropped,dropped,kept,dropped,dropped,dropped"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 	// Add machine uses exactly those two.
