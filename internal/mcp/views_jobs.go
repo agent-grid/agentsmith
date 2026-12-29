@@ -532,11 +532,8 @@ type Attention struct {
 	Truncated       bool            `json:"truncated,omitempty"` // cut to fit 64 KiB: lower limit or narrow the filters
 
 	// For the alarms (SPEC.md §3.11), not part of the answer: what this look could
-	// not judge, the machines that there are, true for one that was shut down on
-	// purpose, and those that nothing was heard of for a day.
-	Unjudged []Unjudged      `json:"-"`
-	Machines map[string]bool `json:"-"`
-	Silent   map[string]bool `json:"-"`
+	// not judge.
+	Unjudged []Unjudged `json:"-"`
 }
 
 // Unjudged says that the absence of an alert proves nothing this time: nobody

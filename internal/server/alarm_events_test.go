@@ -31,7 +31,7 @@ type soundEnv struct {
 	fault  error // of reading the alerts
 	blind  bool  // the scaler's alerts could not be worked out
 	unsure []mcp.Unjudged
-	fleet  map[string]bool // mcp.Attention.Machines; nil: not said
+	fleet  map[string]bool // alarmFleet.stopped; nil: not said
 	down   int             // so many messages fail
 	got    []string
 	sent   func()   // called when a message was taken
@@ -70,7 +70,12 @@ func (e *soundEnv) restart() {
 		if slices.ContainsFunc(e.alerts, func(it mcp.AttentionItem) bool { return it.Evidence.ScalerCode == azureSignIn }) {
 			unsure = append(unsure, mcp.Unjudged{Code: alarmGuard}) // as guardAlerts says it for each machine
 		}
-		return mcp.Attention{Items: e.alerts, Unjudged: unsure, Machines: e.fleet}, e.fault
+		return mcp.Attention{Items: e.alerts, Unjudged: unsure}, e.fault
+	}
+	srv.alarms.fleet = func(ctx context.Context, set alarmSettings) (alarmFleet, error) {
+		f, err := srv.alarmFleet(ctx, set)
+		f.stopped = e.fleet
+		return f, err
 	}
 	e.srv = srv
 	if got := e.round(); len(got) > 0 {
@@ -655,7 +660,7 @@ func TestAlarmWords(t *testing.T) {
 		}
 		// Each goes out in its own words, a warning to act on too.
 		words, _, _ := strings.Cut(r.text, ". ")
-		if text := alarmText(&store.Alarm{ID: 12, Act: r.level == alarmAct, Pending: store.AlarmNew}, key.code, nil, 1, ""); !strings.Contains(text, words) {
+		if text := alarmText(&store.Alarm{ID: 12, Act: r.level == alarmAct, Pending: store.AlarmNew}, key.code, alarmWho{}, 1, ""); !strings.Contains(text, words) {
 			t.Errorf("%v goes out as %q", key, text)
 		}
 		var all []string
@@ -666,7 +671,7 @@ func TestAlarmWords(t *testing.T) {
 			for _, pending := range []string{store.AlarmNew, store.AlarmRepeat, store.AlarmDue, store.AlarmOver} {
 				a := &store.Alarm{ID: 12, Event: key.code, MachineID: "m_1", Act: r.level == alarmAct, Pending: pending, FirstSeen: time.Unix(0, 0), OverAt: time.Unix(60, 0), DueAt: time.Unix(60, 0), Flapping: true}
 				for n, note := range []string{"", alarmNoteLeft, alarmNoteUnseen} {
-					text := alarmText(a, key.code, machines, n+1, note)
+					text := alarmText(a, key.code, alarmWho{machines, n == 1}, n+1, note)
 					if bad.MatchString(text) || strings.ContainsAny(text, "{}") || len(text) > 700 || !strings.Contains(text, "No. 12\n") {
 						t.Errorf("%v, %s: %q", key, pending, text)
 					}
@@ -677,7 +682,7 @@ func TestAlarmWords(t *testing.T) {
 			}
 			if r.once && r.several != "" {
 				a := &store.Alarm{ID: 12, Act: r.level == alarmAct}
-				if text := alarmSeveral([]*store.Alarm{a, a}, key.code, machines); bad.MatchString(text) || strings.ContainsAny(text, "{}") || len(text) > 700 || !strings.Contains(text, "No. 12, 12\n") || !strings.Contains(text, "2 ") {
+				if text := alarmSeveral([]*store.Alarm{a, a}, key.code, alarmWho{names: machines}); bad.MatchString(text) || strings.ContainsAny(text, "{}") || len(text) > 700 || !strings.Contains(text, "No. 12, 12\n") || !strings.Contains(text, "2 ") {
 					t.Errorf("%v, several: %q", key, text)
 				}
 			}
@@ -780,6 +785,37 @@ func TestAlarmNames(t *testing.T) {
 	}
 }
 
+// Machines are named once, removed ones as such, and counted where each of the
+// messages is about one of them.
+func TestAffectedMachines(t *testing.T) {
+	f := alarmFleet{names: map[string]api.AlarmMachine{"m_1": {Short: "build-1"}, "m_2": {Short: "build-2"}},
+		removed: map[string]string{"m_3": "build-3", "m_4": "", "m_5": ""}}
+	for ids, want := range map[string][2]string{
+		"m_2 m_1 m_1": {"build-1, build-2", "build-1 (2), build-2"},
+		"m_3 m_3 m_1": {"build-1, build-3 (removed)", "build-1, build-3 (removed, 2)"},
+		"m_4 m_4":     {"a removed machine", "a removed machine (2)"},
+		"m_4 m_5":     {"2 removed machines", "2 removed machines"},
+		"m_4 m_5 m_5": {"2 removed machines", "2 removed machines (3)"},
+	} {
+		var items []store.AlarmItem
+		for _, id := range strings.Fields(ids) {
+			items = append(items, store.AlarmItem{ID: id, Machine: id})
+		}
+		for i, count := range []bool{false, true} {
+			who := f.affected(items, count)
+			if got := alarmNamesText(who.names); got != want[i] || who.removed != strings.Contains(got, "removed") {
+				t.Errorf("%s, counted %v: %q %v, want %q", ids, count, got, who.removed, want[i])
+			}
+		}
+	}
+	guard := func(who alarmWho) string {
+		return alarmText(&store.Alarm{ID: 1, Act: true, Pending: store.AlarmNew}, "guard_missing", who, 1, "")
+	}
+	if got := guard(alarmWho{names: []string{"build-1"}}); !strings.HasSuffix(got, "Affected: build-1. Set one in Azure for each.") {
+		t.Errorf("%q", got)
+	}
+}
+
 func TestAlertMachines(t *testing.T) {
 	if got := alertMachines(api.ScalerAlert{MachineID: "m_1", Text: "m_2"}); !slices.Equal(got, []string{"m_1"}) {
 		t.Error(got)
@@ -875,7 +911,7 @@ func TestLostJobSoundsOnce(t *testing.T) {
 		}
 		got := e.round(other...)
 		e.want("one message", got, "sound|ACT NOW · No. ", "sound|5 messages at once")
-		if want := "\nAt least 3 jobs were lost when machines were stopped: a removed machine (3). Find them"; !strings.Contains(got[0], want) {
+		if want := "\nAt least 3 jobs were lost when machines were stopped: 2 removed machines (3). Find them"; !strings.Contains(got[0], want) {
 			t.Errorf("%q, want %q", got[0], want)
 		}
 		e.want("once", e.rounds(30, other...))

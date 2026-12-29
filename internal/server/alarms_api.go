@@ -96,11 +96,11 @@ func (s *Server) alarmStatus(ctx context.Context) (api.AlarmStatus, error) {
 			out.Waiting++
 		}
 	}
-	names, err := s.alarmNames(ctx, set)
+	fleet, err := s.alarmFleet(ctx, set)
 	if err != nil {
 		return out, err
 	}
-	for _, m := range names {
+	for _, m := range fleet.names {
 		out.Machines = append(out.Machines, m)
 	}
 	slices.SortFunc(out.Machines, func(a, b api.AlarmMachine) int { return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID)) })
@@ -123,18 +123,26 @@ func alarmMissing(set alarmSettings, st alarmChannelState, token string) string 
 	return ""
 }
 
-// alarmNames are the machines by id with the names that messages use.
-func (s *Server) alarmNames(ctx context.Context, set alarmSettings) (map[string]api.AlarmMachine, error) {
+// alarmFleet reads the machines, and what a message calls them.
+func (s *Server) alarmFleet(ctx context.Context, set alarmSettings) (f alarmFleet, err error) {
 	machines, err := s.Store.ListMachines(ctx)
 	if err != nil {
-		return nil, err
+		return f, err
 	}
-	out := map[string]api.AlarmMachine{}
+	now := s.Now()
+	f.names, f.stopped, f.silent = map[string]api.AlarmMachine{}, map[string]bool{}, map[string]bool{}
 	for _, m := range machines {
 		own, usual := set.Names[m.ID], alarmName(m.ID, m.DisplayName)
-		out[m.ID] = api.AlarmMachine{ID: m.ID, Name: m.DisplayName, Short: cmp.Or(own, usual), Default: usual, Custom: own != ""}
+		f.names[m.ID] = api.AlarmMachine{ID: m.ID, Name: m.DisplayName, Short: cmp.Or(own, usual), Default: usual, Custom: own != ""}
+		f.stopped[m.ID] = m.StopMark(now) != nil
+		if heard := m.LastSeenAt; heard != nil {
+			if r := m.Rejected; r != nil && r.LastAt.After(*heard) {
+				heard = &r.LastAt // it calls, and is refused
+			}
+			f.silent[m.ID] = now.Sub(*heard) >= alarmSilent
+		}
 	}
-	return out, nil
+	return f, nil
 }
 
 // patchAlarms switches the alarms on or off and sets short names.
@@ -147,10 +155,11 @@ func (s *Server) patchAlarms(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	return s.changeAlarms(w, r, func(set *alarmSettings, st *alarmChannelState, token *string) error {
-		known, err := s.alarmNames(r.Context(), *set)
+		fleet, err := s.alarmFleet(r.Context(), *set)
 		if err != nil {
 			return err
 		}
+		known := fleet.names
 		names := map[string]string{}
 		for id, name := range set.Names {
 			if _, ok := known[id]; ok {
