@@ -59,7 +59,7 @@ type world struct {
 	fail    map[string]int    // status for "METHOD path", instead of an answer
 	lose    map[string]bool   // done, but the answer is lost
 	before  func(what string)
-	deaf    bool   // GitHub answers a label write with success and changes nothing
+	deaf    bool   // a write is answered with success and changes nothing
 	granted string // the right the token gets; "" is what was asked for
 	log     strings.Builder
 }
@@ -327,6 +327,7 @@ func (w *world) schedule(rw http.ResponseWriter, r *http.Request, what string, b
 				continue
 			}
 			// All of the schedule but the time and what Azure sets itself.
+			old := w.times[r.URL.Path]
 			w.setClock(m, doc.Properties.Daily.Time)
 			var sent, want map[string]any
 			_ = json.Unmarshal(body, &sent)
@@ -339,6 +340,9 @@ func (w *world) schedule(rw http.ResponseWriter, r *http.Request, what string, b
 			}
 			if !reflect.DeepEqual(sent, want) {
 				w.t.Errorf("sent %s", body)
+			}
+			if w.deaf {
+				w.times[r.URL.Path] = old
 			}
 		}
 		if w.lose[what] {

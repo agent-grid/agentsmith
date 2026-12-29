@@ -106,6 +106,10 @@ func TestNoShutdownTimeMovesWithoutADecision(t *testing.T) {
 			h.AsOf = t0.Add(-30 * time.Second)
 			h.LastDecisionAt = t0.Add(-15*time.Minute - time.Second)
 		}, NoDecision},
+		"by the server's clock only": {func(h *Holds) {
+			h.AsOf = t0.Add(30 * time.Second)
+			h.LastDecisionAt = t0.Add(-14*time.Minute - 45*time.Second)
+		}, NoDecision},
 		"never":            {func(h *Holds) { h.LastDecisionAt = time.Time{} }, NoDecision},
 		"after the answer": {func(h *Holds) { h.LastDecisionAt = h.AsOf.Add(time.Second) }, NoDecision},
 		"old answer":       {func(h *Holds) { h.AsOf = t0.Add(-61 * time.Second) }, NoAnswer},
@@ -194,6 +198,15 @@ func TestShutdownWriteFails(t *testing.T) {
 	}
 	delete(w.fail, put)
 	if !w.round() || w.moves() != 2 {
+		t.Fatalf("%d writes, %v", w.moves(), w.k.said)
+	}
+}
+
+func TestShutdownWriteWithoutEffect(t *testing.T) {
+	w := newWorld(t, true)
+	w.setClock(w.f.Machines[0], "0400")
+	w.deaf = true
+	if w.round() || w.moves() != 1 || !slices.Contains(w.k.said, Report{"m1", ShutdownFailed}) {
 		t.Fatalf("%d writes, %v", w.moves(), w.k.said)
 	}
 }
