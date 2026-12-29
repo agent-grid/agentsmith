@@ -104,6 +104,7 @@ func TestLostJobOfADroppedRunner(t *testing.T) {
 		{"tied by its owner's name alone, another machine had it", "m_1 a#0 acme; m_2 a#101 acme/web; @130 m_2 removed; job synced m_1", ""},
 		{"tied by the name alone, another machine has it, scope flattened", "m_1 a#0 acme/web; m_2 a#101 acme-web; job synced m_1", ""},
 		{"tied by the id, another machine has one without an id", "m_1 a#101 acme/web; m_2 a#0 acme/web; job synced m_1", "acme/web#7"},
+		{"tied by the id, another machine reports it too, scope unknown", "m_1 a#101 acme/web; m_2 a#101 ?; job synced m_1", "acme/web#7"}, // a limit (SPEC.md §3.10)
 		{"tied by the id, then removed", "m_1 a#101 acme/web; m_2 a#0 acme/web; job synced m_1; @130 m_1 removed", "acme/web#7"},
 		{"tied, but dropped before the stop was decided", "@-50 m_1 a#101 acme/web; @-40 m_1 none; m_2 a#0 acme/web; job m_1", ""},
 		{"tied, but its id is another repository's", "m_1 a#101 acme/api; m_2 a#101 acme/web; job m_1", ""},

@@ -2747,7 +2747,7 @@ Only the Settings card shows the account, reason, time, repair origin and whethe
 - another machine's runner fits as well, as when machines cloned from one image report the same id;
 - the stop ended as `gone`: Azure may only have the VM under another id, and then its jobs run on.
 
-A server clock that is set back can also hide one, and very rarely name a job that wasn't lost. The match sets only `lost_job`: the job itself stays without a machine. A stop names one: a second job lost in the same stop isn't told anywhere, so the alarm for it says "at least one" (§3.11).
+A server clock that is set back can also hide one, and very rarely name a job that wasn't lost. So can two machines that report the same runner id, one of them without a known scope: the job is tied to the other one, whichever ran it. The match sets only `lost_job`: the job itself stays without a machine. A stop names one: a second job lost in the same stop isn't told anywhere, so the alarm for it says "at least one" (§3.11).
 
 ### 3.11 Alarms
 
