@@ -362,6 +362,7 @@ func TestDecideHeldAlone(t *testing.T) {
 			held["m1"] = seen(m, "held", "my-hold")
 		},
 	} {
+		held["m1"] = seen(m, "held", "held")
 		other := in
 		other.File = testFile(t)
 		change(&other.File, &other.File.Machines[0])
