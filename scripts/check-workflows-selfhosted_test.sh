@@ -202,7 +202,7 @@ linux_selector='{group: agentsmith-ci, labels: [agentsmith-linux]}'
 # job that names it would never run.
 light_selector='{group: agentsmith-ci, labels: [agentsmith-light]}'
 any_selector='{group: agentsmith-ci}'
-ci_jobs='race-server-first race-server-rest race-server-third race-server-fourth race-server-fifth test policy ui'
+ci_jobs='race-server-first race-server-rest race-server-third race-server-fourth race-server-fifth race-server-sixth test policy ui'
 expect ok ci-jobs "jobs:
 $(for job in $ci_jobs; do echo "  $job: {runs-on: $linux_selector}"; done)" ci.yml
 for job in $ci_jobs; do

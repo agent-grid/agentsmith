@@ -4,8 +4,9 @@ name: CI
 # Only releases have a runner label of their own.
 # All jobs but `test` start side by side: each heavy job classifies the pull
 # request itself, so none waits for another job first. On a docs-only pull
-# request the heavy jobs test nothing after that step. Runs on main, manual runs
-# and the daily run do everything.
+# request the heavy jobs test nothing after that step. The daily run and manual
+# runs do everything. A push to main leaves out only the release snapshot and the
+# lane script's own tests, when no file they cover changed.
 # A daily run on main, at the quietest hour, race-tests SQLite too.
 #
 # - race-server-first: Go checks, cross-builds and the first duration-weighted
@@ -16,11 +17,12 @@ name: CI
 #   duration-weighted server race lane.
 # - race-server-fourth: the race tests of every other package and another
 #   duration-weighted server race lane.
-# - race-server-fifth: the remaining duration-weighted server race lane.
+# - race-server-fifth and race-server-sixth: the remaining duration-weighted
+#   server race lanes.
 # - policy: workflow policy, gitleaks and docs tests.
 # - ui: the dashboard in headless Chromium, when what it shows may have changed.
 #   Not required yet.
-# - test: the required check for policy and the five heavy jobs.
+# - test: the required check for policy and the six heavy jobs.
 #
 # Every job names a runner label, so a runner can be drained by its label.
 # All jobs use agentsmith-linux, the label that on-demand machines are started
@@ -403,25 +405,28 @@ jobs:
       - *paths
       - *setup-go
       - *fetch_node
-      # On a pull request, run only when a release or installer file changed.
+      # On a pull request or a push, run only when a file changed that the release
+      # is built from or checked with, other than the code itself. The daily run and manual runs always run it.
       - name: release files changed
         if: steps.paths.outputs.docs_only != 'true'
         id: changes
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           set -eu
           run=true
           # A missing base commit (or no base at all) runs the snapshot.
-          if [ "$EVENT_NAME" = pull_request ] && [ -n "$BASE_SHA" ] \
+          if { [ "$EVENT_NAME" = pull_request ] || [ "$EVENT_NAME" = push ]; } && [ -n "$BASE_SHA" ] \
             && git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
             changed=$(git -c core.quotePath=false diff --name-only --no-renames "$BASE_SHA" HEAD)
             run=false
             while IFS= read -r path; do
               case "$path" in
-              .goreleaser.yaml | Makefile | packaging/* | scripts/install.sh | \
-                scripts/check-release.sh | scripts/ci-tool.sh | \
+              .goreleaser.yaml | Makefile | packaging/* | go.mod | \
+                scripts/install.sh | scripts/install.ps1 | \
+                scripts/check-release.sh | scripts/check-go-toolchain.sh | scripts/ci-tool.sh | \
+                LICENSE | THIRD_PARTY_NOTICES.md | README.md | \
                 .github/workflows/ci.yml | .github/workflows/release.yml)
                 run=true
                 ;;
@@ -474,24 +479,27 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The merge commit and its parents, one of which is the pull request's base.
+          # On main, a push of several commits lacks the one before it: the lane
+          # script's own tests then run.
           fetch-depth: 2
           persist-credentials: false
           clean: true
       - *paths
       - *setup-go
       - *fetch_node
-      # On a pull request, run only when a file changed that they test.
+      # On a pull request or a push, run only when a file changed that they test.
+      # The daily run and manual runs always run them.
       - name: race lane files changed
         if: steps.paths.outputs.docs_only != 'true'
         id: changes
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           set -eu
           run=true
           # A missing base commit (or no base at all) runs the tests.
-          if [ "$EVENT_NAME" = pull_request ] && [ -n "$BASE_SHA" ] \
+          if { [ "$EVENT_NAME" = pull_request ] || [ "$EVENT_NAME" = push ]; } && [ -n "$BASE_SHA" ] \
             && git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
             changed=$(git -c core.quotePath=false diff --name-only --no-renames "$BASE_SHA" HEAD)
             run=false
@@ -601,9 +609,40 @@ jobs:
           if-no-files-found: ignore
       - *resource_end
 
+  race-server-sixth:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on:
+      group: agentsmith-ci
+      labels: [agentsmith-linux]
+    env:
+      GOMAXPROCS: "3"
+    timeout-minutes: 30
+    outputs:
+      docs_only: ${{ steps.paths.outputs.docs_only }}
+    steps:
+      - *resource_start
+      - *checkout
+      - *paths
+      - *setup-go
+      - *fetch_node
+      - run: sh scripts/test-go-race.sh sixth
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup_go.outcome == 'success' }}
+        env:
+          CGO_ENABLED: "1"
+          AGENTSMITH_RACE_TIMINGS: ${{ runner.temp }}/server-race-sixth-${{ github.run_id }}-${{ github.run_attempt }}.json
+      - *remove_node
+      - name: Upload sixth shard timings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: server-race-sixth-timings-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/server-race-sixth-${{ github.run_id }}-${{ github.run_attempt }}-*.json
+          if-no-files-found: ignore
+      - *resource_end
+
   # Keep the required check running even if a dependency failed or was skipped.
   test:
-    needs: [race-server-first, race-server-rest, race-server-third, race-server-fourth, race-server-fifth, policy]
+    needs: [race-server-first, race-server-rest, race-server-third, race-server-fourth, race-server-fifth, race-server-sixth, policy]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on:
       group: agentsmith-ci
@@ -611,7 +650,7 @@ jobs:
     timeout-minutes: 2
     steps:
       - *resource_start
-      - name: Require policy and the five race lanes
+      - name: Require policy and the six race lanes
         id: aggregate
         if: always()
         env:
@@ -625,6 +664,8 @@ jobs:
           FOURTH_DOCS_ONLY: ${{ needs.race-server-fourth.outputs.docs_only }}
           FIFTH: ${{ needs.race-server-fifth.result }}
           FIFTH_DOCS_ONLY: ${{ needs.race-server-fifth.outputs.docs_only }}
+          SIXTH: ${{ needs.race-server-sixth.result }}
+          SIXTH_DOCS_ONLY: ${{ needs.race-server-sixth.outputs.docs_only }}
           POLICY: ${{ needs.policy.result }}
         run: |
           set -eu
@@ -634,10 +675,11 @@ jobs:
           test "$THIRD" = success
           test "$FOURTH" = success
           test "$FIFTH" = success
+          test "$SIXTH" = success
           # A heavy job that found only docs has tested nothing. That counts only
-          # on a pull request, and only when all five say so.
-          case "$GITHUB_EVENT_NAME:$FIRST_DOCS_ONLY:$REST_DOCS_ONLY:$THIRD_DOCS_ONLY:$FOURTH_DOCS_ONLY:$FIFTH_DOCS_ONLY" in
-            *:false:false:false:false:false | pull_request:true:true:true:true:true) ;;
+          # on a pull request, and only when all six say so.
+          case "$GITHUB_EVENT_NAME:$FIRST_DOCS_ONLY:$REST_DOCS_ONLY:$THIRD_DOCS_ONLY:$FOURTH_DOCS_ONLY:$FIFTH_DOCS_ONLY:$SIXTH_DOCS_ONLY" in
+            *:false:false:false:false:false:false | pull_request:true:true:true:true:true:true) ;;
             *) exit 1 ;;
           esac
       - *resource_end
