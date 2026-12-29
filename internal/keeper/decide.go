@@ -102,6 +102,7 @@ const (
 	NoDecision     = "no_decision"     // the server has not decided for 15 minutes: no shutdown time is moved
 	ShutdownUnfit  = "shutdown_unfit"  // Azure has no daily shutdown in UTC for the VM, or it is off
 	ShutdownFailed = "shutdown_failed" // the shutdown time was not read, or its move not confirmed
+	AlarmFailed    = "alarm_failed"    // the outside alarm did not take the ping
 	RestartNeeded  = "restart_needed"  // another sign-in, address or switch in the file
 	CloudNotRead   = "cloud_not_read"  // held alone long enough, but the cloud does not say what the machine does
 )

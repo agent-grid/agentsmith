@@ -21,7 +21,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
-const usage = "usage: agentsmith service install|uninstall|status server|agent [--user USER] [--data-dir DIR]"
+const usage = "usage: agentsmith service install|uninstall|status server|agent|keeper [--user USER] [--data-dir DIR]"
 
 var accountName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_.-]*$`)
 
@@ -34,7 +34,7 @@ func Main(args []string) error {
 		fmt.Println(platformUsage)
 		return flag.ErrHelp
 	}
-	if len(args) < 2 || (args[1] != "server" && args[1] != "agent") {
+	if len(args) < 2 || (args[1] != "server" && args[1] != "agent" && args[1] != "keeper") {
 		return cliutil.Usagef("%s", platformUsage)
 	}
 	action, role := args[0], args[1]
@@ -50,6 +50,11 @@ func Main(args []string) error {
 	}
 
 	system := os.Geteuid() == 0
+	if role == "keeper" {
+		if err := keeperAccount(system, action, account, os.Getenv("SUDO_USER")); err != nil {
+			return err
+		}
+	}
 	target, err := serviceUser(system, account)
 	if err != nil {
 		return err
@@ -58,6 +63,9 @@ func Main(args []string) error {
 	uid, err := strconv.ParseUint(target.Uid, 10, 32)
 	if err != nil {
 		return errors.New("invalid service user ID")
+	}
+	if role == "keeper" && uid == 0 && action == "install" {
+		return cliutil.Usagef("the keeper does not run as root")
 	}
 	if action == "install" {
 		if err := u.installPaths(target, dataDir); err != nil {
@@ -98,6 +106,20 @@ func parseFlags(action, role string, args []string) (account, dataDir string, er
 		return "", "", cliutil.Usagef("%s", usage)
 	}
 	return *user, *dir, nil
+}
+
+// keeperAccount: the keeper runs as an account of its own, which must not be
+// able to change its list or what the dashboard and the agent hold (SPEC.md §3.12).
+func keeperAccount(system bool, action, requested, admin string) error {
+	switch {
+	case !system:
+		return cliutil.Usagef("the keeper is a system service: run this as root")
+	case action != "install":
+		return nil
+	case requested == "" || requested == "root" || requested == admin:
+		return cliutil.Usagef("the keeper needs an account of its own, without administrator rights: --user USER")
+	}
+	return nil
 }
 
 func serviceUser(system bool, requested string) (*user.User, error) {
@@ -142,7 +164,7 @@ func (u *unit) installPaths(target *user.User, dataDir string) error {
 				return err
 			}
 		}
-	} else {
+	} else if u.role == "server" {
 		if dataDir == "" {
 			dataDir = filepath.Join(u.home, "server")
 			if target.Uid == "0" {

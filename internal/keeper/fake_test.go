@@ -59,6 +59,7 @@ type world struct {
 	fail    map[string]int    // status for "METHOD path", instead of an answer
 	lose    map[string]bool   // done, but the answer is lost
 	before  func(what string)
+	pings   int    // at the outside alarm
 	deaf    bool   // a write is answered with success and changes nothing
 	granted string // the right the token gets; "" is what was asked for
 	log     strings.Builder
@@ -120,6 +121,11 @@ func newWorld(t *testing.T, act bool) *world {
 		gh: &labelClient{base: srv.URL, org: "acme", app: "123", install: 456, write: act, sign: key.sign, http: srv.Client(), now: w.clock},
 	}
 	w.k.shutdown = &shutdownClient{base: srv.URL, http: srv.Client(), token: func(context.Context, string) (string, error) { return fakeAzure, nil }}
+	alarmFile := filepath.Join(t.TempDir(), "alarm")
+	if err := os.WriteFile(alarmFile, []byte("https://alarm.example.com/ping"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w.k.alarm = &alarm{file: alarmFile, http: &http.Client{Transport: toFake{address, srv.Client().Transport}}}
 	w.k.log = slog.New(slog.NewTextHandler(w, nil))
 	return w
 }
@@ -206,6 +212,17 @@ func (w *world) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			return
 		}
 		reply(map[string]any{"jsonrpc": "2.0", "id": 1, "result": map[string]any{"isError": false, "structuredContent": w.holds}})
+		return
+	case r.URL.Path == "/ping":
+		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "" || len(body) != 0 {
+			w.t.Errorf("a ping with %v %s", r.Header, body)
+		}
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.pings++
+		if status := w.fail[what]; status != 0 {
+			rw.WriteHeader(status)
+		}
 		return
 	case strings.HasPrefix(r.URL.Path, "/subscriptions/"):
 		want(fakeAzure)
@@ -398,4 +415,16 @@ func (w *world) checkJWT(jwt string) {
 	if json.Unmarshal(raw, &claims) != nil || claims.Iss != "123" || claims.Exp-claims.Iat > 600 || claims.Iat >= w.now.Unix() {
 		w.t.Errorf("claims %s", raw)
 	}
+}
+
+// toFake sends what is meant for another host to the fake.
+type toFake struct {
+	to  *url.URL
+	via http.RoundTripper
+}
+
+func (f toFake) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.URL.Scheme, r.URL.Host, r.URL.Path = f.to.Scheme, f.to.Host, f.to.Path+r.URL.Path
+	return f.via.RoundTrip(r)
 }

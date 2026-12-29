@@ -1,0 +1,16 @@
+[Unit]
+Description=Agent Smith keeper
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=keeper
+ExecStart=:"/opt/Agent Smith & Tools/agentsmith" "keeper" "run"
+Environment="HOME=/home/keeper"
+Restart=always
+RestartSec=5s
+KillMode=process
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

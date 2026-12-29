@@ -55,6 +55,9 @@ type Connection struct {
 	Server   ServerAccess  `json:"server"`
 	GitHub   GitHubAccess  `json:"github"`
 	Azure    AzureIdentity `json:"azure"`
+	// AlarmFile holds the address of a watcher outside, told after each good
+	// round (alarm.go).
+	AlarmFile string `json:"alarm_url_file"`
 }
 
 type ServerAccess struct {
@@ -268,6 +271,8 @@ func (c Connection) validate() error {
 	switch {
 	case !filepath.IsAbs(c.StateDir):
 		return errors.New("state_dir is not a full path")
+	case !filepath.IsAbs(c.AlarmFile):
+		return errors.New("alarm_url_file is not a full path")
 	case !filepath.IsAbs(c.Server.TokenFile):
 		return errors.New("server.token_file is not a full path")
 	case !appRE.MatchString(c.GitHub.AppID):

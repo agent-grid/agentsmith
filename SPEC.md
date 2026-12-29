@@ -2777,7 +2777,7 @@ A test reads the codes from the source and fails when one has no level. A critic
 
 `agentsmith keeper` (#916) is a program of its own on the management host, under its own OS account. It is not the agent's keeper of managed runners (§3.2). It takes the labels off the runners of a machine that is about to be stopped, so that GitHub gives them no new job by label, and puts them back. A job that names only a runner group can still reach a held runner; the server's proof looks for those (§3.10). It also moves the cloud's own shutdown time on. The server decides, asks for a hold, proves it and sends the power request (§3.10). The keeper only carries out, and never decides that a machine may stop.
 
-**Built so far:** the list, the decision, `keeper check` and `keeper run`. It is off: nothing starts it, and `act` is false unless the file says otherwise. The service and the outside alarm come later.
+It is off by default: no installer sets it up, and `act` is false unless the file says otherwise. Setup: docs/keeper.md.
 
 **Why apart.** The server gets no right to change runners, so neither its web interface nor its accounts reach that right. The keeper has no inbound port and no way to write to the server, and can't start or stop a machine.
 
@@ -2796,6 +2796,7 @@ The same object also has the switch and the connection:
 ```json
 {"act": false,
  "state_dir": "/var/lib/agentsmith-keeper",
+ "alarm_url_file": "/etc/agentsmith-keeper/alarm",
  "server": {"url": "https://agentsmith.example.com", "token_file": "/etc/agentsmith-keeper/token"},
  "github": {"app_id": "123", "installation_id": 456,
    "vault_key_id": "https://example-vault.vault.azure.net/keys/keeper/0123456789abcdef0123456789abcdef"},
@@ -2805,6 +2806,7 @@ The same object also has the switch and the connection:
 
 - `act`: without `true` nothing is changed; only `run --watch-only` runs.
 - `server.token_file`: a read-only API token (§5.5). `server.allow_http` is needed for an address without TLS.
+- `alarm_url_file`: the address of the outside alarm (below), in a file of mode 0600.
 - `github.vault_key_id`: one version of one key, so nobody can swap the key behind it.
 - `azure`: the keeper's own app registration and certificate, shared with nothing that can start or stop a machine.
 - `hold_label`: only for the keeper. A job that asks for it would reach held runners, so no workflow may name it.
@@ -2873,9 +2875,21 @@ Azure turns each listed machine off at a time of day (UTC). That is the guard fo
 - At most five machines and 20 seconds in a round, after the labels; the longest due goes first.
 - **Rights:** `Microsoft.DevTestLab/schedules/read` and `write`, and `Microsoft.Compute/virtualMachines/read` and `instanceView/read`; no start, no deallocate. Microsoft does not say whether writing a schedule also needs a right on its VM. Test that with the new identity before `act`; if it does, decide anew instead of giving more.
 
+#### The outside alarm
+
+A keeper that is dead can't report it, so a watcher outside is told that all is well and raises the alarm when that stops: a service that expects a regular request at a secret https address.
+
+- One `GET`, at most once a minute, and **only after a complete good round:** everything was read, each write was confirmed, the server decides, each machine's shutdown time was confirmed in the last 30 minutes, no listed runner is missing or renamed, and no held runner is left outside the list. With `--watch-only` never.
+- The address is as good as a password. It is in no log and no error, and the request carries nothing else.
+- When it can't be reached the keeper goes on and logs `alarm_failed`; the watcher then raises the alarm.
+
+#### The service
+
+`sudo agentsmith service install keeper --user USER` (§8) sets up a system service under that account. It refuses root, the account that called `sudo` and to choose one by itself: the account must not be able to change the list, nor to read what the dashboard or the agent hold. While `act` is false the service ends with exit 3 and is started again and again, so install it last and uninstall it first. A change of `act`, a sign-in or an address needs a restart. `agentsmith upgrade` does not restart the keeper: install it again afterwards.
+
 #### `keeper check`
 
-Reads the list and says whether it is valid, with `--json` as an object. Exit 0 valid, 3 no list, 6 refused. It sends nothing. With `--online` it also asks the server, GitHub and Azure, changes nothing, and exits 6 when the runners are not those of the list, one has other labels or one that can't be taken off, the hold labels differ, Azure has no fitting shutdown time for a machine, or a machine that was taken out is still held; 4 when it got no answer.
+Reads the list and says whether it is valid, with `--json` as an object. Exit 0 valid, 3 no list, 6 refused. It sends nothing. With `--online` it also asks the server, GitHub and Azure, changes nothing, and exits 6 when the runners are not those of the list, one has other labels or one that can't be taken off, the hold labels differ, Azure has no fitting shutdown time for a machine, the address of the outside alarm is no https address, or a machine that was taken out is still held; 4 when it got no answer.
 
 ## 4. Security model
 
@@ -4724,7 +4738,7 @@ agentsmith agent undrain                                  # on the CI machine: b
 agentsmith runner list [--json] | add --repo o/r [--labels as-<slug>,role] [--count N] [--token - | --token-file F] [--json]
 agentsmith runner remove NAME [--token - | --token-file F] [--force] | observe ROOT --name NAME [--repo o/r | --repo o] [--id N]
 agentsmith runner unobserve ROOT
-agentsmith service install|uninstall|status server|agent [--user USER]
+agentsmith service install|uninstall|status server|agent|keeper [--user USER]
 agentsmith status [--json]
 agentsmith doctor [--json]
 agentsmith upgrade [--server URL [--allow-http]] [--check] [--allow-downgrade] [--sha256 HEX] [--force] [--binary PATH] [--user USER]
@@ -4838,7 +4852,7 @@ When the machine is not enrolled, the server checks are left out. On Windows an 
 - **Live reload.** `GET /__dev/reload` (session required; at most 8 streams at once, 503 beyond) is a server-sent-events stream. It sends `hello` with the server's start time on connect, then `reload` whenever a file under the served directories changes (mtimes polled every 500 ms). `GET /__dev/reload.js` is a same-origin script, added to `index.html` as `<script src="__dev/reload.js">`. It reloads the page on `reload` or when `hello` changes (the server restarted). When the stream fails it asks `/api/ui/me`. A 401 after a working stream means the session ended, for example after a restart, so it loads the page again. A page with no session shows a note pointing at the sign-in link. There is no inline script, so the CSP is unchanged. These routes exist only in `--dev`; otherwise they are 404.
 - **Never in production.** The flags are never stored in `server.json`. `service install` refuses `--dev`, `--dev-ui` and `--dev-signin-file` and never writes them into a unit. `server doctor` warns (`server.dev`) while dev mode is on.
 
-**Services.** As root: macOS LaunchDaemon `dev.agentsmith.<role>` with `UserName` (from `--user`, default `SUDO_USER`), `KeepAlive`, `AbandonProcessGroup` (so managed runners survive an agent restart); Linux systemd unit `agentsmith-<role>.service` with `User=`, `Restart=always`, `KillMode=process`. Not root: macOS LaunchAgent in `~/Library/LaunchAgents`; Linux `systemctl --user` unit plus a note about `loginctl enable-linger`. Logs go to `<home>/logs/<role>.log` on macOS and the journal on Linux. Windows (§3.6): two services under the service manager. `agentsmith-agent` runs as `<agent-user>`, created by `service install`. The runner host, `agentsmith-runners`, runs as `<runner-user>` and exists only once managed runners are enabled (the first elevated `agent provision allow`); the runner host, its account and `agent provision allow|deny` on Windows are not yet built (#227: PR 9 for the command, PR 10 for the account, PR 11 for the host). Both accounts are recorded in `install.json`. The services restart on failure and leave managed runners running. Elevated: `service install`/`uninstall`, `agent provision`, `upgrade` and `doctor`; where this section says `sudo`, Windows reads "an elevated PowerShell". `agent undrain`, `runner add`/`remove`/`observe`/`list`, `runner unobserve` and `doctor`'s agent-side checks are elevated clients of the agent's admin pipe, where the services do the work as their own accounts (`runner observe`, `runner unobserve`, `runner list` and `doctor`'s checks: built; not yet built, #227: `runner add` in PR 12, `runner remove` and `agent undrain` in PR 14). An elevated `join` runs `service enroll agent`. `join` over the admin pipe is after v1, §3.6 item 23 (not yet built).
+**Services.** As root: macOS LaunchDaemon `dev.agentsmith.<role>` with `UserName` (from `--user`, default `SUDO_USER`), `KeepAlive`, `AbandonProcessGroup` (so managed runners survive an agent restart); Linux systemd unit `agentsmith-<role>.service` with `User=`, `Restart=always`, `KillMode=process`. The keeper (§3.12) only as root and with `--user`. Not root: macOS LaunchAgent in `~/Library/LaunchAgents`; Linux `systemctl --user` unit plus a note about `loginctl enable-linger`. Logs go to `<home>/logs/<role>.log` on macOS and the journal on Linux. Windows (§3.6): two services under the service manager. `agentsmith-agent` runs as `<agent-user>`, created by `service install`. The runner host, `agentsmith-runners`, runs as `<runner-user>` and exists only once managed runners are enabled (the first elevated `agent provision allow`); the runner host, its account and `agent provision allow|deny` on Windows are not yet built (#227: PR 9 for the command, PR 10 for the account, PR 11 for the host). Both accounts are recorded in `install.json`. The services restart on failure and leave managed runners running. Elevated: `service install`/`uninstall`, `agent provision`, `upgrade` and `doctor`; where this section says `sudo`, Windows reads "an elevated PowerShell". `agent undrain`, `runner add`/`remove`/`observe`/`list`, `runner unobserve` and `doctor`'s agent-side checks are elevated clients of the agent's admin pipe, where the services do the work as their own accounts (`runner observe`, `runner unobserve`, `runner list` and `doctor`'s checks: built; not yet built, #227: `runner add` in PR 12, `runner remove` and `agent undrain` in PR 14). An elevated `join` runs `service enroll agent`. `join` over the admin pipe is after v1, §3.6 item 23 (not yet built).
 
 ## 9. Distribution
 

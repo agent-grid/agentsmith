@@ -13,7 +13,7 @@ import (
 const testAzure = "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/ci/providers/Microsoft.Compute/virtualMachines/"
 
 const goodFile = `{
- "state_dir": "/var/lib/agentsmith-keeper",
+ "state_dir": "/var/lib/agentsmith-keeper", "alarm_url_file": "/var/lib/agentsmith-keeper/alarm",
  "server": {"url": "https://ci.example.com", "token_file": "/var/lib/agentsmith-keeper/token"},
  "github": {"app_id": "123", "installation_id": 456, "vault_key_id": "https://example-vault.vault.azure.net/keys/app/0123456789abcdef0123456789abcdef"},
  "azure": {"tenant_id": "00000000-0000-4000-8000-000000000002", "client_id": "00000000-0000-4000-8000-000000000003",
@@ -47,6 +47,7 @@ func TestParse(t *testing.T) {
 		"the same, escaped":      {`"max_held": 1`, `"max_held": 1, "lead_\u017f": 7200`},
 		"half a character":       {`"stop-hold"`, `"stop\ud800"`},
 		"not UTF-8":              {`"stop-hold"`, "\"stop\xff\""},
+		"no outside alarm":       {`, "alarm_url_file": "/var/lib/agentsmith-keeper/alarm"`, ``},
 		"runner id twice in one": {`"github_id": 11`, `"github_id": 13, "github_id": 11`},
 		"max_held too big":       {`"max_held": 1`, `"max_held": 201`},
 		"no hold label":          {`"hold_label": "stop-hold"`, `"hold_label": ""`},

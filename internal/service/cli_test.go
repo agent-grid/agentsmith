@@ -12,7 +12,7 @@ import (
 )
 
 func TestServiceReinstallAndIdempotentUninstall(t *testing.T) {
-	for _, role := range []string{"agent", "server"} {
+	for _, role := range []string{"agent", "server", "keeper"} {
 		for _, platform := range []string{"launchd", "systemd"} {
 			t.Run(platform+"/"+role, func(t *testing.T) {
 				path := filepath.Join(t.TempDir(), "unit")
@@ -167,6 +167,29 @@ func TestServiceInstallRefusesDevFlags(t *testing.T) {
 			if strings.Contains(string(b), "--dev") || strings.Contains(string(b), "AGENTSMITH_DEV_UI") {
 				t.Errorf("%s unit carries dev mode:\n%s", role, b)
 			}
+		}
+	}
+}
+
+// The keeper's rights are worth something only in an account that can't change
+// its list.
+func TestKeeperNeedsItsOwnAccount(t *testing.T) {
+	for _, c := range []struct {
+		system                   bool
+		action, requested, admin string
+		good                     bool
+	}{
+		{true, "install", "keeper", "admin", true},
+		{true, "install", "", "admin", false},
+		{true, "install", "admin", "admin", false},
+		{true, "install", "root", "", false},
+		{false, "install", "keeper", "", false},
+		{false, "status", "", "", false},
+		{true, "status", "", "admin", true},
+		{true, "uninstall", "", "admin", true},
+	} {
+		if err := keeperAccount(c.system, c.action, c.requested, c.admin); (err == nil) != c.good {
+			t.Errorf("%+v: %v", c, err)
 		}
 	}
 }

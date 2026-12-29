@@ -30,7 +30,7 @@ func TestCalls(t *testing.T) {
 	}
 }
 
-// Requests are built in four places: GitHub, the vault, the dashboard, Azure.
+// Requests are built in five places: GitHub, the vault, the dashboard, Azure, the alarm.
 func TestSourceSendsOnlyTheCalls(t *testing.T) {
 	names, err := filepath.Glob("*.go")
 	if err != nil {
@@ -66,7 +66,7 @@ func TestSourceSendsOnlyTheCalls(t *testing.T) {
 			return true
 		})
 	}
-	if want := map[string]int{"github.go": 1, "vault.go": 1, "server.go": 1, "shutdown.go": 1}; !reflect.DeepEqual(built, want) {
+	if want := map[string]int{"github.go": 1, "vault.go": 1, "server.go": 1, "shutdown.go": 1, "alarm.go": 1}; !reflect.DeepEqual(built, want) {
 		t.Fatalf("requests are built in %v, want %v", built, want)
 	}
 }

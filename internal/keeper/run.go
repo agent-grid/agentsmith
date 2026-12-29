@@ -31,6 +31,7 @@ type keeper struct {
 	gh       *labelClient
 	power    func(ctx context.Context, vmID string) (string, error)
 	shutdown *shutdownClient
+	alarm    *alarm
 	now      func() time.Time
 	log      *slog.Logger
 
@@ -58,6 +59,7 @@ func newKeeper(f File, act bool, log *slog.Logger) (*keeper, error) {
 			sign: key.sign, http: newHTTP(requestTimeout), now: time.Now},
 		power:    azure.power,
 		shutdown: &shutdownClient{base: managementURL, token: azure.managementToken, http: newHTTP(requestTimeout)},
+		alarm:    &alarm{file: f.AlarmFile, http: newHTTP(requestTimeout)},
 	}, nil
 }
 
@@ -131,7 +133,17 @@ func (k *keeper) round(ctx context.Context) bool {
 		renewed, late = k.renew(ctx, f, in.Holds)
 		reports = append(reports, late...)
 	}
-	ok := fit && renewed && len(all) > 0 && len(failed) == 0 && !slices.ContainsFunc(d.Reports, func(r Report) bool { return r.Code == CloudNotRead })
+	// Good is only a round in which all was read, all written was confirmed, and
+	// no machine or runner is left that nobody else would report.
+	ok := fit && renewed && len(all) > 0 && len(failed) == 0 && !slices.ContainsFunc(reports, func(r Report) bool {
+		return r.Code == CloudNotRead || r.Code == RosterDiffers || r.Code == StillHeld
+	})
+	if ok && k.act {
+		if err := k.alarm.ping(ctx, k.now()); err != nil {
+			k.log.Warn("the outside alarm was not told", "error", err)
+			reports = append(reports, Report{"", AlarmFailed})
+		}
+	}
 	return k.report(ok, reports)
 }
 
@@ -298,6 +310,9 @@ func (k *keeper) online(ctx context.Context) ([]string, error) {
 		} else if !ok {
 			add("machine %s: Azure has no daily shutdown in UTC for it, or it is off", m.ID)
 		}
+	}
+	if _, err := k.alarm.address(); err != nil {
+		add("%s", err)
 	}
 	for _, h := range holds.Holds {
 		if !slices.ContainsFunc(f.Machines, func(m Machine) bool { return m.ID == h.MachineID }) {
