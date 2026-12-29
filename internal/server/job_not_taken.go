@@ -35,9 +35,12 @@ var notTakenDelays = [...]time.Duration{time.Minute, 5 * time.Minute, 15 * time.
 // waited. A job that isn't in it wasn't read yet.
 type notTakenState struct {
 	Jobs map[int64]notTakenJob `json:"jobs"`
-	// Refused: GitHub doesn't let us read this repository's messages. It isn't
-	// asked again before then.
-	Refused map[string]time.Time `json:"refused,omitempty"`
+	// Refused: GitHub doesn't let Credential read this repository's messages. It
+	// isn't asked again before then. The first read that works ends them all,
+	// because a permission is the credential's, not a repository's.
+	Refused    map[string]time.Time `json:"refused,omitempty"`
+	Credential string               `json:"credential,omitempty"` // its budget key
+	Works      bool                 `json:"works,omitempty"`      // it has read some
 }
 
 type notTakenJob struct {
@@ -61,7 +64,7 @@ func (s *Server) notTaken(ctx context.Context) (notTakenState, error) {
 
 // readNotTaken asks GitHub why jobs were cancelled while they waited: each is
 // read successfully at most once. true: stop the cycle.
-func (p *pollCycle) readNotTaken(names []string) bool {
+func (p *pollCycle) readNotTaken(repos []*repoCycle) bool {
 	if p.notTakenCap == 0 {
 		return false
 	}
@@ -79,10 +82,19 @@ func (p *pollCycle) readNotTaken(names []string) bool {
 			delete(st.Jobs, id)
 		}
 	}
+	if st.Credential != p.budgetKey {
+		st.Credential, st.Works = p.budgetKey, false
+		clear(st.Refused)
+	}
+	listed := map[string]bool{} // watched, and whether its runs were read in this cycle
+	for _, r := range repos {
+		listed[r.name] = r.listedOK
+	}
 	asked := 0
 	for _, j := range jobs {
 		known := st.Jobs[j.ID]
-		if known.Read || known.Tries > len(notTakenDelays) || now.Before(known.NextAt) || now.Before(st.Refused[j.Repo]) || !slices.Contains(names, j.Repo) {
+		readable, watched := listed[j.Repo]
+		if known.Read || known.Tries > len(notTakenDelays) || now.Before(known.NextAt) || now.Before(st.Refused[j.Repo]) || !watched {
 			continue
 		}
 		if asked++; asked > p.notTakenCap {
@@ -91,11 +103,17 @@ func (p *pollCycle) readNotTaken(names []string) bool {
 		p.queueTurn()
 		gaveUp, err := p.client.NotAcquired(p.ctx, j.Repo, j.ID)
 		var failure *github.HTTPError
-		if errors.As(err, &failure) && failure.Status == http.StatusForbidden {
-			if _, throttled := failure.RetryAt(p.now); !throttled {
-				// It is about the access, not about this job.
-				s.Log.Warn("GitHub refuses to say why jobs were cancelled, so jobs that no runner took aren't found; a GitHub App needs Checks: read", "repo", j.Repo)
-				st.Refused[j.Repo] = now.Add(notTakenRefusedWait)
+		if errors.As(err, &failure) {
+			// GitHub hides what a credential may not see behind a 404 too. One that
+			// has read other messages may see them: then this job's are gone.
+			_, throttled := failure.RetryAt(p.now)
+			if failure.Status == http.StatusForbidden && !throttled || failure.Status == http.StatusNotFound && readable && !st.Works {
+				if _, before := st.Refused[j.Repo]; !before {
+					s.Log.Warn("GitHub won't say why jobs were cancelled, so jobs that no runner took aren't found. A GitHub App needs Checks: read.", "repo", j.Repo)
+				}
+				st.Refused[j.Repo], st.Works = now.Add(notTakenRefusedWait), false
+				known.NextAt = now.Add(notTakenRefusedWait + time.Minute) // another job first: it may be about this one
+				st.Jobs[j.ID] = known
 				if p.record(j.Repo, "store cancelled jobs", s.Store.PutState(p.ctx, notTakenKey, st)) {
 					return true
 				}
@@ -110,7 +128,8 @@ func (p *pollCycle) readNotTaken(names []string) bool {
 			known.NextAt = now.Add(notTakenDelays[min(known.Tries, len(notTakenDelays))-1])
 		} else {
 			known = notTakenJob{Read: true, GaveUp: gaveUp}
-			delete(st.Refused, j.Repo)
+			st.Works = true
+			clear(st.Refused)
 		}
 		st.Jobs[j.ID] = known
 		if p.record(j.Repo, "store cancelled jobs", s.Store.PutState(p.ctx, notTakenKey, st)) {
@@ -139,4 +158,11 @@ func (s *Server) notTakenAlerts(ctx context.Context, now time.Time) ([]api.Scale
 		}
 	}
 	return out, nil
+}
+
+// checksRefused: GitHub refused to say why a job of a watched repository was
+// cancelled, and no read worked since with this credential.
+func (s *Server) checksRefused(ctx context.Context, credential string, watched []string) (bool, error) {
+	st, err := s.notTaken(ctx)
+	return st.Credential == credential && slices.ContainsFunc(watched, func(repo string) bool { return !st.Refused[repo].IsZero() }), err
 }

@@ -602,7 +602,7 @@ func (p *pollCycle) run(names []string, backfillHours int) {
 	if p.share > 0 && p.checkExposure() {
 		return
 	}
-	if p.readNotTaken(names) {
+	if p.readNotTaken(repos) {
 		return
 	}
 	p.backfill(repos)

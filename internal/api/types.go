@@ -1442,6 +1442,11 @@ type GitHubStatus struct {
 	// Queue is the state of the queue read (SPEC.md §3.1 "Queue read").
 	// Computed on every read; absent until GitHub is configured.
 	Queue *QueueRead `json:"queue,omitempty"`
+	// ChecksRefused: GitHub doesn't let this credential read why a job was
+	// cancelled, so whether it gave up on one isn't known (SPEC.md §3.10 "A job
+	// that no runner took"). Never for a passing error; false again after the
+	// first read that works. Computed on every read, for the dashboard.
+	ChecksRefused bool `json:"checks_refused,omitempty"`
 }
 
 // GitHubRequests counts the server's own GitHub requests of the last 61 minutes

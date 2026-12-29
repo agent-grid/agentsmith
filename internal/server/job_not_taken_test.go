@@ -14,14 +14,21 @@ import (
 	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
-// GitHub's answers for a job that was cancelled while it waited. The form and
-// the message of a replaced one are recorded; the message of one that GitHub
-// gave up on is as #910 quotes it.
+// GitHub's answers for a job that was cancelled while it waited. That it gave up
+// and that a newer run replaced it are recorded; a cancel by hand isn't.
 const (
-	noteForm = `{"path":".github","blob_href":"https://github.com/acme/web/blob/0000000/.github","start_line":1,"start_column":null,"end_line":1,"end_column":null,"annotation_level":"failure","title":"","message":%q,"raw_details":""}`
+	noteForm = `{"path":".github","start_line":1,"start_column":null,"end_line":1,"end_column":null,"annotation_level":"failure","title":"","message":%q,"raw_details":""}`
 	gaveUp   = "The job was not acquired by Runner of type self-hosted even after multiple attempts"
 	replaced = "Canceling since a higher priority waiting request for ci-7 exists"
 	byHand   = "The run was canceled by @octocat."
+
+	// A job that GitHub gave up on, and its messages, as recorded but for the
+	// names and ids. Its run has this one job and ended as "failure".
+	recordedJob = `{"id":41,"run_id":7,"run_attempt":1,"name":"test","workflow_name":"CI","head_branch":"main","status":"completed","conclusion":"cancelled",` +
+		`"created_at":"2026-01-02T04:20:37Z","started_at":"2026-01-02T04:20:37Z","completed_at":"2026-01-02T04:24:23Z",` +
+		`"runner_id":0,"runner_name":"","runner_group_name":"","steps":[],"labels":["linux"]}`
+	recordedNotes = `[{"path":".github","start_line":1,"start_column":null,"end_line":1,"end_column":null,"annotation_level":"failure","title":"",` +
+		`"message":"The job was not acquired by Runner of type self-hosted even after multiple attempts","raw_details":""}]`
 )
 
 func notes(messages ...string) string {
@@ -40,10 +47,13 @@ type notTakenEnv struct {
 	answer    map[int64]func(http.ResponseWriter) // what GitHub says of a job
 	requests  []string                            // the paths of the last cycle
 	remaining string
+	ended     string // the run's conclusion
+	recorded  string // GitHub's list of jobs, instead of jobs
+	hidden    bool   // the runs answer 404
 }
 
 func newNotTakenEnv(t *testing.T) *notTakenEnv {
-	e := &notTakenEnv{testEnv: newTestEnv(t), answer: map[int64]func(http.ResponseWriter){}, remaining: "4200"}
+	e := &notTakenEnv{testEnv: newTestEnv(t), answer: map[int64]func(http.ResponseWriter){}, remaining: "4200", ended: "cancelled"}
 	e.freeze()
 	e.watch("acme/web")
 	connectGitHub(t, e.st)
@@ -55,9 +65,17 @@ func newNotTakenEnv(t *testing.T) *notTakenEnv {
 		case "":
 			testJSON(t, w, github.Repo{DefaultBranch: "main"})
 		case "/actions/runs":
-			run := github.Run{ID: 7, Name: "CI", Event: "push", Branch: "main", Created: e.now().Add(-time.Hour), Updated: e.now(), Status: "completed", Conclusion: "cancelled", Attempt: 1}
+			if e.hidden {
+				http.NotFound(w, r)
+				return
+			}
+			run := github.Run{ID: 7, Name: "CI", Event: "push", Branch: "main", Created: e.now().Add(-time.Hour), Updated: e.now(), Status: "completed", Conclusion: e.ended, Attempt: 1}
 			testJSON(t, w, map[string]any{"workflow_runs": []github.Run{run}, "total_count": 1})
 		case "/actions/runs/7/jobs":
+			if e.recorded != "" {
+				fmt.Fprint(w, e.recorded)
+				return
+			}
 			testJSON(t, w, map[string]any{"jobs": e.jobs, "total_count": len(e.jobs)})
 		case "/actions/runners":
 			testJSON(t, w, map[string]any{"runners": []any{}, "total_count": 0})
@@ -146,6 +164,18 @@ func (e *notTakenEnv) wantTold(when string, want ...int64) {
 	}
 }
 
+// The recorded case, from GitHub's answers to the alert.
+func TestJobNotTakenRecorded(t *testing.T) {
+	e := newNotTakenEnv(t)
+	e.mu.Lock()
+	e.frozen = time.Date(2026, 1, 2, 4, 25, 0, 0, time.UTC)
+	e.mu.Unlock()
+	e.ended, e.recorded = "failure", `{"total_count":1,"jobs":[`+recordedJob+`]}`
+	e.says(41, recordedNotes)
+	e.wantAsked("first sync", 41)
+	e.wantTold("read", 41)
+}
+
 // Only GitHub's own message says that it gave up. Each job is read once, on a
 // server that starts and stops no machines.
 func TestJobNotTaken(t *testing.T) {
@@ -220,7 +250,7 @@ func TestJobNotTakenUnread(t *testing.T) {
 
 	e.advance(time.Minute) // or GitHub's run would look unchanged
 	e.job(2, 0, "")
-	e.fails(2, http.StatusNotFound)
+	e.fails(2, http.StatusBadGateway)
 	e.wantAsked("another job", 2)
 	e.says(2, notes(gaveUp))
 	e.advance(time.Minute)
@@ -229,27 +259,104 @@ func TestJobNotTakenUnread(t *testing.T) {
 }
 
 // A credential that may not read the messages costs one request an hour, not
-// one for each job, and uses up no tries.
+// one for each job, and uses up no tries. The Overview says it until a read works.
 func TestJobNotTakenRefused(t *testing.T) {
-	e := newNotTakenEnv(t)
-	for id := range int64(3) {
-		e.job(id+1, time.Duration(id+1)*time.Minute, "")
-		e.fails(id+1, http.StatusForbidden)
+	for _, status := range []int{http.StatusForbidden, http.StatusNotFound} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			e := newNotTakenEnv(t)
+			for id := range int64(2) {
+				e.job(id+1, time.Duration(id+1)*time.Minute, "")
+				e.fails(id+1, status)
+			}
+			e.wantRefused("not asked yet", false)
+			for hour := range 7 {
+				e.wantAsked(fmt.Sprint("hour ", hour), int64(hour%2+1)) // in turns
+				e.wantRefused("refused", true)
+				if st, err := e.st.JobGitHubStatus(t.Context()); err != nil || st.LastError != "" {
+					t.Fatalf("the sync itself is fine: %+v, %v", st, err)
+				}
+				e.advance(59 * time.Minute)
+				e.wantAsked("within the hour")
+				e.advance(time.Minute)
+			}
+			e.watch("acme/api")
+			e.wantRefused("not watched", false)
+			e.watch("acme/web")
+			e.says(1, notes(gaveUp))
+			e.says(2, notes(replaced))
+			e.wantAsked("allowed now", 2)
+			e.wantRefused("a read worked", false)
+			e.advance(time.Minute)
+			e.wantAsked("the other", 1)
+			e.wantTold("read at last", 1)
+		})
 	}
-	for hour := range 7 {
-		e.wantAsked(fmt.Sprint("hour ", hour), 1)
-		if st, err := e.st.JobGitHubStatus(t.Context()); err != nil || st.LastError != "" {
-			t.Fatalf("the sync itself is fine: %+v, %v", st, err)
+	t.Run("another credential", func(t *testing.T) {
+		e := newNotTakenEnv(t)
+		e.job(1, time.Minute, "")
+		e.fails(1, http.StatusForbidden)
+		e.wantAsked("refused", 1)
+		if err := e.st.PutSecret(t.Context(), store.SecretGitHubToken, "asa_TESTOTHER"); err != nil {
+			t.Fatal(err)
 		}
-		e.advance(59 * time.Minute)
-		e.wantAsked("within the hour")
+		e.wantRefused("not known of this one", false)
+		e.advance(2 * time.Minute)
+		e.job(2, 0, notes(gaveUp))
+		e.wantAsked("asked at once", 2)
+		e.wantRefused("it may", false)
+	})
+}
+
+// What passes is no refusal: GitHub's rate limit, an error of GitHub, and one
+// job whose messages are gone.
+func TestJobNotTakenNotRefused(t *testing.T) {
+	for name, c := range map[string]struct {
+		status int
+		header []string
+	}{
+		"rate limit": {http.StatusForbidden, []string{"Retry-After", "60"}},
+		"429":        {http.StatusTooManyRequests, nil},
+		"502":        {http.StatusBadGateway, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newNotTakenEnv(t)
+			e.job(1, time.Minute, "")
+			e.fails(1, c.status, c.header...)
+			e.wantAsked("fails", 1)
+			e.wantRefused("it passes", false)
+			e.says(1, notes(gaveUp))
+			e.advance(20 * time.Minute)
+			e.wantAsked("works again", 1)
+			e.wantTold("read", 1)
+			e.wantRefused("works", false)
+		})
+	}
+	t.Run("one job's are gone", func(t *testing.T) {
+		e := newNotTakenEnv(t)
+		e.job(1, time.Minute, notes(replaced))
+		e.job(2, 2*time.Minute, "")
+		e.fails(2, http.StatusNotFound)
+		e.wantAsked("both", 1, 2)
+		e.wantRefused("others can be read", false)
+	})
+	t.Run("the repository can't be read either", func(t *testing.T) {
+		e := newNotTakenEnv(t)
+		e.job(1, time.Minute, "")
+		e.fails(1, http.StatusBadGateway)
+		e.wantAsked("first", 1)
+		e.fails(1, http.StatusNotFound)
+		e.hidden = true
 		e.advance(time.Minute)
+		e.sync()
+		e.wantRefused("it says nothing about checks", false)
+	})
+}
+
+func (e *notTakenEnv) wantRefused(when string, want bool) {
+	e.t.Helper()
+	if st, err := e.srv.githubStatus(e.t.Context()); err != nil || st.ChecksRefused != want {
+		e.t.Errorf("%s: refused %v, want %v, %v", when, st.ChecksRefused, want, err)
 	}
-	for id := range int64(3) {
-		e.says(id+1, notes(gaveUp))
-	}
-	e.wantAsked("allowed now", 1, 2, 3)
-	e.wantTold("all of them", 1, 2, 3)
 }
 
 // When GitHub asks to wait, nothing more is asked and no try is used up.
