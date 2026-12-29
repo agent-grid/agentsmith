@@ -1,7 +1,7 @@
 name: CI
 
 # Ordinary CI runs on our self-hosted runners in the agentsmith-ci group.
-# Releases, Pages and manual benchmarks have their own runner selectors.
+# Only releases have a runner label of their own.
 # Docs-only pull requests skip the four heavy jobs. Main and manual runs use all jobs.
 # A daily run on main, at the quietest hour, race-tests SQLite too.
 #
