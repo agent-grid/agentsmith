@@ -1,0 +1,24 @@
+# Only the Go build inputs and embedded resources enter the context.
+**
+!go.mod
+!go.sum
+!cmd/agentsmith/*.go
+!cmd/cloud-bootstrap/*.go
+!cmd/cloud-bootstrap/internal/startup/*.go
+!internal/**/*.go
+!docs/embed.go
+!docs/diagrams/*.svg
+!web/*.go
+!web/static/**
+!web/cloud/**
+**/*_test.go
+**/testdata
+**/.env*
+**/.credentials*
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/config.json
+**/secrets
+**/*.db*

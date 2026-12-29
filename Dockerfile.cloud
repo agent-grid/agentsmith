@@ -1,0 +1,24 @@
+FROM golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download && go mod verify
+COPY . .
+RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -o /out/agentsmith ./cmd/agentsmith \
+    && CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -o /out/cloud-bootstrap ./cmd/cloud-bootstrap \
+    && install -d -m 0700 /out/data /out/tmp
+
+# One-shot, credential-free setup for a root-owned mount. No server binary.
+FROM scratch AS prepare
+COPY --from=build /out/cloud-bootstrap /cloud-bootstrap
+USER 0:0
+ENTRYPOINT ["/cloud-bootstrap", "prepare"]
+
+FROM scratch AS service
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=build /out/agentsmith /agentsmith
+COPY --from=build /out/cloud-bootstrap /cloud-bootstrap
+COPY --from=build --chown=65532:65532 /out/tmp /tmp
+COPY --from=build --chown=65532:65532 /out/data /var/lib/agentsmith-cloud
+USER 65532:65532
+EXPOSE 7878
+ENTRYPOINT ["/cloud-bootstrap"]

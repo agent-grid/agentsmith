@@ -63,8 +63,31 @@ func walkWindowsHandles(path string, identity windowsStateIdentity, options wind
 	if err != nil {
 		return nil, err
 	}
+	return walkWithParents(paths, identity, options, aboveHome)
+}
+
+// CheckUserDirectory checks an existing parent of per-user state. Use the
+// process account and this directory's ancestry only. No service identity,
+// agent configuration or machine home participates in this check.
+func CheckUserDirectory(path string) error {
+	user, err := windowsAgentSID()
+	if err != nil {
+		return err
+	}
+	paths, err := windowsPathComponents(path)
+	if err != nil {
+		return err
+	}
+	file, err := walkWithParents(paths, windowsStateIdentity{agent: user, owner: user}, windowsWalk{directory: true}, func(p string) bool { return p != paths[len(paths)-1] })
+	if err != nil {
+		return err
+	}
+	return file.Close()
+}
+
+func walkWithParents(paths []string, identity windowsStateIdentity, options windowsWalk, aboveHome func(string) bool) (*os.File, error) {
 	var parent *os.File
-	err = walkWindowsTrust(paths, identity.agent, func(part string, root bool) (windowsTrustEntry, error) {
+	err := walkWindowsTrust(paths, identity.agent, func(part string, root bool) (windowsTrustEntry, error) {
 		final := part == paths[len(paths)-1]
 		policy := windowsACLPolicy{agent: identity.agent, ancestor: aboveHome(part), private: final && options.private}
 		var child *os.File
