@@ -17,6 +17,7 @@ type unit struct {
 	home        string
 	dataDir     string
 	system      bool
+	accounts    func(serviceControl) error // of the services, right before a start; may be nil
 }
 
 func (u unit) args() []string {

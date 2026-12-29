@@ -27,7 +27,7 @@ The keeper only helps beside a dashboard that has the MCP tool `scaler_holds` an
 
 ## 1. The account
 
-Create an account for it on the management host, without administrator rights and without a login. It must not be the dashboard's or the agent's account. `service install` refuses the ones it can recognize: root, your own, one with a dashboard's or an agent's files in its home, one that their system service runs as. See for yourself that the account is in no administrator group (`id keeper`), and that it can't read the dashboard's data directory if that is somewhere else.
+Create an account for it on the management host, without administrator rights and without a login. It must not be the dashboard's or the agent's account. `service install` refuses the ones it can recognize: root, your own, one with a dashboard's or an agent's files in its home, one that their system service runs as. On Linux it asks systemd which accounts are in effect, also for the keeper's own service. It can't see what comes later: never install the dashboard or an agent under this account. See for yourself that the account is in no administrator group (`id keeper`), and that it can't read the dashboard's data directory if that is somewhere else.
 
 Its home directory must exist and belong to it: on macOS the service writes its log there, so `/var/empty` doesn't do. In that directory (mode `0700`) it needs these files, owned by it, mode `0600`:
 
@@ -37,7 +37,7 @@ Its home directory must exist and belong to it: on macOS the service writes its 
 
 ## 2. The outside alarm
 
-A keeper that is dead can't tell you. Use a service that expects a regular request and tells you when it stops coming, at a secret `https` address. The keeper sends one once a minute, and only while everything is in order; a request that is refused is sent again in the next good round. A grace time of ten minutes is a good start. The secret must be in the path or the query of the address, not after a `#`.
+A keeper that is dead can't tell you. Use a service that expects a regular request and tells you when it stops coming, at a secret `https` address. The keeper sends one once a minute, and only while everything is in order; a request that is refused is sent again in the next good round. A grace time of ten minutes is a good start. With more than 50 machines take twenty: after each start the keeper first looks at every shutdown time. The secret must be in the path or the query of the address, not after a `#`.
 
 ## 3. The list
 
@@ -64,7 +64,7 @@ A keeper that is dead can't tell you. Use a service that expects a regular reque
 ```
 
 - `hold_label` is always `stop-hold`; any other is refused.
-- While the keeper runs with `act`, nobody else edits the shutdown schedules of these machines: stop it before you change, turn off or delete one. Azure would lose an edit made in the moment between its read and its write.
+- While the keeper runs with `act`, nobody else edits the shutdown schedules of these machines: stop it before you change, turn off or delete one. Azure would lose an edit made in the moment between its read and its write. Only one that doesn't fit may be repaired beside it (`shutdown_unfit` below).
 - List **every** runner of a machine. Count them on the machine itself: a runner that is missing in this list and in the dashboard shows up nowhere as missing, and goes on taking jobs while its machine is "held".
 - A runner whose labels include GitHub's own (`self-hosted`, `Linux`, `X64`) can't be held, because GitHub doesn't let anyone take those off. Register it with GitHub's own `config.sh --no-default-labels --labels …`; `agentsmith runner add` can't do that.
 - Nobody else may use the hold label, also not to set a runner aside by hand: the keeper would put that runner back after 20 minutes. No workflow may ask for it, or for a runner group without a label: such jobs would still reach a held runner.
@@ -106,7 +106,7 @@ After a change of the switch, an organization, a sign-in or an address, or after
 
 ## 6. Switch it off
 
-A machine must not be left held, and labels must not come back while a stop is under way. So:
+A machine must not be left held, and labels must not come back while a stop is under way. The check has to fit for this, so first repair what it names, such as `shutdown_unfit` or the address of the alarm; both can be done while the keeper runs. So:
 
 1. Switch automatic stops off at the dashboard, so that it asks for no new hold.
 2. As the keeper's account run `agentsmith keeper check --online` until it ends with **exit 0** and says `Held now: none. Holds open for: none.` Anything else, also an error, means: wait, or look at what it names.
@@ -119,13 +119,19 @@ If a runner has only the hold label after that, don't set its labels by hand yet
 
 ## Taking a machine out of the list
 
-A hold can come at any moment, also between your look and your edit. So:
+**The last one:** the list can't be empty. Switch the keeper off instead (step 6), with the list as it is.
+
+A hold can come at any moment, also between your look and your edit. And a machine that the dashboard still starts needs somebody who moves its shutdown time on: with `guard_lead_s` it is not started otherwise. So the dashboard lets go of it first:
 
 1. Switch automatic stops off at the dashboard.
 2. As the keeper's account run `agentsmith keeper check --online` until it ends with **exit 0** and says `Held now: none. Holds open for: none.`
-3. Take the machine out of the list. Keep a copy of its entry.
-4. Wait a minute and check again as in step 2. If it names a held runner or a hold for a machine that is not in the list, put the entry back exactly as it was: the keeper then releases the machine. Begin at step 2.
-5. See that something else moves this machine's shutdown time on, or turn that off in Azure. Then switch automatic stops on again.
+3. Take the machine out of the scaler's settings at the dashboard, or set it aside there. From now on the dashboard neither stops nor starts it. If the dashboard refuses because a machine is being started, wait until that is over.
+4. Take the machine out of the keeper's list. Keep a copy of its entry.
+5. Wait a minute and check again as in step 2. If it names a held runner or a hold for a machine that is not in the list, put the entry back exactly as it was: the keeper then releases the machine. Begin at step 2.
+6. Now nobody moves this machine's shutdown time on: Azure turns it off at the time it has, also under a job. Let something else move it on if the machine is to stay on.
+7. Switch automatic stops on again.
+
+Leave the machine's schedule in Azure on as long as the dashboard has the machine in its settings and not set aside. With starts on and `guard_lead_s` set, the dashboard doesn't start a machine without a usable shutdown time, and doesn't let you switch stops on again while there is one. To have the dashboard start and stop the machine again, first put it back into the keeper's list, wait until the check ends with exit 0, and then change the settings of the dashboard.
 
 The keeper reports a held runner outside the list as `still_held`. With the machine's old entry back in the list it is released when its hold ends, or as `held_alone` below. A runner that was never in the list has to be put right by hand, with the care of the last paragraph of step 6 above.
 
@@ -143,10 +149,10 @@ One line when something begins, one when it is over.
 | `labels_changed` | a runner has labels that are neither normal nor the hold label alone | set the normal ones by hand, but only when the dashboard has no hold open for the machine and Azure has said for some minutes that it is running or deallocated, as at the end of step 6. After the dashboard was restored from a backup its list of holds can be empty while a stop is still under way |
 | `default_label` | a runner has a label that can't be taken off | register it again without default labels |
 | `not_listed`, `still_held` | something is held that is not in the list | `agentsmith keeper check --online` names the hold or the runner; put its machine back into the list |
-| `held_alone` | a machine is held and no hold explains it | nothing at first: it is released after 20 minutes, when Azure said for at least a minute that it is running or deallocated. One that is stopped but not deallocated waits for ever: start or deallocate it. After 25 minutes the outside alarm hears nothing more |
+| `held_alone` | a machine is held and no hold explains it | nothing at first: it is released after 20 minutes, when Azure said for at least a minute that it is running or deallocated. One that is stopped but not deallocated waits for ever: start or deallocate it. After 25 minutes the outside alarm hears nothing more, whatever changed in the list meanwhile |
 | `cloud_not_read` | the same, but Azure can't be read | look at the Azure sign-in |
 | `held_enough`, `hold_old` | a hold waits for its turn, or came too late | nothing |
-| `shutdown_unfit` | a VM has no daily shutdown in UTC, or it is off | stop the keeper, set it in Azure, start the keeper |
+| `shutdown_unfit` | a VM has no daily shutdown in UTC, or it is off | set it right in Azure, in one edit: daily, UTC, on. The keeper may go on running, because it never writes one that doesn't fit |
 | `shutdown_failed`, `write_failed` | a change was not confirmed; it is tried again | look when it stays |
 | `list_refused` | the list can't be used, nothing is changed | `agentsmith keeper check` says why |
 | `restart_needed` | the switch, the organization, a sign-in or an address changed | install the service again |

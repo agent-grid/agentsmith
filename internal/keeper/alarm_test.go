@@ -187,17 +187,35 @@ func TestNoPingWhileAWaitBeginsAgain(t *testing.T) {
 		"restart needed": func(w *world) { w.f.Act = false },
 		"nobody looked":  func(w *world) { w.advance(maxGap + time.Second) },
 		"the renewer":    func(w *world) { w.k.waits.again() },
+		// The list or GitHub leaves the runner out for one round. GitHub shows its
+		// label all the while, or says nothing of it: neither is good news.
+		"machine taken out": func(w *world) { w.f.Machines = w.f.Machines[:1] },
+		"runner taken out": func(w *world) {
+			m := w.f.Machines[1]
+			m.Runners = []Runner{{GitHubID: 900, Name: "other", Scope: "acme", Labels: []string{"linux"}}}
+			w.f.Machines = []Machine{w.f.Machines[0], m}
+		},
+		"another machine id": func(w *world) {
+			m := w.f.Machines[1]
+			m.ID = "m9"
+			w.f.Machines = []Machine{w.f.Machines[0], m}
+		},
+		"GitHub leaves it out": func(w *world) {
+			w.runners = slices.DeleteFunc(slices.Clone(w.runners), func(r ghRunner) bool { return r.ID == 21 })
+		},
 	} {
 		w := newWorld(t, true)
+		machines := w.f.Machines
 		w.put(21, "stop-hold")
 		w.power[w.f.Machines[1].AzureID] = "running"
 		last, longest := t0, time.Duration(0)
 		step := func(i int) {
 			before := w.pings
 			if disturb != nil && i%40 == 39 {
+				runners := w.runners
 				disturb(w)
 				w.round()
-				w.raw, w.loadErr, w.f.Act = "", nil, true
+				w.raw, w.loadErr, w.f.Act, w.f.Machines, w.runners = "", nil, true, machines, runners
 				w.setHolds()
 			} else {
 				w.round()
@@ -222,8 +240,8 @@ func TestNoPingWhileAWaitBeginsAgain(t *testing.T) {
 			}
 			continue
 		}
-		if len(w.puts()) != 0 || w.clock().Sub(last) < 23*time.Minute {
-			t.Errorf("%s: %v, the last ping %s ago", name, w.puts(), w.clock().Sub(last))
+		if after := last.Sub(t0); len(w.puts()) != 0 || after < 23*time.Minute || after >= 25*time.Minute {
+			t.Errorf("%s: %v, the last ping after %s", name, w.puts(), after)
 		}
 		disturb = nil
 		for i := range 4 * 22 {
@@ -231,6 +249,43 @@ func TestNoPingWhileAWaitBeginsAgain(t *testing.T) {
 		}
 		if len(w.puts()) != 1 || w.clock().Sub(last) > 2*time.Minute {
 			t.Errorf("%s, then quiet: %v, the last ping %s ago", name, w.puts(), w.clock().Sub(last))
+		}
+	}
+}
+
+// What the alarm remembers of a held runner ends with a hold that explains it, or
+// when neither GitHub nor the list has the runner any more. It begins when the
+// label is seen, also on a runner that the list doesn't have yet.
+func TestWhatTheAlarmRemembers(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		first, then func(*world) // at the start, and after 15 minutes
+		pings       bool         // at the end, after 30
+	}{
+		"then a hold explains it": {func(*world) {}, func(w *world) { w.setHolds(holdOf(w.f.Machines[1], 1, PhaseStopSent)) }, true},
+		"then it is gone": {func(*world) {}, func(w *world) {
+			w.f.Machines = w.f.Machines[:1]
+			w.runners = slices.DeleteFunc(slices.Clone(w.runners), func(r ghRunner) bool { return r.ID == 21 })
+		}, true},
+		"listed late": {func(w *world) { w.f.Machines = w.f.Machines[:1] }, func(w *world) { w.f = testFile(t); w.f.Act = true }, false},
+	} {
+		w := newWorld(t, true)
+		w.put(21, "stop-hold")
+		w.power[w.f.Machines[1].AzureID] = "running"
+		c.first(w)
+		before := 0
+		for i := range 4 * 30 {
+			if i == 4*15 {
+				c.then(w)
+			}
+			if i == 4*28 {
+				before = w.pings
+			}
+			w.round()
+			w.advance(15 * time.Second)
+		}
+		if (w.pings > before) != c.pings {
+			t.Errorf("%s: %d pings in the last two minutes, %v", name, w.pings-before, w.k.said)
 		}
 	}
 }

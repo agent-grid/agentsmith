@@ -61,9 +61,10 @@ type keeper struct {
 	alarm *alarm
 
 	lastLook time.Time
-	// lost is since when a machine is held and no hold explains it, by machine_id.
-	// Unlike a wait nothing begins it again, so the outside alarm can count on it.
-	lost   map[string]time.Time
+	// lost is since when a runner is held and no hold explains it, by its id.
+	// Unlike a wait nothing begins it again, also no change of the list, so the
+	// outside alarm can count on it.
+	lost   map[int64]time.Time
 	failed map[int64]time.Time // by runner: the last try to write, when it failed
 	said   []Report
 }
@@ -203,6 +204,7 @@ func (k *keeper) round(ctx context.Context) bool {
 	both.Wait()
 	k.look()
 	if listErr != nil {
+		all = nil
 		k.tell("runners not read", "error", listErr)
 		reports = append(reports, Report{"", GitHubFailed})
 	} else {
@@ -231,7 +233,7 @@ func (k *keeper) round(ctx context.Context) bool {
 			reports = append(reports, r)
 		}
 	}
-	explained := k.explained(in)
+	explained := k.explained(in, all)
 	loose, settled := unsettled(in, d)
 	for _, r := range loose {
 		if !slices.Contains(reports, r) {
@@ -262,29 +264,39 @@ func (c *common) ask(ctx context.Context, in *Input) {
 	in.Now = c.now()
 }
 
-// explained reports whether no machine is held for too long without a hold that
-// explains it. While the server is silent nothing does.
-func (k *keeper) explained(in Input) bool {
-	if k.lost == nil {
-		k.lost = map[string]time.Time{}
-	}
-	maps.DeleteFunc(k.lost, func(id string, _ time.Time) bool {
-		return !slices.ContainsFunc(in.File.Machines, func(m Machine) bool { return m.ID == id })
-	})
-	ok := true
-	for _, m := range in.File.Machines {
-		if v := in.File.view(m, in.Seen[m.ID]); v.read {
-			if !v.taken || in.asks(m.ID) {
-				delete(k.lost, m.ID)
-			} else if k.lost[m.ID].IsZero() {
-				k.lost[m.ID] = in.Now
+// explained reports whether no runner is held for too long without a hold that
+// explains it. While the server is silent nothing does. What counts is what
+// GitHub shows (all, nil when it wasn't read), whatever the list says of it.
+func (k *keeper) explained(in Input, all map[int64]Runner) bool {
+	if all != nil {
+		of := map[int64]string{}
+		for _, m := range in.File.Machines {
+			for _, r := range m.Runners {
+				of[r.GitHubID] = m.ID
 			}
 		}
-		if since, lost := k.lost[m.ID]; lost && elapsed(since, k.now()) >= overdue {
-			ok = false
+		maps.DeleteFunc(k.lost, func(id int64, _ time.Time) bool {
+			r, seen := all[id]
+			if !seen { // GitHub may have left it out: only one that nobody lists is gone
+				return of[id] == ""
+			}
+			return !in.File.marked(r) || in.asks(of[id])
+		})
+		for id, r := range all {
+			if in.File.marked(r) && !in.asks(of[id]) && k.lost[id].IsZero() {
+				if k.lost == nil {
+					k.lost = map[int64]time.Time{}
+				}
+				k.lost[id] = in.Now
+			}
 		}
 	}
-	return ok
+	for _, since := range k.lost {
+		if elapsed(since, k.now()) >= overdue {
+			return false
+		}
+	}
+	return true
 }
 
 // look notes that somebody looks right now. After a long time in which nobody
@@ -572,10 +584,12 @@ func (k *keeper) online(ctx context.Context) (found, error) {
 			add("machine %s: Azure has no daily shutdown in UTC for it, or it is off", m.ID)
 		}
 		ctx, cancel = context.WithTimeout(whole, k.limits.cloud)
-		_, err = k.power(ctx, m.AzureID)
+		power, err := k.power(ctx, m.AzureID)
 		cancel()
 		if err != nil {
 			return found{}, fmt.Errorf("whether machine %s is on can't be read: %w", m.ID, err)
+		} else if power == cloudUnknown {
+			add("machine %s: Azure doesn't say whether it is on", m.ID)
 		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, k.limits.round)

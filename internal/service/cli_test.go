@@ -67,6 +67,9 @@ func TestServiceReinstallAndIdempotentUninstall(t *testing.T) {
 				if !reflect.DeepEqual(calls, want) {
 					t.Fatalf("uninstall calls = %v, want %v", calls, want)
 				}
+				if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("uninstall kept the definition")
+				}
 				if err := os.WriteFile(path, []byte("left over"), 0644); err != nil {
 					t.Fatal(err)
 				}
@@ -207,19 +210,9 @@ func TestKeeperNeedsItsOwnAccount(t *testing.T) {
 		}
 	}
 
-	ids := map[string]string{"keeper": "501", "Alias": "501", "runner": "502"}
-	lookup := func(name string) (*user.User, error) {
-		if uid := ids[name]; uid != "" {
-			return &user.User{Username: name, Uid: uid}, nil
-		}
-		return nil, errors.New("unknown")
-	}
 	for name, c := range map[string]struct {
 		uid, sudo string
 		file      string // in the account's home
-		role      string // of a system unit
-		runsAs    string
-		dropIn    string
 		good      bool
 	}{
 		"own":                          {uid: "501", sudo: "500", good: true},
@@ -230,41 +223,131 @@ func TestKeeperNeedsItsOwnAccount(t *testing.T) {
 		"has its database":             {uid: "501", sudo: "500", file: "server/agentsmith.db"},
 		"has an agent":                 {uid: "501", sudo: "500", file: "agent.json"},
 		"another file":                 {uid: "501", sudo: "500", file: "logs/keeper.log", good: true},
-		"runs the dashboard":           {uid: "501", sudo: "500", role: "server", runsAs: "keeper"},
-		"runs the agent, by an alias":  {uid: "501", sudo: "500", role: "agent", runsAs: "Alias"},
-		"runs it, by number":           {uid: "501", sudo: "500", role: "agent", runsAs: "501"},
-		"another one runs it":          {uid: "501", sudo: "500", role: "agent", runsAs: "runner", good: true},
-		"an unknown one runs it":       {uid: "501", sudo: "500", role: "agent", runsAs: "nobody-knows"},
-		"a drop-in names it":           {uid: "501", sudo: "500", role: "agent", runsAs: "runner", dropIn: "[Service]\nUser = Alias\n"},
-		"a drop-in for something else": {uid: "501", sudo: "500", role: "agent", runsAs: "runner", dropIn: "[Service]\nNice=5\n", good: true},
 	} {
 		home := t.TempDir()
 		if c.file != "" {
 			path := filepath.Join(home, ".agentsmith", c.file)
-			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(path, nil, 0o600); err != nil {
+			if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, nil, 0o600)); err != nil {
 				t.Fatal(err)
 			}
 		}
-		u := unit{role: c.role, system: true, account: c.runsAs, binary: "/opt/agentsmith", accountHome: "/home/x", home: "/home/x/.agentsmith", dataDir: "/data"}
-		for kind, data := range map[string][]byte{"systemd": renderSystemd(u), "launchd": renderPlist(u)} {
-			path := filepath.Join(home, "unit")
-			if c.role != "" {
-				if err := os.WriteFile(path, data, 0o600); err != nil {
+		if err := keeperAlone(&user.User{Username: "keeper", Uid: c.uid, HomeDir: home}, c.sudo); (err == nil) != c.good {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		return
+	}
+	// The command itself asks. As anybody but root it can touch no system service.
+	for args, want := range map[string]string{
+		"install keeper --user keeper": "run this as root", "status keeper": "run this as root", "uninstall keeper": "run this as root",
+		"install keeper --user keeper --data-dir /data": "usage:",
+	} {
+		if err := Main(strings.Fields(args)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", args, err)
+		}
+	}
+}
+
+func fakeLookup(name string) (*user.User, error) {
+	if uid := map[string]string{"keeper": "501", "Alias": "501", "runner": "502"}[name]; uid != "" {
+		return &user.User{Username: name, Uid: uid}, nil
+	}
+	return nil, errors.New("unknown")
+}
+
+// Which account a service has is what systemd says after it read all
+// definitions, not what one file says. When it doesn't fit, nothing is started
+// and the definition of before is back.
+func TestKeeperAccountInEffect(t *testing.T) {
+	target := &user.User{Username: "keeper", Uid: "501"}
+	const absent = "LoadState=not-found\nUser=\n"
+	loaded := func(user string) string { return "LoadState=loaded\nUser=" + user + "\n" }
+	for name, c := range map[string]struct {
+		keeper, server, agent string
+		good                  bool
+	}{
+		"alone on the host":          {loaded("keeper"), absent, absent, true},
+		"beside others":              {loaded("keeper"), loaded("runner"), loaded("502"), true},
+		"the agent runs as root":     {loaded("keeper"), absent, loaded(""), true},
+		"by its number":              {loaded("501"), absent, absent, true},
+		"the keeper has another one": {loaded("runner"), absent, absent, false},
+		"the keeper has root":        {loaded(""), absent, absent, false},
+		"the keeper isn't loaded":    {absent, absent, absent, false},
+		"the dashboard runs as it":   {loaded("keeper"), loaded("keeper"), absent, false},
+		"the agent, by an alias":     {loaded("keeper"), absent, loaded("Alias"), false},
+		"the agent, by number":       {loaded("keeper"), absent, loaded("0501"), false},
+		"the agent has an unknown":   {loaded("keeper"), absent, loaded("nobody-knows"), false},
+		"the agent's can't be read":  {loaded("keeper"), absent, "LoadState=bad-setting\nUser=\n", false},
+		"systemd says nothing of it": {loaded("keeper"), "", absent, false},
+		"systemd doesn't answer":     {loaded("keeper"), "fail", absent, false},
+	} {
+		for _, previous := range []string{"", "old definition"} {
+			path := filepath.Join(t.TempDir(), "unit")
+			if previous != "" {
+				if err := os.WriteFile(path, []byte(previous), 0o644); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if c.dropIn != "" {
-				if err := errors.Join(os.MkdirAll(path+".d", 0o700), os.WriteFile(filepath.Join(path+".d", "x.conf"), []byte(c.dropIn), 0o600)); err != nil {
-					t.Fatal(err)
+			var calls []string
+			ctl := func(args ...string) ([]byte, error) {
+				if args[0] != "show" {
+					calls = append(calls, args[0])
+					return nil, nil
 				}
+				if len(calls) != 1 {
+					t.Errorf("%s: asked after %v, not right after the reload", name, calls)
+				}
+				says := map[string]string{"agentsmith-keeper.service": c.keeper, "agentsmith-server.service": c.server, "agentsmith-agent.service": c.agent}[args[len(args)-1]]
+				if says == "fail" {
+					return nil, errors.New("fixture")
+				}
+				return []byte(says), nil
 			}
-			err := keeperAlone(&user.User{Username: "keeper", Uid: c.uid, HomeDir: home}, c.sudo, []string{path}, lookup)
-			if (err == nil) != c.good {
-				t.Errorf("%s, %s: %v", name, kind, err)
+			u := unit{role: "keeper", system: true, account: "keeper", binary: "/opt/agentsmith", accounts: systemdAccounts(target, fakeLookup)}
+			err := applySystemd(ctl, "install", path, u, io.Discard)
+			data, _ := os.ReadFile(path)
+			want, is := []string{"daemon-reload", "enable", "restart"}, string(renderSystemd(u))
+			if !c.good {
+				want, is = []string{"daemon-reload", "daemon-reload"}, previous
 			}
+			if (err == nil) != c.good || !reflect.DeepEqual(calls, want) || string(data) != is {
+				t.Errorf("%s, before %q: %v, %v, %q", name, previous, err, calls, data)
+			}
+		}
+	}
+}
+
+func TestKeeperAccountLaunchd(t *testing.T) {
+	target := &user.User{Username: "keeper", Uid: "501"}
+	for name, c := range map[string]struct {
+		role, says string
+		good       bool
+	}{
+		"alone":              {"", "", true},
+		"another one":        {"agent", "runner\n", true},
+		"the dashboard":      {"server", "keeper\n", false},
+		"the agent":          {"agent", "keeper\n", false},
+		"by an alias":        {"agent", "Alias\n", false},
+		"by number":          {"agent", "501\n", false},
+		"unknown":            {"agent", "nobody-knows\n", false},
+		"names none, or bad": {"agent", "", false},
+	} {
+		dir := t.TempDir()
+		if c.role != "" {
+			if err := os.WriteFile(filepath.Join(dir, "dev.agentsmith."+c.role+".plist"), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		err := launchdAccounts(dir, target, fakeLookup)(func(args ...string) ([]byte, error) {
+			if c.says == "" {
+				return nil, errors.New("fixture")
+			}
+			return []byte(c.says), nil
+		})
+		if (err == nil) != c.good {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }

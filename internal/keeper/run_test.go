@@ -1418,6 +1418,11 @@ func TestOnlineCheckTriesEverything(t *testing.T) {
 		t.Errorf("no power state: %v", err)
 	}
 	w = newWorld(t, false)
+	w.power[w.f.Machines[1].AzureID] = "unknown"
+	if seen, err := w.online(); err != nil || len(seen.problems) != 1 || !strings.Contains(seen.problems[0], "m2") {
+		t.Errorf("Azure doesn't know: %v %v", seen.problems, err)
+	}
+	w = newWorld(t, false)
 	if err := os.WriteFile(w.k.alarm.file, []byte("http://alarm.example.com/FAKE-ID"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1435,8 +1440,13 @@ func TestOnlineCheckTriesEverything(t *testing.T) {
 		}
 	}
 	w.holds.(*Holds).LastDecisionAt = t0.Add(10*time.Second - maxDecisionAge)
+	power := w.k.power
+	w.k.power = func(ctx context.Context, id string) (string, error) {
+		w.before("power")
+		return power(ctx, id)
+	}
 	seen, err := w.online()
-	if err != nil || seen.deciding || order[len(order)-1] != "GET /orgs/acme/actions/runners" || slices.Index(order, "POST /mcp") < 2 {
+	if err != nil || seen.deciding || order[len(order)-1] != "GET /orgs/acme/actions/runners" || slices.Index(order, "POST /mcp") != 4 || slices.Contains(order[4:], "power") {
 		t.Errorf("%+v %v %v", seen, err, order)
 	}
 }
