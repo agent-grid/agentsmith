@@ -72,7 +72,8 @@ const local = new Map();
 globalThis.localStorage = { getItem: k => local.get(k), setItem: (k, v) => local.set(k, v), removeItem: k => local.delete(k) };
 const ctx = { query: new URLSearchParams("window=24h"), params: {}, reload() {}, repaint() {}, setQuery() {} };
 const d = await ov.load(ctx);
-const a = { code: "guard_ends", severity: "critical", text: "Azure turns off 2 machines (build-1, build-2), from 13:00 UTC on" };
+const a = { code: "guard_ends", severity: "critical", since: "2026-01-02T12:00:00Z", text: "Azure turns off 2 machines, from 13:00 UTC on",
+  machines: [{ id: "m1", name: "build-1" }, { id: "m2", name: "build-2" }] };
 let text;
 function show(alert) {
   ctx.main = new Node("main");
@@ -85,11 +86,15 @@ function show(alert) {
 }
 show(a).listeners.click[0]();
 console.log(show(a) ? "visible" : "dismissed");
-console.log(show({ ...a, text: "Azure turns off 3 machines (build-1, build-2, build-3), from 13:00 UTC on" }) ? "visible" : "dismissed");
+console.log(show({ ...a, text: a.text + " Last read at 12:50 UTC.", machines: [...a.machines].reverse() }) ? "visible" : "dismissed");
+console.log(show({ ...a, machines: [...a.machines, { id: "m3", name: "build-3" }] }) ? "visible" : "dismissed");
+console.log(show({ ...a, since: "2026-01-02T15:00:00Z" }) ? "visible" : "dismissed");
 console.log(text.includes("Several machines to be turned off by Azure soon"));
+show({ ...a, due_at: new Date(Date.now() - 60000).toISOString() });
+console.log(text.includes("Several machines turned off by Azure, or due to be"), text.includes("Azure soon"));
 process.exit(0);`)
-	if got != "dismissed\nvisible\ntrue" {
-		t.Errorf("same, another machine, words: %q", got)
+	if got != "dismissed\ndismissed\nvisible\nvisible\ntrue\ntrue false" {
+		t.Errorf("same, another text, another machine, the next outage, words: %q", got)
 	}
 }
 

@@ -295,7 +295,7 @@ func TestBurstOneWayOut(t *testing.T) {
 		"burst/azure internal/server/burst.go":             {"Config", "DefaultVMSize"},
 		"burst/ghrunners internal/server/burst_clients.go": {"New"},
 		"azurepower internal/server/scaler_azure.go": {"Config", "New", "VM", "Error", "Power", "Running", "Starting", "Stopping", "Deallocated", "Stopped", "Unknown",
-			"CodeCredential", "CodeForbidden", "CodeNotFound", "CodeInvalid", "CodeUnavailable", "CodeLocked",
+			"CodeCredential", "CodeForbidden", "CodeNotFound", "CodeInvalid", "CodeUnavailable", "CodeRateLimited", "CodeLocked",
 			"StopAnswer", "OperationState", "OperationSucceeded", "OperationFailed", "OperationOpen", // what became of one stop
 			"Schedule"}, // the answer of a read: when Azure itself turns a VM off
 	}

@@ -19,6 +19,9 @@ func (l *liveFixture) alerts() []string {
 	l.t.Helper()
 	out := []string{}
 	for _, a := range l.read().Alerts {
+		if a.Code == "guard_watch" {
+			continue // on the settings card only
+		}
 		out = append(out, strings.TrimSpace(a.Code+" "+map[string]string{l.id[0]: "1", l.id[1]: "2"}[a.MachineID]))
 		if a.Text == "" || a.Severity == "" || (a.MachineID != "") != (a.Machine != "") {
 			l.t.Errorf("alert %+v", a)
@@ -40,6 +43,12 @@ func (l *liveFixture) alerts() []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// warnings is the alerts on the settings card, without the note on the watch.
+func (l *liveFixture) warnings() []api.ScalerAlert {
+	l.t.Helper()
+	return slices.DeleteFunc(l.read().Alerts, func(a api.ScalerAlert) bool { return a.Code == "guard_watch" })
 }
 
 func (l *liveFixture) wantAlerts(want ...string) {
@@ -71,7 +80,8 @@ func TestScalerAlerts(t *testing.T) {
 		"no guard": {waiting, func(l *liveFixture) {
 			l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.GuardLeadS = 3600 })
 			l.az.set(func() { l.az.fail["schedule"] = &azureError{Code: "forbidden", Definite: true} })
-		}, 14, []string{"cant_read 1", "cant_read 2"}},
+			l.e.srv.readGuards(l.t.Context()) // the loop has begun
+		}, 14, []string{"guard_unread"}},
 		"never idle":       {waiting, func(l *liveFixture) { l.on(1); l.down[1] = true; l.az.power(1, vmRunning) }, 15, []string{"cant_read 2", "start_slow 1"}},
 		"limit":            {waiting, func(l *liveFixture) { l.limit(0.001) }, 2, []string{"limit_reached"}},
 		"certificate ends": {waiting, func(l *liveFixture) { l.az.set(func() { l.az.ends = l.e.now().Add(13 * 24 * time.Hour) }) }, 1, []string{"certificate"}},
@@ -121,7 +131,7 @@ func TestScalerLastOnBudget(t *testing.T) {
 		t.Errorf("refusal %q", got)
 	}
 	const requires = "acme/web: linux, self-hosted, size-s"
-	for _, a := range l.read().Alerts {
+	for _, a := range l.warnings() {
 		if a.DayStart == nil || !a.DayStart.Equal(midnight.Add(-24*time.Hour)) {
 			t.Errorf("budget day %v", a.DayStart)
 		}
@@ -198,7 +208,7 @@ func TestScalerLastOnBudgetUnknownLabels(t *testing.T) {
 			l.minute()
 		}
 		l.wantAlerts("last_on_budget 1")
-		for _, a := range l.read().Alerts {
+		for _, a := range l.warnings() {
 			if !strings.Contains(a.Text, "acme/web (labels unknown)") || strings.Contains(a.Text, "these labels") {
 				t.Errorf("alert %q", a.Text)
 			}

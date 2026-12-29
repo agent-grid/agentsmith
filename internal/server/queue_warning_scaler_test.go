@@ -70,8 +70,8 @@ func TestScalerWarnsSteadilyWhileTheQueueReadIsPaused(t *testing.T) {
 			want = append(want, "queue_not_read")
 		}
 		l.wantAlerts(want...)
-		if len(want) > 0 && len(l.read().Alerts) == 1 {
-			if a := l.read().Alerts[0]; !strings.Contains(a.Text, "the queue read is paused. It holds back 1 machine.") || strings.Contains(a.Text, "could not be read for") || a.Since == nil || a.Since.Sub(began) > 2*time.Minute {
+		if len(want) > 0 && len(l.warnings()) == 1 {
+			if a := l.warnings()[0]; !strings.Contains(a.Text, "the queue read is paused. It holds back 1 machine.") || strings.Contains(a.Text, "could not be read for") || a.Since == nil || a.Since.Sub(began) > 2*time.Minute {
 				t.Errorf("minute %d: alert %+v", i+1, a)
 			}
 		}
@@ -105,8 +105,8 @@ func TestAHeldStartIsSaidAtOnceWhileReadsFail(t *testing.T) {
 	if a, n := l.refusedRow("jobs_stale"); n != 1 || a.Action != "start" || len(a.Takes) != 1 || len(a.Demand) != 1 || a.Takes[0] != a.Demand[0] {
 		t.Errorf("want a single held start for the waiting job, got %d, %+v", n, a)
 	}
-	if len(st.Alerts) == 1 {
-		if a := st.Alerts[0]; !strings.Contains(a.Text, "It holds back 1 machine.") || !strings.Contains(a.Text, "GitHub could not be read for acme/web.") {
+	if w := l.warnings(); len(w) == 1 {
+		if a := w[0]; !strings.Contains(a.Text, "It holds back 1 machine.") || !strings.Contains(a.Text, "GitHub could not be read for acme/web.") {
 			t.Errorf("alert %+v; want the held machines and the repository", a)
 		}
 	}
