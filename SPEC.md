@@ -2783,7 +2783,7 @@ A test reads the codes from the source and fails when one has no level. A critic
 
 #### The list
 
-`/etc/agentsmith/keeper.json`, on macOS `/Library/Application Support/agentsmith/keeper.json`. Only an administrator writes it: the root rule of `provision.json` (§3.5) is checked before every read, and no flag or variable names another file. Without the file the keeper is off. A file that breaks the root rule, is over 1 MiB, has an unknown field, a field twice or not in lower case, or a machine, cloud id or runner twice is refused as a whole, and nothing is touched.
+`/etc/agentsmith/keeper.json`, on macOS `/Library/Application Support/agentsmith/keeper.json`. Only an administrator writes it: the root rule of `provision.json` (§3.5) is checked before every read, and no flag or variable names another file. Without the file the keeper is off. A file that breaks the root rule, is over 1 MiB, has an unknown field, a field twice or in another writing, text that is not UTF-8, or a machine, cloud id or runner twice is refused as a whole, and nothing is touched.
 
 ```json
 {"hold_label": "stop-hold", "max_held": 1, "lead_s": 7200,
@@ -2808,6 +2808,7 @@ The same object also has the switch and the connection:
 - `github.vault_key_id`: one version of one key, so nobody can swap the key behind it.
 - `azure`: the keeper's own app registration and certificate, shared with nothing that can start or stop a machine.
 
+- `hold_label`: only for the keeper. A job that asks for it would reach held runners, so no workflow may name it.
 - `max_held`: the most machines held at once, whatever the server asks (1 to 200).
 - `lead_s`: how far ahead the shutdown time is moved (5400 to 43200).
 - `machines`: at most 200, each with **every** runner (at most 50) it has and that runner's exact normal labels. `scope` is an organization, the same one for all.
@@ -2824,24 +2825,24 @@ Each round compares the server's holds (`scaler_holds`) with what GitHub shows o
 | `hold` | some held, some normal | goes on with the normal ones |
 | `hold` | anything else on one runner | nothing more; `labels_changed` |
 | `hold`, asked for over 15 minutes ago by the server's or the keeper's clock | normal | nothing; `hold_old`. The server sends no stop under it any more |
-| `hold`, `max_held` machines are held | normal | waits; `held_enough`. The oldest hold goes first. A machine whose runners could not be read counts as held |
-| `stop_sent` | any | nothing, whatever its age |
+| `hold`, `max_held` machines are held | normal | waits; `held_enough`. The oldest hold goes first. A machine counts as held when any runner on it has the hold label, in the file or not, or its runners could not be read; so does each held runner of no listed machine |
+| `stop_sent` | any, also not read | nothing and no report, whatever its age |
 | `release` | held or partly held | puts the normal labels back, each round until GitHub shows them. A runner with other labels stays as it is; `labels_changed` |
 | `hold` | a runner is gone, has another name or is one too many | nothing; `roster_differs` |
 | `release` | the same | the runners of the file that are there and held go back to normal; `roster_differs`. One that is gone must not keep the others |
 | any, but the hold has other runners or labels than the file, or a hold of another machine has a runner of this one | any | nothing; `roster_differs` |
-| any | the list was not read | nothing; `not_read` |
+| any other, or none | the runners were not read | nothing; `not_read` |
 | for a machine that is not in the file | | nothing; `not_listed` |
 | none, or the server is silent | held | "Held alone" |
 
 **Silent or in disagreement.** Two different things:
 
 - The server is **silent** when there is no answer, or one that is not `complete`, or whose `as_of` is over 60 seconds from the keeper's clock, before or after (`no_answer`). No hold is set or released by it, and "Held alone" goes on.
-- An answer that is whole and recent but does not fit, says that the server is there and may be stopping a machine: an unknown phase, two holds for a machine, an `id` that is no number, a `since` that is missing or after `as_of` (`bad_answer`), or another `hold_label` than the file's (`hold_label`). Nothing is written, and every wait of "Held alone" begins again.
+- An answer that is whole and recent but does not fit, says that the server is there and may be stopping a machine: an unknown phase, no list of holds, two holds for a machine, an `id` that is no number, a `since` that is missing or after `as_of` (`bad_answer`), or another `hold_label` than the file's (`hold_label`). Nothing is written, and every wait of "Held alone" begins again.
 
 **Held alone.** A machine can be held while no hold explains it: the server was restored from a backup, or it is silent. A stop may still be under way, since the server sends one up to 15 minutes after its hold was asked for, and it can be alive while the keeper does not reach it. So the labels of the file go back only when all of this holds:
 
-- for 20 minutes no answer named a hold for the machine, or a runner of it in the hold of another one, and none was in disagreement. The wait belongs to the entry in the file: another VM, runner or label under the same `machine_id` begins it again;
+- for 20 minutes no answer named a hold for the machine, or a runner of it in the hold of another one, and none was in disagreement. The wait belongs to the entry in the file: another VM, runner, normal label or hold label begins it again;
 - Azure has said `running`, or `deallocated`, and the same in every read, for at least a minute. `stopping`, `starting`, `stopped` or a failed read begins that minute again; a round that could not read GitHub does not (`cloud_not_read` once the 20 minutes are over and Azure can't be read);
 - the runner has exactly the hold label.
 
@@ -4728,10 +4729,10 @@ agentsmith version [--features]
 | 0 | OK (also `-h`; under `--json`, help goes to stderr) |
 | 1 | Any other failure |
 | 2 | Usage: unknown command or flag, a missing, conflicting or out-of-range argument, a secret that is missing, offered on a terminal or in a non-private file, or an existing `--password-file` path. Nothing was changed |
-| 3 | Not configured: no enrollment in `agent.json`, or no `server.json` / data dir. Run `join` or `server init` |
+| 3 | Not configured: no enrollment in `agent.json`, or no `server.json` / data dir. Run `join` or `server init`. `keeper`: there is no list (§3.12) |
 | 4 | The dashboard server could not be reached (`join`, `status`) |
 | 5 | The server refused the join token (401/403 on enroll) |
-| 6 | `doctor` / `server doctor`: at least one check is `fail` |
+| 6 | `doctor` / `server doctor`: at least one check is `fail`. `keeper`: its list was refused (§3.12) |
 | 7 | `up` (design, §4.2): the request expired, or the server forgot it (a restart) before approval. `up` also uses 5 for a denied request |
 | 8 | `service uninstall agent` on Windows (§3.6, File protections): the agent is uninstalled, with one leftover, the removed account's profile, which Windows holds until a restart. Restart, then run it once more |
 

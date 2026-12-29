@@ -2,8 +2,8 @@ package keeper
 
 import (
 	"cmp"
+	"encoding/json"
 	"maps"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -67,6 +67,9 @@ func (h *Holds) recent(now time.Time) bool {
 // understood reports whether every hold says something this version knows. A
 // server that says anything else is not silent: it may be about to stop a machine.
 func (h *Holds) understood() bool {
+	if h.Holds == nil {
+		return false // no list is not an empty one
+	}
 	machines, numbers := map[string]bool{}, map[int64]bool{}
 	for _, x := range h.Holds {
 		n := x.number()
@@ -120,7 +123,10 @@ type Input struct {
 	Holds *Holds              // nil without an answer
 	Unfit bool                // there was one, in a form that can't be read
 	Seen  map[string][]Runner // by machine: what GitHub shows. No entry, or nil: not read
-	Power map[string]string   // by machine: the cloud's word, read this round. "" is not known
+	// Strays is how many other runners have our hold label: their machine was
+	// taken out of the file too early.
+	Strays int
+	Power  map[string]string // by machine: the cloud's word, read this round. "" is not known
 	// Now is time.Now() as it is: with its monotonic reading the waits below
 	// don't end early when somebody sets the clock.
 	Now time.Time
@@ -131,20 +137,38 @@ type Input struct {
 
 // Alone is the wait of a held machine that no hold explains.
 type Alone struct {
-	// Machine is what waited. Another VM or other runners under the same
-	// machine_id wait for themselves.
-	Machine Machine
-	Since   time.Time
+	// For is what waited (File.waitKey). Anything else under the same
+	// machine_id waits for itself.
+	For   string
+	Since time.Time
 	// Power is running or deallocated and what every read since PowerSince
 	// said, or "".
 	Power      string
 	PowerSince time.Time
 }
 
+// waitKey names all that a wait is about: which runners get which labels back in
+// place of which, on which VM. The order of runners and labels says nothing.
+func (f File) waitKey(m Machine) string {
+	runners := slices.Clone(m.Runners)
+	for i, r := range runners {
+		runners[i].Scope = strings.ToLower(r.Scope)
+		runners[i].Labels = slices.Sorted(maps.Keys(labelSet(r.Labels)))
+	}
+	slices.SortFunc(runners, func(a, b Runner) int {
+		return cmp.Or(cmp.Compare(a.Scope, b.Scope), cmp.Compare(a.GitHubID, b.GitHubID))
+	})
+	key, err := json.Marshal([]any{f.HoldLabel, m.ID, strings.ToLower(m.AzureID), runners})
+	if err != nil {
+		panic(err) // strings and numbers only
+	}
+	return string(key)
+}
+
 // next is the wait after one more read of the cloud.
-func (a Alone) next(m Machine, power string, now time.Time) Alone {
-	if a.Since.IsZero() || !reflect.DeepEqual(a.Machine, m) {
-		a = Alone{Machine: m, Since: now}
+func (a Alone) next(key, power string, now time.Time) Alone {
+	if a.Since.IsZero() || a.For != key {
+		a = Alone{For: key, Since: now}
 	}
 	switch {
 	case power != cloudRunning && power != cloudDeallocated:
@@ -169,7 +193,7 @@ type Decision struct {
 type view struct {
 	read    bool
 	differs bool // a runner is gone, has another name, or is one too many
-	taken   bool // a runner has our hold label, whatever its name
+	taken   bool // a runner has our hold label, also one that is not in the file
 	// Runners of the file by index, by their labels. One in neither is normal
 	// or gone.
 	held, other []int
@@ -177,20 +201,19 @@ type view struct {
 }
 
 func (f File) view(m Machine, seen []Runner) view {
-	v := view{read: seen != nil, differs: len(seen) != len(m.Runners)}
+	isHeld := func(r Runner) bool { return sameLabels(r.Labels, []string{f.HoldLabel}) }
+	v := view{read: seen != nil, differs: len(seen) != len(m.Runners), taken: slices.ContainsFunc(seen, isHeld)}
 	for i, want := range m.Runners {
-		at := slices.IndexFunc(seen, func(r Runner) bool { return r.GitHubID == want.GitHubID })
+		at := slices.IndexFunc(seen, func(r Runner) bool { return sameID(r, want) })
 		if at < 0 {
 			v.differs = true
 			continue
 		}
 		v.fixed = v.fixed || seen[at].Fixed
-		held := sameLabels(seen[at].Labels, []string{f.HoldLabel})
-		v.taken = v.taken || held
 		switch {
 		case !sameRunner(seen[at], want):
 			v.differs = true
-		case held:
+		case isHeld(seen[at]):
 			v.held = append(v.held, i)
 		case !sameLabels(seen[at].Labels, want.Labels):
 			v.other = append(v.other, i)
@@ -275,7 +298,7 @@ func Decide(in Input) Decision {
 	asked := slices.SortedFunc(maps.Values(holds), func(a, b Hold) int { return cmp.Compare(a.number(), b.number()) })
 
 	machines, views, crossed := map[string]Machine{}, map[string]view{}, map[string]bool{}
-	taken := 0 // machines held by us, and those that may be
+	taken := in.Strays // machines held by us, and those that may be
 	for _, m := range in.File.Machines {
 		v := in.File.view(m, in.Seen[m.ID])
 		machines[m.ID], views[m.ID] = m, v
@@ -318,7 +341,7 @@ func Decide(in Input) Decision {
 		back := open && hold.Phase == PhaseRelease
 		if last, waiting := in.Alone[m.ID]; !open && (len(v.held) > 0 || !v.read && waiting) {
 			// The cloud's minute goes on when GitHub is not read.
-			a := last.next(m, in.Power[m.ID], in.Now)
+			a := last.next(in.File.waitKey(m), in.Power[m.ID], in.Now)
 			out.Alone[m.ID] = a
 			back = v.read && a.over(in.Now)
 			if v.read && !back {
