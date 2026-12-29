@@ -11,12 +11,10 @@
 #
 # Each workflow is parsed as YAML (yq, pinned by scripts/ci-tool.sh), so
 # quoted or escaped keys and flow mappings are seen as GitHub sees them.
-# The dedicated agentsmith-ci group accepts only the jobs and the selector
-# below. Every job that names a runner group also names a label: a group alone
-# could land on any runner in it, so no runner could be drained. All ordinary
-# jobs use agentsmith-linux: on-demand machines are started for that label, and
-# a job with one that no machine is started for would wait until GitHub gives
-# up. Labels match case-insensitively.
+# All ordinary jobs use the shared runners: group self-hosted-ci with exactly
+# the labels general-ci and linux. Only the jobs named below may. Every job names
+# its labels: a group alone could land on any runner in it, of another platform
+# or purpose. Labels match case-insensitively.
 # Reusable workflow calls (jobs with `uses:`) are refused because they route
 # through selectors in the called workflow.
 #
@@ -94,21 +92,22 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 		| (($file == "ci.yml" and (.key == "race-server-first"
 			or .key == "race-server-rest" or .key == "race-server-third"
 			or .key == "race-server-fourth" or .key == "race-server-fifth" or .key == "race-server-sixth"
+			or .key == "race-server-seventh" or .key == "race-server-eighth"
 			or .key == "policy"
 			or .key == "test" or .key == "ui"))
 			or ($file == "bench-self-hosted.yml" and .key == "benchmark")
 			or ($file == "deploy-build.yml" and .key == "build")
 			or ($file == "pages.yml" and (.key == "build" or .key == "deploy"))) as $linux
 		| (($selector | type) == "!!map" and ($selector | keys | length) == 2
-			and $selector.group == "agentsmith-ci" and ($list | type) == "!!seq"
-			and ($list | length) == 1 and $count == 1
-			and $linux and $labels[0] == "agentsmith-linux") as $dedicated
+			and $selector.group == "self-hosted-ci" and ($list | type) == "!!seq"
+			and ($list | length) == 2 and $count == 2
+			and $linux and $labels[0] == "general-ci" and $labels[1] == "linux") as $shared
 		| (($selector | type) == "!!map" and ($selector | keys | length) == 2
 			and $selector.group == "agentsmith-release" and ($list | type) == "!!seq"
 			and ($list | length) == 1 and $count == 1 and $file == "release.yml"
 			and ((.key == "test" and $labels[0] == "agentsmith-release-build")
 				or (.key == "release" and $labels[0] == "agentsmith-release-publish"))) as $publisher
-		| select(((.value | has("uses") | not) and ($dedicated or $publisher)) | not)
+		| select(((.value | has("uses") | not) and ($shared or $publisher)) | not)
 		| .key' "$f" 2>&1); then
 		echo "$f: unable to check runs-on: $jobs" >&2
 		bad=1

@@ -89,3 +89,41 @@ func TestETagEntryDroppedWithoutETagOrOnGone(t *testing.T) {
 		ts.Close()
 	}
 }
+
+func TestETagCacheClone(t *testing.T) {
+	c := NewETagCache(6)
+	c.put(etagEntry{key: "a", etag: `"1"`, next: "/2", body: []byte("aa")})
+	c.put(etagEntry{key: "b", etag: `"2"`, body: []byte("bb")})
+	c.put(etagEntry{key: "c", etag: `"3"`, body: []byte("cc")})
+	c.get("a") // b is now the oldest
+	clone := c.Clone()
+	if e, ok := clone.get("b"); !ok || e.etag != `"2"` || string(e.body) != "bb" {
+		t.Fatalf("b in the clone: %+v, %v", e, ok)
+	}
+	if e, ok := clone.get("a"); !ok || e.etag != `"1"` || e.next != "/2" || string(e.body) != "aa" {
+		t.Fatalf("a in the clone: %+v, %v", e, ok)
+	}
+	c = c.Clone() // b is no longer the oldest in the first clone, but still in c
+
+	// The clone evicts in the order of the original, and counts its bytes.
+	c.put(etagEntry{key: "d", body: []byte("dd")})
+	for key, want := range map[string]bool{"a": true, "b": false, "c": true, "d": true} {
+		if _, ok := c.get(key); ok != want {
+			t.Errorf("%s kept: %v, want %v", key, ok, want)
+		}
+	}
+
+	// Neither changes the other, bodies included.
+	e, _ := c.get("a")
+	e.body[0] = 'x'
+	c.drop("c")
+	if e, ok := clone.get("a"); !ok || string(e.body) != "aa" {
+		t.Errorf("a in the other cache: %q, %v", e.body, ok)
+	}
+	if _, ok := clone.get("c"); !ok {
+		t.Error("c left the other cache too")
+	}
+	if _, ok := clone.get("b"); !ok {
+		t.Error("b left the other cache too")
+	}
+}

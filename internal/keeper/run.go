@@ -1,0 +1,434 @@
+package keeper
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/mcpbridge"
+	"github.com/agent-grid/agentsmith/internal/platform"
+)
+
+const (
+	roundEvery     = 15 * time.Second
+	requestTimeout = 15 * time.Second
+	// maxGap: after so long without a look at anything every wait begins again.
+	maxGap = 2 * time.Minute
+)
+
+// limits bound a round and its parts, so that no slow part takes the time of
+// the writes: runners and cloud are read side by side, then the holds, and at
+// least one write fits into the rest.
+type limits struct{ round, list, cloud, holds, write time.Duration }
+
+var usual = limits{round: 45 * time.Second, list: 20 * time.Second, cloud: 10 * time.Second, holds: 10 * time.Second, write: 15 * time.Second}
+
+// keeper is one running program.
+type keeper struct {
+	load  func() (File, error)
+	first File // as it was at the start
+	act   bool // false: --watch-only
+	holds func(context.Context) (*Holds, error)
+	gh    *labelClient
+	power func(ctx context.Context, vmID string) (string, error)
+	now   func() time.Time
+	log   *slog.Logger
+
+	limits
+
+	alone    map[string]Alone
+	lastLook time.Time
+	tried    map[int64]time.Time // by runner: the last try to write
+	said     []Report
+	// The details of the last round and of this one, to log each only once.
+	told, telling map[string]bool
+}
+
+// newKeeper prepares the sign-ins. It sends nothing.
+func newKeeper(f File, act bool, log *slog.Logger) (*keeper, error) {
+	azure, err := newCloud(f.Azure)
+	if err != nil {
+		return nil, err
+	}
+	address, err := mcpbridge.ParseDashboardURL(f.Server.URL, f.Server.AllowHTTP)
+	if err != nil {
+		return nil, err
+	}
+	key := &vault{keyID: f.GitHub.VaultKeyID, token: azure.vaultToken, http: newHTTP(requestTimeout)}
+	server := &holdReader{url: address, tokenFile: f.Server.TokenFile, http: newHTTP(requestTimeout)}
+	return &keeper{
+		load: func() (File, error) { return Load(path) }, first: f, act: act, now: time.Now, log: log, limits: usual,
+		holds: server.read,
+		gh: &labelClient{base: githubURL, org: f.org(), app: f.GitHub.AppID, install: f.GitHub.InstallationID, write: act,
+			sign: key.sign, http: newHTTP(requestTimeout), now: time.Now},
+		power: azure.power,
+	}, nil
+}
+
+// run does a round every 15 seconds until ctx ends.
+func (k *keeper) run(ctx context.Context) {
+	tick := time.NewTicker(roundEvery)
+	defer tick.Stop()
+	for {
+		k.round(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// round looks once and writes what Decide says. It reports whether all of it
+// was read and written.
+func (k *keeper) round(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, k.limits.round)
+	defer cancel()
+	k.look()
+	f, err := k.load()
+	if code := k.refused(f, err); code != "" {
+		return k.report(false, []Report{{"", code}})
+	}
+
+	in := Input{File: f, Seen: map[string][]Runner{}}
+	var reports []Report
+	var all map[int64]Runner
+	var listErr error
+	var both sync.WaitGroup
+	both.Go(func() {
+		ctx, cancel := context.WithTimeout(ctx, k.limits.list)
+		defer cancel()
+		all, listErr = k.gh.list(ctx)
+	})
+	in.Power = k.readPower(ctx, f)
+	both.Wait()
+	k.look()
+	if listErr != nil {
+		k.tell("runners not read", "error", listErr)
+		reports = append(reports, Report{"", GitHubFailed})
+	} else {
+		in.Seen = seenBy(f, all)
+		if strays := heldElsewhere(f, all); len(strays) > 0 {
+			in.Strays = len(strays)
+			k.tell("held runners that are not in the list", "github_ids", strays)
+			reports = append(reports, Report{"", StillHeld})
+		}
+	}
+	// The holds last: they are the freshest when a label is written.
+	in.Asked = k.now()
+	if in.Holds, err = k.askHolds(ctx); err != nil {
+		k.tell("holds not read", "error", err)
+		in.Unfit = errors.Is(err, errUnfit)
+	}
+	k.look()
+	in.Now, in.Alone = k.now(), k.alone
+	d := Decide(in)
+	k.alone = d.Alone
+	reports = append(reports, d.Reports...)
+	ok := in.Holds != nil && len(all) > 0 && !slices.ContainsFunc(reports, func(r Report) bool {
+		return r.Code == NoAnswer || r.Code == BadAnswer || r.Code == HoldLabel || r.Code == CloudNotRead
+	})
+	failed := k.write(ctx, in, d.Writes)
+	return k.report(ok && len(failed) == 0, append(reports, failed...))
+}
+
+// look notes that somebody looks right now. After a long time in which nobody
+// did, also within a round, every wait begins again, and it reports false.
+func (k *keeper) look() bool {
+	now := k.now()
+	gap := elapsed(k.lastLook, now)
+	k.lastLook = now
+	if gap < maxGap {
+		return true
+	}
+	k.alone = nil
+	return false
+}
+
+// refused says why nothing may be done with the list as it is now, or "". Then
+// every wait begins again.
+func (k *keeper) refused(f File, err error) string {
+	code := ""
+	switch {
+	case err != nil:
+		k.tell("the list can't be used", "error", err)
+		code = ListRefused
+	case f.Connection != k.first.Connection || f.Act != k.first.Act || f.org() != k.first.org():
+		code = RestartNeeded
+	default:
+		return ""
+	}
+	k.alone = nil
+	return code
+}
+
+func (k *keeper) askHolds(ctx context.Context) (*Holds, error) {
+	ctx, cancel := context.WithTimeout(ctx, k.limits.holds)
+	defer cancel()
+	return k.holds(ctx)
+}
+
+// readPower asks the cloud about every machine that waits alone, all at once: a
+// slow answer is late only for its own machine.
+func (k *keeper) readPower(ctx context.Context, f File) map[string]Reading {
+	ctx, cancel := context.WithTimeout(ctx, k.limits.cloud)
+	defer cancel()
+	out := map[string]Reading{}
+	var mu sync.Mutex
+	var reads sync.WaitGroup
+	for _, m := range f.Machines {
+		if _, waiting := k.alone[m.ID]; !waiting {
+			continue
+		}
+		reads.Go(func() {
+			from := k.now()
+			state, err := k.power(ctx, m.AzureID)
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			out[m.ID] = Reading{State: state, From: from, To: k.now()}
+		})
+	}
+	reads.Wait()
+	return out
+}
+
+// seenBy sorts the organization's runners to their machines by id. One that is
+// gone leaves its machine a runner short, which Decide refuses.
+func seenBy(f File, all map[int64]Runner) map[string][]Runner {
+	out := map[string][]Runner{}
+	for _, m := range f.Machines {
+		runners := []Runner{}
+		for _, r := range m.Runners {
+			if seen, ok := all[r.GitHubID]; ok {
+				runners = append(runners, seen)
+			}
+		}
+		out[m.ID] = runners
+	}
+	return out
+}
+
+// heldElsewhere are runners with our hold that nobody will let go: their
+// machine was taken out of the file too early.
+func heldElsewhere(f File, all map[int64]Runner) []int64 {
+	listed := map[int64]bool{}
+	for _, m := range f.Machines {
+		for _, r := range m.Runners {
+			listed[r.GitHubID] = true
+		}
+	}
+	var out []int64
+	for id, r := range all {
+		if !listed[id] && f.marked(r) {
+			out = append(out, id)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// write does the writes one after the other: the way back before the holds, and
+// first what was not tried for the longest time, so that a runner which is slow
+// each time keeps no other one waiting. A hold that fails on one runner ends
+// there for its machine; the way back goes on with the other runners.
+func (k *keeper) write(ctx context.Context, in Input, writes []Write) []Report {
+	slices.SortStableFunc(writes, func(a, b Write) int {
+		if a.Hold != b.Hold {
+			if b.Hold {
+				return -1
+			}
+			return 1
+		}
+		return k.tried[a.Runner.GitHubID].Compare(k.tried[b.Runner.GitHubID])
+	})
+	if k.tried == nil {
+		k.tried = map[int64]time.Time{}
+	}
+	var reports []Report
+	stopped := map[string]bool{}
+	over := false // nothing more in this round
+	end, _ := ctx.Deadline()
+	for i, w := range writes {
+		if stopped[w.MachineID] {
+			continue
+		}
+		r := Report{w.MachineID, WriteFailed} // the round is over: not tried
+		if !over && ctx.Err() == nil && !k.gh.paused() {
+			// The short rest of a round is no fair try: it keeps its turn.
+			if i == 0 || time.Until(end) >= k.limits.write {
+				k.tried[w.Runner.GitHubID] = k.now()
+			}
+			if r.Code, over = k.writeOne(ctx, in, w); r.Code == ListRefused || r.Code == RestartNeeded {
+				r.Machine = ""
+			}
+		}
+		if r.Code == "" {
+			continue
+		}
+		if !slices.Contains(reports, r) {
+			reports = append(reports, r)
+		}
+		stopped[w.MachineID] = w.Hold
+	}
+	return reports
+}
+
+// writeOne sets the labels of one runner, or says why not, and whether the round
+// ends with that. Right before, the runner is read by its id: only one with the
+// name of the file, and with the labels that Decide saw, is changed. And only
+// while the list is still the same and the decision is not too old.
+func (k *keeper) writeOne(ctx context.Context, in Input, w Write) (code string, over bool) {
+	ctx, cancel := context.WithTimeout(ctx, k.limits.write)
+	defer cancel()
+	about := []any{"machine_id", w.MachineID, "github_id", w.Runner.GitHubID, "hold", w.Hold}
+	from := []string{in.File.HoldLabel}
+	if w.Hold {
+		from = w.Runner.Labels
+	}
+	now, err := k.gh.read(ctx, w.Runner.GitHubID)
+	switch {
+	case err != nil:
+		k.tell("runner not read before its labels are set", append(about, "error", err)...)
+		return WriteFailed, false
+	case !sameRunner(now, w.Runner):
+		return RosterDiffers, false
+	case sameLabels(now.Labels, w.Labels):
+		return "", false
+	case w.Hold && now.Fixed:
+		return DefaultLabel, false
+	case !sameLabels(now.Labels, from):
+		return LabelsChanged, false
+	}
+	awake := k.look()
+	f, err := k.load()
+	if code := k.refused(f, err); code != "" {
+		return code, true
+	}
+	if !reflect.DeepEqual(f, in.File) {
+		// A wait is only for what is still in the list as it was.
+		maps.DeleteFunc(k.alone, func(_ string, a Alone) bool {
+			return !slices.ContainsFunc(f.Machines, func(m Machine) bool { return f.waitKey(m) == a.For })
+		})
+		k.tell("the list changed: the next round decides", about...)
+		return WriteFailed, true
+	}
+	if !awake || !in.stands(w, k.now()) {
+		k.tell("the decision is too old: the next round decides", about...)
+		return WriteFailed, !awake
+	}
+	if !k.act {
+		k.tell("would set labels", append(about, "labels", w.Labels)...)
+		return "", false
+	}
+	if err := k.gh.set(ctx, w.Runner.GitHubID, w.Labels); err != nil {
+		k.tell("labels not confirmed", append(about, "error", err)...)
+		return WriteFailed, false
+	}
+	k.log.Info("labels set", append(about, "labels", w.Labels)...)
+	return "", false
+}
+
+// tell logs a detail that the round before did not log.
+func (k *keeper) tell(what string, about ...any) {
+	line := fmt.Sprint(what, about)
+	if k.telling == nil {
+		k.telling = map[string]bool{}
+	}
+	if !k.told[line] && !k.telling[line] {
+		k.log.Warn(what, about...)
+	}
+	k.telling[line] = true
+}
+
+// report logs what changed since the last round.
+func (k *keeper) report(ok bool, now []Report) bool {
+	for _, r := range now {
+		if !slices.Contains(k.said, r) {
+			k.log.Warn("needs a look", "machine_id", r.Machine, "code", r.Code)
+		}
+	}
+	for _, r := range k.said {
+		if !slices.Contains(now, r) {
+			k.log.Info("over", "machine_id", r.Machine, "code", r.Code)
+		}
+	}
+	k.said = now
+	k.told, k.telling = k.telling, nil
+	return ok
+}
+
+// lock makes this the only keeper with label rights on the host. It locks the
+// folder of the list, which no setting moves and only root can replace.
+func lock(list string) (*os.File, error) {
+	f, err := os.Open(filepath.Dir(list))
+	if err != nil {
+		return nil, errors.New("the folder of the list can't be opened")
+	}
+	if err := platform.Lock(f, false, true); err != nil {
+		f.Close()
+		return nil, errors.New("another keeper is running")
+	}
+	return f, nil
+}
+
+// online looks at GitHub and the server without changing anything, and says
+// what is in the way of a hold or of a machine that was taken out of the file.
+func (k *keeper) online(ctx context.Context) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, k.limits.round)
+	defer cancel()
+	all, err := k.gh.list(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("the runners can't be read: %w", err)
+	}
+	holds, err := k.holds(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !holds.recent(k.now()) || !holds.understood() {
+		return nil, errors.New("the dashboard gave no whole, recent list of holds that this version knows")
+	}
+	f := k.first
+	var problems []string
+	add := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
+	if holds.HoldLabel != f.HoldLabel {
+		add("the server looks for another hold label")
+	}
+	seen := seenBy(f, all)
+	for _, m := range f.Machines {
+		v := f.view(m, seen[m.ID])
+		if !v.read || v.differs {
+			add("machine %s: its runners at GitHub are not those of the list", m.ID)
+		}
+		if v.fixed {
+			add("machine %s: a runner has a default label of GitHub, so it can't be held", m.ID)
+		}
+		for _, i := range v.other {
+			add("machine %s: runner %d has other labels than the list", m.ID, m.Runners[i].GitHubID)
+		}
+		for _, h := range holds.Holds {
+			if h.MachineID == m.ID && !sameRoster(m, h.Runners) || namesRunnerOf(h, m) {
+				add("machine %s: hold %s has other runners or labels than the list, so nothing is put back", m.ID, h.ID)
+			}
+		}
+	}
+	for _, h := range holds.Holds {
+		if !slices.ContainsFunc(f.Machines, func(m Machine) bool { return m.ID == h.MachineID }) {
+			add("hold %s is for a machine that is not in the list: put it back until it is released", h.ID)
+		}
+	}
+	for _, id := range heldElsewhere(f, all) {
+		add("runner %d is held and not in the list: put its machine back until it is released", id)
+	}
+	return problems, nil
+}
