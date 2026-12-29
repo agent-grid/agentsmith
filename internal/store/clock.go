@@ -52,9 +52,10 @@ func (s *Store) ForgetReadsAhead(ctx context.Context) error {
 		return err
 	}
 	// Nor is a runner's last report, or its last idle one, seen as a new one once
-	// the clock gets there. Where they are the same they stay so: it was idle.
+	// the clock gets there. The two being the same means that it is idle. So the idle
+	// one becomes unknown, not 0: it must never equal a last report that is forgotten.
 	if _, err := tx.ExecContext(ctx, `UPDATE runners SET last_seen_at=CASE WHEN last_seen_at>?1 THEN 0 ELSE last_seen_at END,
-		idle_at=CASE WHEN idle_at>?1 THEN 0 ELSE idle_at END WHERE last_seen_at>?1 OR idle_at>?1`, limit); err != nil {
+		idle_at=CASE WHEN idle_at>?1 THEN NULL ELSE idle_at END WHERE last_seen_at>?1 OR idle_at>?1`, limit); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM state WHERE key=? AND CAST(value_json AS INTEGER)>?`, StateBurstSince, limit); err != nil {

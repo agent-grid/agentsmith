@@ -116,11 +116,37 @@ func TestForgottenRunnerReports(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	idle := func(what string, want bool) {
+		t.Helper()
+		var stops bool // what the last check before a stop asks (recheckStop)
+		if err := s.DB.QueryRow(`SELECT COALESCE(idle_at = last_seen_at, 0) FROM runners`).Scan(&stops); err != nil || stops != want {
+			t.Errorf("%s: idle for a stop %v, %v", what, stops, err)
+		}
+		if quiet, err := s.RunnerIdleSince(t.Context(), s.Clock()); err != nil || len(quiet) == 1 != want {
+			t.Errorf("%s: idle since %v, %v", what, quiet, err)
+		}
+		reports, _, err := s.RunnerReports(t.Context())
+		if err != nil || len(reports) != 1 || reports[0].Idle != want {
+			t.Errorf("%s: reports %+v, %v", what, reports, err)
+		}
+	}
+	step(3590, false)
+	idle("idle", true)
+	forget(0)
+	idle("idle last, forgotten", false)
+	step(3590, false)
+	step(3600, true)
+	forget(0)
+	idle("busy last, both forgotten", false)
+	step(20, false)
+	idle("idle again", true)
+	step(1000, false)
+	step(2000, true)
+	forget(1500) // set back twice: first only the last report is ahead
+	forget(500)
+	idle("busy last, forgotten one after the other", false)
 	step(3590, false)
 	forget(0)
-	if quiet, err := s.RunnerIdleSince(t.Context(), at(0)); err != nil || len(quiet) != 1 {
-		t.Errorf("it was idle last: %v, %v", quiet, err)
-	}
 	runners, err := s.ListRunners(t.Context(), "m_a")
 	if err != nil || len(runners) != 1 {
 		t.Fatalf("%v, %v", runners, err)
@@ -160,12 +186,18 @@ func TestForgottenReportKeepsTheOther(t *testing.T) {
 	if err := beat(90, 0, false); err != nil {
 		t.Fatal(err)
 	}
+	const unknown = -1
 	for _, c := range []struct{ seen, idle, wantSeen, wantIdle int }{
-		{95, 3600, 95, 0},
+		{95, 3600, 95, unknown},
 		{3600, 80, 0, 80},
 		{95, 80, 95, 80},
+		{3600, 3590, 0, unknown},
+		{3600, 3600, 0, unknown},
 	} {
 		unix := func(n int) int64 {
+			if n == unknown {
+				return unknown
+			}
 			if n == 0 {
 				return 0
 			}
@@ -178,8 +210,46 @@ func TestForgottenReportKeepsTheOther(t *testing.T) {
 			t.Fatal(err)
 		}
 		var seen, idle int64
-		if err := s.DB.QueryRow(`SELECT last_seen_at, idle_at FROM runners`).Scan(&seen, &idle); err != nil || seen != unix(c.wantSeen) || idle != unix(c.wantIdle) {
+		if err := s.DB.QueryRow(`SELECT last_seen_at, COALESCE(idle_at, -1) FROM runners`).Scan(&seen, &idle); err != nil || seen != unix(c.wantSeen) || idle != unix(c.wantIdle) {
 			t.Errorf("seen %d, idle %d: %d and %d, %v", c.seen, c.idle, seen-at(0).Unix(), idle-at(0).Unix(), err)
+		}
+	}
+}
+
+// The server rewrites every sent_at of an agent whose clock is far ahead. Its lists
+// must still place runners: only a usable list after a rewritten one waits.
+func TestFarAheadListsStillPlace(t *testing.T) {
+	s, at, _ := listFixture(t)
+	for _, c := range []struct {
+		now     int
+		clamped bool
+		current bool
+	}{
+		{10, true, true},
+		{20, true, true},
+		{30, false, false}, // the clock was put right
+		{40, false, true},
+	} {
+		s.Clock = func() time.Time { return at(c.now) }
+		sent := at(c.now)
+		hc := HeartbeatContext{AgentSentAt: sent, SentClamped: c.clamped}
+		if c.clamped {
+			hc.AgentSentAt, sent = sent.Add(time.Hour), sent.Add(SampleMaxFuture)
+		} else {
+			sent = sent.Add(SampleMaxFuture - time.Second) // just usable
+			hc.AgentSentAt = sent
+		}
+		if _, err := s.ApplyHeartbeatWith(t.Context(), "m_a", at(c.now), hc, api.Heartbeat{SentAt: sent, Host: api.Host{OS: "linux"}, RunnersOK: true,
+			Runners: []api.RunnerState{{RootHash: "000000000001", Name: "build-1-a", Listener: true}}}); err != nil {
+			t.Fatal(err)
+		}
+		want := int64(0)
+		if c.current {
+			want = at(c.now).Unix()
+		}
+		runners, err := s.AllRunners(t.Context())
+		if err != nil || len(runners) != 1 || runners[0].SnapshotAt != want {
+			t.Errorf("at %d: %+v, want a list of %d, %v", c.now, runners, want, err)
 		}
 	}
 }
