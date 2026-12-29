@@ -112,6 +112,7 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 			}
 			m.OnFrom = from
 		}
+		powerSince(&in, last, now)
 		s.refusedTries(&in, now)
 		d = scaler.Decide(in)
 		return nil
@@ -282,7 +283,7 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 	}
 	d.Refusals = slices.DeleteFunc(d.Refusals, func(r scaler.Refusal) bool {
 		// Of a machine that is not due an old list needs no word.
-		return r.Stop && r.Detail == scalerListOld && !may[r.Machine] ||
+		return r.Stop && r.Detail == scalerListOld && r.Reason != scaler.PowerUnknown && !may[r.Machine] ||
 			slices.ContainsFunc(not, func(n notDone) bool { return n.Machine == r.Machine && n.Stop == r.Stop })
 	})
 	if client == nil {

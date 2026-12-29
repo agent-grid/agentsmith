@@ -1,0 +1,314 @@
+//go:build !windows
+
+package server
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/scaler"
+	"github.com/agent-grid/agentsmith/internal/store"
+)
+
+// lost: machine 1's agent is silent and GitHub's list lacks its runner, so
+// nobody can say whether it is on.
+func (l *liveFixture) lost() {
+	l.hub(func() { l.up[0], l.names[0], l.gh.gone[101] = false, "", true })
+}
+
+// missed is how often a missed stop of machine 1 is recorded.
+func (l *liveFixture) missed() (n int) {
+	for _, r := range l.rows() {
+		if strings.HasPrefix(r, "stop 1 power_unknown") {
+			n++
+		}
+	}
+	return n
+}
+
+func (l *liveFixture) wantMissed(when string, rows, alerts int) {
+	l.t.Helper()
+	card, att := l.alertsOf(scaler.PowerUnknown)
+	if n := l.missed(); n != rows || len(card) != alerts || len(att) != alerts {
+		l.t.Errorf("%s: %d rows, card %q, attention %q, want %d and %d", when, n, card, att, rows, alerts)
+	}
+}
+
+func (l *liveFixture) minutes(n int) {
+	l.t.Helper()
+	for range n {
+		l.minute()
+	}
+}
+
+// The stop is recorded once and an alarm names the machine, also when it is
+// marked as stopped on purpose. Time alone never stops it.
+func TestMissedStop(t *testing.T) {
+	l := newLiveFixture(t)
+	l.agent[1], l.runner[1].Busy = true, true
+	l.minute()
+	l.lost()
+	l.exec(`UPDATE machines SET stopped_at = ?, stopped_by = 'user' WHERE id = ?`, l.e.now().Unix(), l.id[0])
+	l.minutes(9)
+	l.wantMissed("before the time is over", 0, 0)
+	l.minutes(4)
+	l.wantMissed("after it", 1, 1)
+	card, att := l.alertsOf(scaler.PowerUnknown)
+	for _, text := range append(card, att...) {
+		for _, part := range []string{"build-1 ", "may still be running and costing money", "Not stopped", "power unknown for 12 minutes (runner not listed)."} {
+			if !strings.Contains(text, part) {
+				t.Errorf("%q lacks %q", text, part)
+			}
+		}
+	}
+	if l.e.srv = l.restart(); l.e.srv != nil {
+		l.holdsAtOnce()
+	}
+	l.minutes(2)
+	l.wantMissed("after a restart", 1, 1)
+
+	// Another reason is no other stop.
+	l.job("in_progress", "build-1-a", time.Minute)
+	l.minutes(2)
+	l.wantMissed("another detail", 1, 1)
+	l.exec(`UPDATE jobs SET status = 'completed'`)
+
+	l.e.advance(24 * time.Hour)
+	l.renewTestToken()
+	l.minutes(2)
+	l.wantMissed("a day later", 1, 1)
+	l.wantSent()
+
+	l.hub(func() { l.up[0], l.names[0], l.gh.gone[101] = true, "build-1-a", false })
+	l.minutes(2)
+	l.wantMissed("it reports again", 1, 0)
+}
+
+// A runner that GitHub shows online for a moment hides nothing.
+func TestMissedStopComesAndGoes(t *testing.T) {
+	l := newLiveFixture(t)
+	l.agent[1], l.runner[1].Busy = true, true
+	l.minute()
+	l.lost()
+	for range 4 {
+		l.minutes(2)
+		l.hub(func() { l.names[0], l.gh.gone[101] = "build-1-a", false })
+		l.minute()
+		l.lost()
+	}
+	l.minutes(2)
+	if card, _ := l.alertsOf(scaler.PowerUnknown); len(card) != 1 {
+		t.Errorf("silent all the time: %q", card)
+	}
+	l.hub(func() { l.names[0], l.gh.gone[101] = "build-1-a", false })
+	l.minute()
+	if card, _ := l.alertsOf("cant_read"); len(card) != 1 {
+		t.Errorf("a list shows its runner online: %q", card)
+	}
+}
+
+// A machine that was seen off stays off while GitHub only has nothing to say.
+func TestSeenOffIsNoMissedStop(t *testing.T) {
+	l := newLiveFixture(t)
+	l.agent[1], l.runner[1].Busy = true, true
+	l.off(0)
+	l.minutes(3)
+	if got := l.state(0); got != "off" {
+		t.Fatalf("state %s", got)
+	}
+	l.lost()
+	l.minutes(15)
+	if got := l.state(0); got != "power_unknown" {
+		t.Errorf("state %s", got)
+	}
+	l.wantMissed("it was off", 0, 0)
+
+	// Somebody turned it on, and only GitHub saw it.
+	l.hub(func() { l.names[0], l.runner[0].Online, l.gh.gone[101] = "build-1-a", true, false })
+	l.minutes(2)
+	l.lost()
+	l.minutes(9)
+	l.wantMissed("seen on since, too early", 0, 0)
+	l.minutes(4)
+	l.wantMissed("seen on since", 1, 1)
+}
+
+// One that was dropped right before it was sent is recorded at the next
+// decision, not after ten minutes.
+func TestDroppedStopIsRecorded(t *testing.T) {
+	l := idling(t)
+	tried := false
+	l.az.set(func() {
+		l.az.during = func(string) {
+			if !tried {
+				tried = true
+				l.lost()
+				l.e.advance(31 * time.Second)
+			}
+		}
+	})
+	for range 5 {
+		if l.minute(); tried {
+			break
+		}
+	}
+	l.minute()
+	l.wantSent()
+	l.wantMissed("dropped", 1, 0)
+	l.minutes(5)
+	l.wantMissed("later", 1, 0)
+}
+
+// Draining: a person knows about it.
+func TestMissedStopOfADrainedMachine(t *testing.T) {
+	l := newLiveFixture(t)
+	l.agent[1], l.runner[1].Busy = true, true
+	if _, err := l.e.st.SetDrain(t.Context(), l.id[0], api.UntilUndrain, store.DrainActor{Actor: "admin"}, l.e.now(), false); err != nil {
+		t.Fatal(err)
+	}
+	l.minute()
+	l.lost()
+	l.minutes(13)
+	l.wantMissed("draining", 0, 0)
+	if !slices.Contains(l.rows(), "stop 1 draining") {
+		t.Errorf("rows %q", l.rows())
+	}
+}
+
+// Each cause has its own detail. With stops off there is a record and no alarm.
+func TestMissedStopDetails(t *testing.T) {
+	for want, lose := range map[string]func(*liveFixture){
+		scalerRefused: func(l *liveFixture) {
+			l.lost()
+			l.exec(`UPDATE machines SET rejected_reason = 'agent_too_old', rejected_since = ?1, rejected_last_at = ?1 + 55 WHERE id = ?2`, l.e.now().Unix(), l.id[0])
+		},
+		scalerNoRunners: func(l *liveFixture) {
+			l.lost()
+			l.exec(`DELETE FROM runners WHERE machine_id = ?`, l.id[0])
+		},
+		scalerJobRuns: func(l *liveFixture) {
+			if l.up[0] {
+				l.off(0)
+				l.job("in_progress", "build-1-a", time.Minute)
+			}
+		},
+		scalerNeverIdle: func(l *liveFixture) {
+			if l.up[0] {
+				l.agent[0] = true
+				l.beat()
+				l.off(0)
+			}
+		},
+		scalerNotListed: (*liveFixture).lost,
+	} {
+		t.Run(want, func(t *testing.T) {
+			t.Parallel()
+			l := newLiveFixture(t)
+			l.live(false, true)
+			l.agent[1], l.runner[1].Busy = true, true
+			l.minute()
+			for range 23 { // cant_read would come ten minutes after the record
+				lose(l)
+				l.minute()
+			}
+			if rows := l.rows(); !slices.Contains(rows, "stop 1 power_unknown "+want) {
+				t.Errorf("rows %q", rows)
+			}
+			for _, code := range []string{scaler.PowerUnknown, "cant_read"} {
+				if card, _ := l.alertsOf(code); len(card) != 0 {
+					t.Errorf("stops are off: %q", card)
+				}
+			}
+		})
+	}
+}
+
+// Only the list is old, and a job waits, so that the lists count strictly.
+func TestMissedStopOldList(t *testing.T) {
+	f := newScalerFixture(t)
+	f.off(0)
+	f.agent[1], f.runner[1].Busy = true, true
+	old := f.e.now().Add(-time.Second)
+	f.job("queued", "", time.Hour)
+	for range 13 {
+		f.e.advance(time.Minute)
+		f.beat()
+		f.sync()
+		f.groups(old)
+		f.sample()
+	}
+	if rows := f.rows(); !slices.Contains(rows, "stop 1 power_unknown list_old") {
+		t.Errorf("rows %q", rows)
+	}
+}
+
+func TestPowerSince(t *testing.T) {
+	now := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+	ago := func(d time.Duration) time.Time { return now.Add(-d) }
+	at := func(v time.Time) map[string]time.Time { return map[string]time.Time{"m": v} }
+	offAt := func(list time.Time) scaler.Machine {
+		return scaler.Machine{Power: scaler.Off, Slots: []scaler.Slot{{ListAt: now}, {ListAt: list}}}
+	}
+	called := func(m scaler.Machine, at time.Time) scaler.Machine { m.AgentAt = at; return m }
+	for name, c := range map[string]struct {
+		m            scaler.Machine
+		last         scalerLast
+		known        scaler.Known
+		unknown, off time.Time
+	}{
+		"new":                       {unknown: now},
+		"goes on":                   {last: scalerLast{PowerUnknown: at(ago(time.Hour))}, unknown: ago(time.Hour)},
+		"the clock was set back":    {last: scalerLast{PowerUnknown: at(now.Add(time.Hour))}, unknown: now},
+		"it called in a gap":        {m: scaler.Machine{AgentAt: ago(time.Minute)}, last: scalerLast{At: ago(47 * time.Hour), PowerUnknown: at(ago(48 * time.Hour))}, unknown: ago(time.Minute)},
+		"it was refused since":      {m: scaler.Machine{AgentAt: ago(time.Minute), BusyWhy: scalerRefused}, last: scalerLast{At: ago(time.Minute), PowerUnknown: at(ago(time.Hour))}, unknown: ago(time.Hour)},
+		"on and silent":             {m: scaler.Machine{Power: scaler.On, BusyWhy: scalerSilent}, last: scalerLast{PowerUnknown: at(ago(time.Hour))}, unknown: ago(time.Hour)},
+		"on":                        {m: scaler.Machine{Power: scaler.On}, last: scalerLast{PowerUnknown: at(ago(time.Hour))}},
+		"off":                       {m: offAt(ago(time.Minute)), last: scalerLast{PowerUnknown: at(ago(time.Hour))}, off: ago(time.Minute)},
+		"off, says the cloud":       {m: offAt(ago(time.Hour)), known: scaler.Known{Off: ago(time.Minute)}, off: ago(time.Minute)},
+		"off, by an older list":     {m: offAt(ago(2 * time.Hour)), last: scalerLast{PowerUnknown: at(ago(time.Hour))}, unknown: ago(time.Hour)},
+		"a newer list had it on":    {m: offAt(ago(2 * time.Minute)), last: scalerLast{At: ago(time.Minute), OnSince: at(ago(time.Minute))}, unknown: now},
+		"off, but just started":     {m: offAt(ago(time.Minute)), known: scaler.Known{Started: ago(2 * time.Minute)}},
+		"off, started long ago":     {m: called(offAt(ago(time.Minute)), ago(time.Hour)), known: scaler.Known{Started: ago(2 * time.Hour)}, off: ago(time.Minute)},
+		"seen off, a short job":     {m: scaler.Machine{BusyWhy: scalerListOld, Slots: []scaler.Slot{{JobAt: ago(time.Minute)}}}, last: scalerLast{OffAt: at(ago(time.Hour))}, unknown: now},
+		"seen off":                  {m: scaler.Machine{BusyWhy: scalerListOld}, last: scalerLast{OffAt: at(ago(time.Hour))}, off: ago(time.Hour)},
+		"seen off, a job since":     {m: scaler.Machine{BusyWhy: scalerJobRuns}, last: scalerLast{OffAt: at(ago(time.Hour))}, unknown: now},
+		"seen off, a call since":    {m: scaler.Machine{BusyWhy: scalerListOld, AgentAt: ago(time.Minute)}, last: scalerLast{OffAt: at(ago(time.Hour))}, unknown: now},
+		"seen off, online since":    {m: scaler.Machine{BusyWhy: scalerListOld, OnlineAt: ago(time.Minute)}, last: scalerLast{OffAt: at(ago(time.Hour))}, unknown: now},
+		"seen off, started since":   {m: scaler.Machine{BusyWhy: scalerListOld}, last: scalerLast{OffAt: at(ago(time.Hour))}, known: scaler.Known{Started: ago(time.Minute)}, unknown: now},
+		"seen off, clock set back":  {m: scaler.Machine{BusyWhy: scalerListOld}, last: scalerLast{OffAt: at(now.Add(time.Hour))}, unknown: now},
+		"seen off, started earlier": {m: scaler.Machine{BusyWhy: scalerNotListed}, last: scalerLast{OffAt: at(ago(time.Hour))}, known: scaler.Known{Off: ago(90 * time.Minute), Started: ago(2 * time.Hour)}, off: ago(time.Hour)},
+	} {
+		c.m.ID, c.m.Listed = "m", true
+		in := scaler.Input{Machines: []scaler.Machine{c.m}, Known: map[string]scaler.Known{"m": c.known}}
+		powerSince(&in, c.last, now)
+		if got := in.Machines[0]; !got.UnknownFrom.Equal(c.unknown) || !got.OffAt.Equal(c.off) {
+			t.Errorf("%s: unknown from %v, off at %v", name, got.UnknownFrom, got.OffAt)
+		}
+	}
+}
+
+// The scaler starts a machine that never comes up. That GitHub still has its
+// runner offline is no proof that it is off again: start_slow names it while the
+// start is open, and the time runs for when that is over.
+func TestMissedStopAfterAStart(t *testing.T) {
+	l := waiting(t)
+	l.minute()
+	l.wantSent("start 1")
+	l.exec(`UPDATE jobs SET status = 'completed'`)
+	l.minutes(5)
+	l.lost()
+	l.minutes(12)
+	if card, _ := l.alertsOf("start_slow"); len(card) != 1 {
+		t.Errorf("start_slow: %q", card)
+	}
+	var last scalerLast
+	if _, err := l.e.st.ScalerState(t.Context(), &last); err != nil {
+		t.Fatal(err)
+	}
+	if _, off := last.OffAt[l.id[0]]; off || last.PowerUnknown[l.id[0]].IsZero() {
+		t.Errorf("seen off %v, unknown %v", last.OffAt, last.PowerUnknown)
+	}
+}
