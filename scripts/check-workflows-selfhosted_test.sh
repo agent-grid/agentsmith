@@ -227,6 +227,7 @@ for job in $ci_jobs; do
 		expect fail "extra-$extra-$job" "jobs: {$job: {runs-on: {group: self-hosted-ci, labels: [general-ci, linux, $extra]}}}" ci.yml
 	done
 	expect fail "macos-$job" "jobs: {$job: {runs-on: {group: self-hosted-ci, labels: [general-ci, macos]}}}" ci.yml
+	expect fail "windows-$job" "jobs: {$job: {runs-on: {group: self-hosted-ci, labels: [general-ci, windows]}}}" ci.yml
 done
 expect fail other-ci-job "jobs: {race-server-extra: {runs-on: $linux_selector}}" ci.yml
 expect fail pages-job-in-ci "jobs: {build: {runs-on: $linux_selector}}" ci.yml
@@ -296,8 +297,29 @@ expect fail release-wrong-group 'jobs: {release: {runs-on: {group: another-group
 expect fail release-one-bad-job "jobs: {test: {runs-on: $light_selector}, release: {runs-on: $release_selector}}" release.yml
 for target in ci.yml:policy ci.yml:race-server-first pages.yml:deploy bench-self-hosted.yml:benchmark \
 	deploy-build.yml:build release.yaml:release Release.yml:release w.yml:release; do
-	expect fail "release-label-in-$target" "on: workflow_dispatch
+	# A valid trigger for each file, so only the selector can fail it.
+	on='on: workflow_dispatch'
+	[ "$target" != deploy-build.yml:build ] || on=$main_only
+	expect fail "release-label-in-$target" "$on
 jobs: {${target#*:}: {runs-on: $release_selector}}" "${target%:*}"
+done
+
+# The other files with ordinary jobs refuse the same selectors as ci.yml. The
+# first check shows that nothing but the selector fails them.
+for target in pages.yml:build pages.yml:deploy deploy-build.yml:build bench-self-hosted.yml:benchmark; do
+	on='on: workflow_dispatch'
+	[ "$target" != deploy-build.yml:build ] || on=$main_only
+	expect ok "selector-$target" "$on
+jobs: {${target#*:}: {runs-on: $linux_selector}}" "${target%:*}"
+	for selector in "$any_selector" "$old_selector" "$light_selector" \
+		'{group: self-hosted-ci, labels: []}' '{group: self-hosted-ci, labels: [general-ci]}' \
+		'{group: self-hosted-ci, labels: [linux]}' '{group: self-hosted-ci, labels: linux}' \
+		'{group: self-hosted-ci, labels: [general-ci, macos]}' '{group: self-hosted-ci, labels: [general-ci, windows]}' \
+		'{group: self-hosted-ci, labels: [general-ci, linux, posix]}' \
+		'{group: agentsmith-ci, labels: [general-ci, linux]}' '[general-ci, linux]'; do
+		expect fail "selector-$target-$selector" "$on
+jobs: {${target#*:}: {runs-on: $selector}}" "${target%:*}"
+	done
 done
 
 # The ordinary jobs cannot fall back to older pools.
