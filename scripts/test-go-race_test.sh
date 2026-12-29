@@ -432,7 +432,7 @@ echo '{"weights_ms":{"TestMeasured":1}}' >notice-weights.json
 cat >notice-events.json <<'EOF'
 {"Action":"pass","Package":"example.com/server","Test":"TestSlowNew/case","Elapsed":46}
 {"Action":"pass","Package":"example.com/server","Test":"TestSlowNew","Elapsed":46}
-{"Action":"pass","Package":"example.com/server","Test":"TestSlowToo","Elapsed":3.6}
+{"Action":"pass","Package":"example.com/server","Test":"TestSlowToo","Elapsed":3.01}
 {"Action":"pass","Package":"example.com/server","Test":"TestQuickNew","Elapsed":3}
 {"Action":"pass","Package":"example.com/server","Test":"TestMeasured","Elapsed":90}
 {"Action":"skip","Package":"example.com/server","Test":"TestSkippedNew","Elapsed":8}
@@ -440,7 +440,7 @@ cat >notice-events.json <<'EOF'
 EOF
 go run "$here/race-test-timings.go" "$tmp/notice.json" 0 notice-weights.json <notice-events.json >notice-log
 grep '^::' notice-log >notice
-grep -q '^::notice title=[^:]*::TestSlowNew (46.0 s), TestSlowToo (3.6 s)\. The race lanes count each as 3 s\. ' notice
+grep -q '^::notice title=[^:]*::TestSlowNew (46.00 s), TestSlowToo (3.01 s)\. The race lanes count each as 3 s (12 s for the first test that uses sharedPerf)\. ' notice
 [ "$(wc -l <notice)" -eq 1 ] || fail "want one notice"
 go run "$here/race-test-timings.go" "$tmp/notice.json" 0 <notice-events.json >notice-log
 if grep -q '^::' notice-log; then
@@ -449,7 +449,8 @@ fi
 # A weights file that can't be read costs the notice, not the report.
 rm "$tmp/notice.json"
 echo '{' >broken-weights.json
-for weights in broken-weights.json no-weights.json; do
+echo '{"weights":{}}' >other-weights.json
+for weights in broken-weights.json other-weights.json no-weights.json; do
 	go run "$here/race-test-timings.go" "$tmp/notice.json" 0 "$weights" <notice-events.json >notice-log 2>&1
 	grep -q 'could not look for tests without a weight' notice-log
 	grep -q 'TestSkippedNew: ' notice-log

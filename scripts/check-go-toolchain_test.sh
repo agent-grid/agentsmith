@@ -43,6 +43,26 @@ expect() {
 	fi
 }
 
+# Every Go that CI installs is the one go.mod pins. /dev/null makes grep name the
+# file also when there is only one.
+pins=$(grep -rn 'go-version:' "$root/.github" /dev/null || :)
+downloads=$(grep -n 'go\.dev/dl/go' "$root/scripts/ci-tool.sh" /dev/null || :)
+if [ -z "$pins" ] || [ -z "$downloads" ]; then
+	echo "FAIL found no Go version in .github or scripts/ci-tool.sh" >&2
+	fail=1
+fi
+other=$(
+	printf '%s\n' "$pins" | grep -vF "go-version: \"$want\"" || :
+	printf '%s\n' "$downloads" | grep -vF "go.dev/dl/go$want." || :
+)
+if [ -n "$other" ]; then
+	echo "FAIL not go$want, the toolchain in go.mod:" >&2
+	printf '%s\n' "$other" >&2
+	fail=1
+else
+	echo "ok   CI installs go$want everywhere"
+fi
+
 expect pass "go$want" "$work/agentsmith"
 expect pass "go$newer" "$work/agentsmith"
 expect fail "go$older" "$work/agentsmith"
