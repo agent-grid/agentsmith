@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agent-grid/agentsmith/internal/github"
 	"github.com/agent-grid/agentsmith/internal/routing"
 	"github.com/agent-grid/agentsmith/internal/scaler"
 	"github.com/agent-grid/agentsmith/internal/testutil"
@@ -181,8 +182,8 @@ func TestScalerRoomLabelsRecheck(t *testing.T) {
 				t.Errorf("%d requests, want none after the budget was gone", o.asked)
 			}
 			if name == "too much" { // the runs alone say so, and the next minute doesn't ask again
-				if l.minute(); o.asked != 2 {
-					t.Errorf("%d requests, want the two listings only", o.asked)
+				if l.minute(); o.asked != len(github.ListsBeforeStop) {
+					t.Errorf("%d requests, want the listings only", o.asked)
 				}
 			}
 		})
@@ -190,7 +191,7 @@ func TestScalerRoomLabelsRecheck(t *testing.T) {
 	t.Run("just within the limit", func(t *testing.T) {
 		l := roomFixture(t)
 		o := l.otherJob(`["self-hosted","linux","gpu"]`)
-		o.runs = ruledOutReads - 2
+		o.runs = ruledOutReads - len(github.ListsBeforeStop)
 		l.minute()
 		l.wantSent("deallocate 1")
 		if o.asked != ruledOutReads {

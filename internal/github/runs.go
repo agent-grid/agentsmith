@@ -8,13 +8,18 @@ import (
 	"time"
 )
 
-// RunsBeforeStop reads active runs without the polling cache.
-// Read queued first so a run moving to in_progress can appear in either list.
+// ListsBeforeStop are the lists of one RunsBeforeStop, in this order. Queued
+// first: a run that starts in between is then in one of them. Queued again
+// last, for a run in progress that is queued again because its next job waits.
+var ListsBeforeStop = []string{"queued", "in_progress", "queued"}
+
+// RunsBeforeStop reads active runs without the polling cache. Of a run in more
+// than one list the last answer counts.
 // A partial listing is never evidence that the runner can be switched off.
 func (c *Client) RunsBeforeStop(ctx context.Context, repo string) ([]Run, error) {
 	var runs []Run
-	seen := map[int64]bool{}
-	for _, status := range []string{"queued", "in_progress"} {
+	at := map[int64]int{}
+	for _, status := range ListsBeforeStop {
 		u := c.endpoint(repo, "/actions/runs")
 		if u == nil {
 			return nil, ErrPagination
@@ -30,10 +35,12 @@ func (c *Client) RunsBeforeStop(ctx context.Context, repo string) ([]Run, error)
 			return nil, err
 		}
 		for _, r := range rs {
-			if !seen[r.ID] {
-				seen[r.ID] = true
-				runs = append(runs, r)
+			if i, listed := at[r.ID]; listed {
+				runs[i] = r
+				continue
 			}
+			at[r.ID] = len(runs)
+			runs = append(runs, r)
 		}
 	}
 	return runs, nil

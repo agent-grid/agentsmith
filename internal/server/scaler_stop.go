@@ -158,7 +158,7 @@ func (s *Server) readStopJobs(ctx context.Context, client *github.Client, repos 
 			work = append(work, runJobs{repo: repos[i], run: r})
 		}
 	}
-	if most > 0 && 2*len(repos)+len(work) > most {
+	if most > 0 && len(github.ListsBeforeStop)*len(repos)+len(work) > most {
 		return nil, errRuledOutReads
 	}
 	at := s.Now()

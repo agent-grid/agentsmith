@@ -7,6 +7,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -77,6 +78,34 @@ func TestLinuxStopFinalCheck(t *testing.T) {
 	})
 }
 
+// A run in progress while the queued runs are listed, and queued again before
+// those in progress are, is in neither list (#895).
+func TestLinuxStopSeesARunQueuedAgain(t *testing.T) {
+	l := restrictedStop(t)
+	l.stopJobs(map[string]any{"id": 1, "status": "queued", "labels": []string{"linux"}})
+	var lists []string
+	l.hub(func() {
+		jobs := l.gh.stopRead
+		l.gh.stopRead = func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/jobs") {
+				jobs(w, r)
+				return
+			}
+			runs := []any{}
+			if slices.Contains(lists, "in_progress") {
+				runs = append(runs, map[string]any{"id": 1})
+			}
+			lists = append(lists, r.URL.Query().Get("status"))
+			testJSON(t, w, map[string]any{"total_count": len(runs), "workflow_runs": runs})
+		}
+	})
+	l.minute()
+	l.wantSent()
+	if got := l.e.srv.scaler.refused[refusedKey{l.id[0], true}].why.Reason; got != scaler.WorkWaits || !slices.Equal(lists, github.ListsBeforeStop) {
+		t.Fatalf("refusal %q after the lists %q", got, lists)
+	}
+}
+
 func TestLinuxStopNewWorkInTransaction(t *testing.T) {
 	l := restrictedStop(t)
 	l.stopJobs(map[string]any{"id": 1, "status": "queued", "labels": []string{"other"}})
@@ -138,7 +167,7 @@ func TestLinuxStopLastReads(t *testing.T) {
 		calls := 0
 		l.hub(func() {
 			l.gh.stopRead = func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Query().Get("status") == "queued" {
+				if r.URL.Query().Get("status") == "in_progress" { // once in each check
 					calls++
 					l.e.advance(6 * time.Second)
 				}
@@ -273,7 +302,7 @@ func TestLinuxStopBackoff(t *testing.T) {
 	calls := 0
 	l.hub(func() {
 		l.gh.stopRead = func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Query().Get("status") == "queued" {
+			if r.URL.Query().Get("status") == "in_progress" { // once in each check
 				calls++
 				l.e.advance(4 * time.Second)
 			}

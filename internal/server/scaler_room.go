@@ -66,8 +66,9 @@ func roomServes(now time.Time, m routeMachine, demand []scaler.Demand, needs map
 }
 
 // ruledOutReads is the most that one stop asks GitHub about repositories whose
-// waiting jobs only their labels ruled out: two listings each, and one read
-// for every active run, more for a listing of several pages. A stop that would
+// waiting jobs only their labels ruled out: the listings of
+// github.ListsBeforeStop each, and one read for every active run, more for a
+// listing of several pages. A stop that would
 // need more is not sent.
 const ruledOutReads = 30
 
@@ -109,7 +110,7 @@ func (s *Server) readRuledOut(ctx context.Context, client *github.Client, id str
 	if len(repos) == 0 {
 		return nil
 	}
-	if 2*len(repos) > ruledOutReads {
+	if len(github.ListsBeforeStop)*len(repos) > ruledOutReads {
 		return errRuledOutReads
 	}
 	var asked atomic.Int64
