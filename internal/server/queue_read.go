@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"sync"
@@ -424,6 +425,10 @@ func (c *queueCycle) run(repos []string) bool {
 			open = append(open, openRun{name, q, run, in, jobs.queueFailed[q.Run.ID]})
 		}
 	}
+	// Kept while a run is open, also when a read does not get to it.
+	maps.DeleteFunc(jobs.queueEarly, func(id int64, _ int) bool {
+		return !slices.ContainsFunc(open, func(o openRun) bool { return o.stored.Run.ID == id })
+	})
 	// A long list never takes the job reads' share.
 	c.perRead = max(c.perRead, c.sent()+left)
 	// Within a rank the run read longest ago first: one this read does not
@@ -485,20 +490,21 @@ func (c *queueCycle) run(repos []string) bool {
 }
 
 // readEarly asks once more for the jobs of runs that GitHub listed without them,
-// once for each attempt: a run that is stuck costs no wait at every read. One that still has none is unread, which holds every stop, until a later
-// read. The read of the queue stands whatever comes of this: false only when the
-// jobs can't be stored.
+// once for each attempt: a run that is stuck costs no wait at every read. One
+// that still has none is unread, which holds every stop, until a later read. The
+// read of the queue stands whatever comes of this: false only when the jobs
+// can't be stored.
 func (c *queueCycle) readEarly(runs []openRun) bool {
-	jobs, asked, still := c.server.jobs, map[int64]int{}, len(runs)
+	jobs, still := c.server.jobs, len(runs)
+	if jobs.queueEarly == nil {
+		jobs.queueEarly = map[int64]int{}
+	}
 	var left []openRun
 	for _, o := range runs {
-		if attempt, ok := jobs.queueEarly[o.run.ID]; ok && attempt == o.run.Attempt {
-			asked[o.run.ID] = attempt
-		} else {
+		if attempt, ok := jobs.queueEarly[o.run.ID]; !ok || attempt != o.run.Attempt {
 			left = append(left, o)
 		}
 	}
-	jobs.queueEarly = asked
 	if len(left) > 0 && c.more() && c.server.Now().Add(queueJobsWait).Before(c.until) {
 		jobs.wait(c.req, queueJobsWait)
 	} else {
@@ -514,11 +520,11 @@ func (c *queueCycle) readEarly(runs []openRun) bool {
 			if a.err != nil {
 				continue
 			}
-			asked[a.run.ID] = a.run.Attempt
 			toCome, err := c.server.Store.SaveOpenRunJobs(c.ctx, group[i].repo, a.run, a.jobs, c.now)
 			if err != nil {
 				return c.fail(group[i].repo, "store workflow jobs", err)
 			}
+			jobs.queueEarly[a.run.ID] = a.run.Attempt
 			if !toCome {
 				still--
 			}
