@@ -396,6 +396,9 @@ type Input struct {
 	Replace map[string]string
 	// HistoryUnknown: Covers may be short, so no machine is stopped.
 	HistoryUnknown bool
+	// Incomplete: something could not be read. What that holds back is said where
+	// it is missing; here it only marks a decision that did not have everything.
+	Incomplete bool
 	// StopsHeld is why no machine is stopped although the queue is current
 	// (store.QueueHoldsStops): jobs may wait that Demand lacks. "" for none.
 	StopsHeld string

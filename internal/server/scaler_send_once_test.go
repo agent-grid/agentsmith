@@ -143,7 +143,7 @@ func (l *liveFixture) wantOpen(w *wire, when string) {
 		l.t.Errorf("%s: rows %+v", when, rows)
 	}
 	holds, err := l.e.st.ScalerHolds(l.t.Context())
-	if err != nil || len(holds) != 1 || holds[0].Phase != store.HoldWanted || holds[0].ActionID == 0 {
+	if err != nil || len(holds) != 1 || holds[0].Phase != store.HoldSent || holds[0].ActionID == 0 {
 		l.t.Errorf("%s: holds %+v, %v", when, holds, err)
 	}
 }

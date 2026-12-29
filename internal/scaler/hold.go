@@ -19,4 +19,7 @@ type Listener struct {
 	Scope string `json:"scope"`
 	ID    int64  `json:"id"`
 	Name  string `json:"name"`
+	// Labels are all it had in the last read before the hold was asked for,
+	// exactly as GitHub gave them. nil: not known.
+	Labels []string `json:"labels"`
 }

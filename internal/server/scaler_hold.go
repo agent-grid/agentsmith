@@ -2,7 +2,13 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"time"
 
+	"github.com/agent-grid/agentsmith/internal/mcp"
+	"github.com/agent-grid/agentsmith/internal/scaler"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
@@ -17,4 +23,38 @@ func (s *Server) openHold(ctx context.Context, machine string) (int64, error) {
 		}
 	}
 	return 0, err
+}
+
+// mcpHoldsTool tells the program that changes the labels which machines are held
+// (SPEC.md §5.5 "Holds before a stop"). All of them, or an error.
+func (s *Server) mcpHoldsTool() mcp.Tool {
+	return mcp.Tool{
+		Access: mcp.ReadTool,
+		Name:   "scaler_holds", Title: "Holds before a stop",
+		Description: "The machines whose runners are held before the scaler stops them, by phase, with the labels that each runner gets back afterwards, and when the scaler last decided. " +
+			"For the program that changes those labels; AgentSmith only reads them. The list is whole or the tool fails: a failure says nothing about any hold.",
+		InputSchema: mcp.Obj(nil), OutputSchema: mcp.ScalerHoldsSchema,
+		Call: func(ctx context.Context, _ json.RawMessage) (any, int, error) {
+			at := s.Now()
+			holds, err := s.Store.ScalerHolds(ctx)
+			if err != nil {
+				return nil, 0, err
+			}
+			out := &mcp.ScalerHolds{AsOf: mcp.Time(at), Complete: true, HoldLabel: scaler.StopHoldLabel, Holds: []mcp.ScalerHold{}}
+			if decided := s.scaler.decided.Load(); decided != 0 {
+				out.LastDecisionAt = mcp.TimePtr(new(time.Unix(decided, 0)))
+			}
+			for _, h := range holds {
+				x := mcp.ScalerHold{ID: strconv.FormatInt(h.ID, 10), MachineID: h.MachineID, Phase: h.Phase, Since: mcp.Time(h.PhaseAt), Runners: []mcp.HeldRunner{}}
+				for _, r := range h.Roster {
+					if r.Labels == nil {
+						return nil, 0, fmt.Errorf("hold %d doesn't have the labels of runner %d", h.ID, r.ID)
+					}
+					x.Runners = append(x.Runners, mcp.HeldRunner{GitHubID: r.ID, Name: r.Name, Scope: r.Scope, Labels: r.Labels})
+				}
+				out.Holds = append(out.Holds, x)
+			}
+			return out, len(out.Holds), nil
+		},
+	}
 }

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
@@ -59,6 +60,7 @@ type scalerState struct {
 	wake      chan struct{}          // the queue was read
 	guard     guardState
 	watch     guardWatch
+	decided   atomic.Int64 // when the last decision was made that had read all it needs, 0 for none
 }
 
 func (s *Server) initScaler() {
@@ -281,6 +283,9 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 		}
 		return err
 	}
+	if !d.Stale && in.StopsHeld == "" && !in.Incomplete {
+		s.scaler.decided.Store(now.Unix())
+	}
 	if d.Stale != last.Stale {
 		s.Log.Info("scaler", "stale", d.Stale)
 	}
@@ -477,7 +482,7 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 			return in, err
 		}
 		s.Log.Warn("could not read what jobs asked for: no machine is stopped", "err", err)
-		in.HistoryUnknown = true
+		in.HistoryUnknown, in.Incomplete = true, true
 	}
 	for _, a := range history {
 		if !routing.Hosted(a.Labels) {
@@ -495,7 +500,7 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 	if readErr != nil && !errors.Is(readErr, store.ErrHandsOffRead) {
 		return in, readErr
 	}
-	in.HandsOffVersion = owner.Version
+	in.HandsOffVersion, in.Incomplete = owner.Version, in.Incomplete || readErr != nil
 	longest := in.Settings.Idle
 	for _, rule := range owner.Machines {
 		longest = max(longest, second(rule.IdleS))
@@ -666,6 +671,7 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 			return in, err
 		}
 		s.Log.Warn("could not read what the machines cost today: none is started", "err", err)
+		in.Incomplete = true
 	}
 	// Never invent an on event from a failed request. While its power is
 	// uncertain use the existing full-day bound for missing charge data.

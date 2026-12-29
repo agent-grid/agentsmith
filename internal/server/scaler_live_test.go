@@ -250,7 +250,7 @@ func (l *liveFixture) held(ctx context.Context, machine string) (int64, error) {
 			return 0, err
 		}
 	}
-	h, err := st.AskHold(ctx, machine, []scaler.Listener{{Scope: "acme", ID: 1, Name: "build"}}, now)
+	h, err := st.AskHold(ctx, machine, []scaler.Listener{{Scope: "acme", ID: 1, Name: "build", Labels: sizeS}}, now)
 	return h.ID, err
 }
 

@@ -28,7 +28,7 @@ const (
 )
 
 func (s *Server) mcpTools() []mcp.Tool {
-	tools := append(s.mcpFleetTools(), append(s.mcpJobTools(), s.mcpAttentionTool(), s.mcpBurstTool())...)
+	tools := append(s.mcpFleetTools(), append(s.mcpJobTools(), s.mcpAttentionTool(), s.mcpBurstTool(), s.mcpHoldsTool())...)
 	tools = append(tools, s.mcpDrainTools()...)
 	tools = append(tools, s.mcpJoinTools()...)
 	tools = append(tools, s.mcpSyncTool())
