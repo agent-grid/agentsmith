@@ -2,7 +2,7 @@ name: CI
 
 # Ordinary CI runs on our self-hosted runners in the agentsmith-ci group.
 # Releases, Pages and manual benchmarks have their own runner selectors.
-# Docs-only pull requests use the light jobs. Main and manual runs use all jobs.
+# Docs-only pull requests skip the four heavy jobs. Main and manual runs use all jobs.
 # A daily run on main, at the quietest hour, race-tests SQLite too.
 #
 # - changes: classify the checked-out pull request diff.
@@ -20,9 +20,9 @@ name: CI
 # - test: the required check for classification, policy and the four heavy jobs.
 #
 # Every job names a runner label, so a runner can be drained by its label.
-# Heavy jobs use agentsmith-linux. Keep Go concurrency at three on shared
-# Linux hosts. The classifier, policy, ui and the required gate
-# use agentsmith-light, so they never hold a race job's runner.
+# All jobs use agentsmith-linux, the label that on-demand machines are started
+# for: a job with a label that no machine is started for would wait until GitHub
+# gives up. Keep Go concurrency at three on shared Linux hosts.
 
 on:
   pull_request:
@@ -52,7 +52,7 @@ jobs:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
       group: agentsmith-ci
-      labels: [agentsmith-light]
+      labels: [agentsmith-linux]
     timeout-minutes: 2
     outputs:
       docs_only: ${{ steps.paths.outputs.docs_only }}
@@ -566,7 +566,7 @@ jobs:
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on:
       group: agentsmith-ci
-      labels: [agentsmith-light]
+      labels: [agentsmith-linux]
     timeout-minutes: 2
     steps:
       - *resource_start
@@ -602,7 +602,7 @@ jobs:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
       group: agentsmith-ci
-      labels: [agentsmith-light]
+      labels: [agentsmith-linux]
     timeout-minutes: 10
     steps:
       - *resource_start
@@ -638,7 +638,7 @@ jobs:
     if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.changes.outputs.ui != 'false') }}
     runs-on:
       group: agentsmith-ci
-      labels: [agentsmith-light]
+      labels: [agentsmith-linux]
     timeout-minutes: 8
     env:
       UI_DIR: ui-${{ github.run_id }}-${{ github.run_attempt }}
