@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -1086,13 +1087,6 @@ type refusedTry struct {
 	told bool // as a missed stop: it has its row
 }
 
-// lastStop is the last try to stop the machine, when that was refused.
-func (s *Server) lastStop(machine string) refusedTry {
-	s.scaler.actMu.Lock()
-	defer s.scaler.actMu.Unlock()
-	return s.scaler.refused[refusedKey{machine, true}]
-}
-
 // stopsTold: these tries, by machine, have their row. A newer one does not.
 func (s *Server) stopsTold(tries map[string]refusedTry) {
 	s.scaler.actMu.Lock()
@@ -1129,8 +1123,8 @@ func (s *Server) setRefused(row api.ScalerAction, why scaler.Refusal) {
 
 // refusedTries keeps the machines whose last try was refused out of in for a
 // while, so that others get their turn. The daily limit counts from 00:00 UTC:
-// what it refused the day before is forgotten.
-func (s *Server) refusedTries(in *scaler.Input, now time.Time) {
+// what it refused the day before is forgotten. It returns the refusals that stand.
+func (s *Server) refusedTries(in *scaler.Input, now time.Time) map[refusedKey]refusedTry {
 	s.scaler.actMu.Lock()
 	defer s.scaler.actMu.Unlock()
 	for key, r := range s.scaler.refused {
@@ -1160,14 +1154,14 @@ func (s *Server) refusedTries(in *scaler.Input, now time.Time) {
 			}
 		}
 	}
+	return maps.Clone(s.scaler.refused)
 }
 
-// refusedNow is the refusals that stand while their machine is tried again.
-func (s *Server) refusedNow(tried []scaler.Action) (out []scaler.Refusal) {
-	s.scaler.actMu.Lock()
-	defer s.scaler.actMu.Unlock()
+// refusedNow is the refusals in refused that stand while their machine is tried
+// again.
+func refusedNow(refused map[refusedKey]refusedTry, tried []scaler.Action) (out []scaler.Refusal) {
 	for _, a := range tried {
-		if r, ok := s.scaler.refused[refusedKey{a.Machine, a.Stop}]; ok {
+		if r, ok := refused[refusedKey{a.Machine, a.Stop}]; ok {
 			r.why.Requires = a.Requires
 			out = append(out, r.why)
 		}
@@ -1176,10 +1170,8 @@ func (s *Server) refusedNow(tried []scaler.Action) (out []scaler.Refusal) {
 }
 
 // refusedDetail is the detail of the try that r repeats.
-func (s *Server) refusedDetail(r scaler.Refusal) string {
-	s.scaler.actMu.Lock()
-	defer s.scaler.actMu.Unlock()
-	if t, ok := s.scaler.refused[refusedKey{r.Machine, r.Stop}]; ok && t.why.Reason == r.Reason {
+func refusedDetail(refused map[refusedKey]refusedTry, r scaler.Refusal) string {
+	if t, ok := refused[refusedKey{r.Machine, r.Stop}]; ok && t.why.Reason == r.Reason {
 		return t.why.Detail
 	}
 	return ""
