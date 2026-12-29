@@ -90,8 +90,9 @@ type notDone struct {
 // decide is one decision, with what it has to read. An old runner list proves
 // nothing, neither that something is due nor that nothing is: when anything
 // could be due if it were wrong (couldBeDue), it is read again and the decision
-// is made on that. Otherwise nothing is read.
-func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, settings api.Settings, last scalerLast) (in scaler.Input, d scaler.Decision, not []notDone, detail string, err error) {
+// is made on that. Otherwise nothing is read. refused is the refused tries that d
+// was made on: one that ends later counts at the next decision.
+func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, settings api.Settings, last scalerLast) (in scaler.Input, d scaler.Decision, not []notDone, refused map[refusedKey]refusedTry, detail string, err error) {
 	failed := map[string]bool{} // jobs GitHub could not say anything about
 	unasked := false            // nor was one asked for that had to be
 	again := func(p waitPicture) error {
@@ -113,7 +114,7 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 			m.OnFrom = from
 		}
 		powerSince(&in, last, now)
-		s.refusedTries(&in, now)
+		refused = s.refusedTries(&in, now)
 		d = scaler.Decide(in)
 		return nil
 	}
@@ -154,7 +155,7 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 		in.Spend.NotRecorded = slices.Clone(in.Spend.NotRecorded)
 		for i, m := range in.Machines {
 			j := slices.IndexFunc(sure.Machines, func(x scaler.Machine) bool { return x.ID == m.ID })
-			doubt := m.BusyWhy == scalerSilent || m.Power == scaler.Off && !m.UnknownFrom.IsZero()
+			doubt := m.BusyWhy == scalerSilent || !m.UnknownFrom.IsZero()
 			if doubt && j >= 0 && sure.Machines[j].Power == scaler.PowerNotKnown {
 				in.Machines[i] = sure.Machines[j]
 				// What it cost is as doubtful.

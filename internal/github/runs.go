@@ -113,7 +113,7 @@ type RunSlice struct {
 }
 
 // RunsWithStatus lists repo's runs GitHub shows with status (queued,
-// in_progress), newest first, with conditional requests: an unchanged page
+// in_progress, waiting, ...), newest first, with conditional requests: an unchanged page
 // answers 304. complete is false when there are more than maxPages pages.
 func (c *Client) RunsWithStatus(ctx context.Context, repo, status string, maxPages int) (runs []Run, complete bool, err error) {
 	u := c.endpoint(repo, "/actions/runs")

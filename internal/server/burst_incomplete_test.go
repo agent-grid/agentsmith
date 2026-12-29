@@ -169,8 +169,8 @@ func TestBurstGivesNoVMUpOnAnIncompleteRead(t *testing.T) {
 		e.hub.edit(func() {
 			e.hub.paths = nil
 			e.hub.gate = func(p string) {
-				if p == "/repos/acme/web/actions/runs" {
-					e.pass(7 * time.Second)
+				if strings.HasPrefix(p, "/repos/acme/web/actions/runs?") {
+					e.pass(2500 * time.Millisecond)
 				}
 			}
 		})

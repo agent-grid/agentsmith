@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,8 +74,8 @@ func TestQueueCompleteAsOf(t *testing.T) {
 		// The lists of the first repository take over half of the read's time.
 		e.hub.edit(func() {
 			e.hub.gate = func(p string) {
-				if p == "/repos/acme/web/actions/runs" {
-					e.pass(7 * time.Second)
+				if strings.HasPrefix(p, "/repos/acme/web/actions/runs?") {
+					e.pass(2500 * time.Millisecond)
 				}
 			}
 		})

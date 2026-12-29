@@ -184,7 +184,7 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 		// back to now, and waits and idle times only look shorter.
 		s.Log.Warn("the clock was set back: scaler decisions go on from now", "last", last.At)
 	}
-	in, d, not, detail, err := s.decide(ctx, now, p, settings, last)
+	in, d, not, refused, detail, err := s.decide(ctx, now, p, settings, last)
 	if err != nil {
 		return err
 	}
@@ -259,17 +259,20 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 			rows = append(rows, row)
 		}
 	}
-	tries := map[string]refusedTry{} // by machine: the try, if there was one
+	tries := map[string]refusedTry{} // by machine: the dropped stop, if there was one
 	refuse := func(ref api.ScalerRefusal, row api.ScalerAction) {
 		next.Refusals = append(next.Refusals, ref)
 		told := slices.Contains(last.Refusals, ref)
 		if missedStop(ref) {
-			tries[ref.MachineID] = s.lastStop(ref.MachineID)
-			if from, ok := unknown[ref.MachineID]; ok {
+			told = false
+			if try := refused[refusedKey{ref.MachineID, true}]; try.why.Reason == scaler.PowerUnknown {
+				tries[ref.MachineID], told = try, try.told
+			}
+			// A dropped stop that has its row says nothing of a silence that began
+			// after it: when that lasts, it is another missed stop.
+			if from, ok := unknown[ref.MachineID]; ok && !told {
 				_, told = missedFrom[ref.MachineID]
 				missedFrom[ref.MachineID] = from
-			} else { // on again, and the refusal of the last try still stands
-				told = tries[ref.MachineID].told
 			}
 		}
 		if !told {
@@ -277,10 +280,10 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 			rows = append(rows, row)
 		}
 	}
-	for _, r := range append(d.Refusals, s.refusedNow(d.Actions)...) {
+	for _, r := range append(d.Refusals, refusedNow(refused, d.Actions)...) {
 		// A previous last check can't say what a restart would cost now.
 		if r.Reason != scaler.LastOn {
-			r.Detail = cmp.Or(r.Detail, s.refusedDetail(r))
+			r.Detail = cmp.Or(r.Detail, refusedDetail(refused, r))
 		}
 		if r.Stop && r.Reason == scaler.PowerUnknown { // no list from after its last start or stop
 			r.Detail = cmp.Or(r.Detail, scalerListOld)

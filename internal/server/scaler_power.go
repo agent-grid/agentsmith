@@ -29,14 +29,19 @@ func powerSince(in *scaler.Input, last scalerLast, now time.Time) {
 		switch {
 		case m.Power == scaler.Off:
 			proof := offProof(*m, in.Known[m.ID])
+			// A newer list had it off too, and is too old by now.
+			if off := last.OffAt[m.ID]; off.After(proof) && !off.After(now) {
+				proof = off
+			}
 			newer := func(at time.Time) bool { return at.After(proof) && !at.After(now) }
 			switch {
 			case known && !proof.After(since): // an older list than what made it unknown
-				m.UnknownFrom, m.StopMissed = since, last.MissedFrom[m.ID].Equal(since)
+				maybeOn(in, m, since, last.OnlineAt[m.ID])
+				m.StopMissed = last.MissedFrom[m.ID].Equal(since)
 			case startedUnseen(*m, in.Known[m.ID]):
 			// A newer list had it on, and is too old by now, or a job ended on it.
 			case newer(last.OnlineAt[m.ID]), newer(m.IdleFrom):
-				m.UnknownFrom = now.UTC()
+				maybeOn(in, m, now.UTC(), last.OnlineAt[m.ID])
 			default:
 				m.OffAt = proof.UTC()
 			}
@@ -51,6 +56,20 @@ func powerSince(in *scaler.Input, last scalerLast, now time.Time) {
 		default:
 			m.UnknownFrom = now.UTC()
 		}
+	}
+}
+
+// maybeOn: m looks off, but something newer than the proof of that speaks for it
+// being on. So its power is not known, since from, and nor is what it cost. online
+// is the newest list so far that had a runner of it online: with it the cloud's
+// older word doesn't count again (scaler.Machine.After).
+func maybeOn(in *scaler.Input, m *scaler.Machine, from, online time.Time) {
+	m.Power, m.BusyWhy, m.UnknownFrom = scaler.PowerNotKnown, scalerListOld, from
+	if online.After(m.OnlineAt) && !online.After(in.Now) {
+		m.OnlineAt = online
+	}
+	if !slices.Contains(in.Spend.NotRecorded, m.ID) {
+		in.Spend.NotRecorded = append(in.Spend.NotRecorded, m.ID)
 	}
 }
 

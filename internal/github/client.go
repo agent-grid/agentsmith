@@ -172,10 +172,17 @@ func (r Run) Older(o Run) bool {
 }
 
 // Replaces reports whether r, from a list read after the one with o, is what
-// counts of their run: the newer state, and the one in progress when neither is
-// newer. GitHub can answer a list from before another.
+// counts of their run: the newer state. When neither is newer it is the one in
+// progress, or the one that GitHub no longer holds back: it can let a run go
+// without moving updated_at. GitHub can answer a list from before another.
 func (r Run) Replaces(o Run) bool {
-	return o.Older(r) || !r.Older(o) && r.Status == "in_progress"
+	return o.Older(r) || !r.Older(o) && (r.Status == "in_progress" || o.Held() && !r.Held())
+}
+
+// Held: GitHub holds the run back, for an approval or its concurrency group, or
+// has not taken it up yet. Other jobs of the run can still run or be queued.
+func (r Run) Held() bool {
+	return r.Status == "waiting" || r.Status == "pending" || r.Status == "requested"
 }
 
 // ForkPR reports whether the run is a pull request from a fork of repo:

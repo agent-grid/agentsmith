@@ -72,16 +72,26 @@ func TestTheSecondQueuedListIsConditional(t *testing.T) {
 				}
 			}
 		})
-		if !slices.Equal(lists, queueLists) {
+		// Those asked for at once come in any order.
+		asked, from := slices.Clone(lists), 0
+		for _, together := range queueLists {
+			to := min(from+len(together), len(asked))
+			if slices.Sort(asked[from:to]); !slices.Equal(asked[from:to], slices.Sorted(slices.Values(together))) {
+				t.Fatalf("lists asked for: %q", lists)
+			}
+			from = to
+		}
+		if from != len(asked) {
 			t.Fatalf("lists asked for: %q", lists)
 		}
 		return tags, e.fastCount() - before
 	}
-	// The first read: two lists and the jobs count, the second queued list not.
-	if tags, n := read(time.Minute, nil); tags[0] != "" || tags[2] == "" || n != 3 {
-		t.Errorf("the first read: ETags %q, %d requests counted, want 3", tags, n)
+	// The first read: every list and the jobs count, the second queued list not.
+	last := queueListCount - 1
+	if tags, n := read(time.Minute, nil); tags[0] != "" || tags[last] == "" || n != queueListCount {
+		t.Errorf("the first read: ETags %q, %d requests counted, want %d", tags, n, queueListCount)
 	}
-	if tags, n := read(2*time.Minute, nil); tags[0] == "" || tags[0] != tags[2] || n != 0 {
+	if tags, n := read(2*time.Minute, nil); tags[0] == "" || tags[0] != tags[last] || n != 0 {
 		t.Errorf("nothing changed: ETags %q, %d requests counted, want 0", tags, n)
 	}
 	// The run starts after the first list: that list, the one in progress and
@@ -158,7 +168,8 @@ func TestAnOutdatedSecondQueuedListOfTheSameTime(t *testing.T) {
 	}
 }
 
-// At the smallest read, two busy repositories are still both listed in each.
+// At the smallest read, two busy repositories are still both listed in each,
+// once every list was read: the first time each counts, also an empty one.
 func TestTheSecondQueuedListTakesNoRoom(t *testing.T) {
 	e := queueTest(t, "acme/web", "acme/api")
 	if err := e.s.Store.PutSetting(t.Context(), store.SettingGitHubRequestsPerHour, 240); err != nil {
@@ -168,6 +179,8 @@ func TestTheSecondQueuedListTakesNoRoom(t *testing.T) {
 	for i, repo := range []string{"acme/web", "acme/api"} {
 		runs = append(runs, e.hub.add(repo, int64(2*i+1), e.t0, "queued", selfHosted, "queued"), e.hub.add(repo, int64(2*i+2), e.t0, "in_progress", selfHosted, "in_progress"))
 	}
+	e.read(20 * time.Second)
+	e.read(40 * time.Second)
 	for n := range 4 {
 		at := time.Duration(n+1) * 2 * time.Minute
 		e.hub.touch(e.t0.Add(at), runs...)
