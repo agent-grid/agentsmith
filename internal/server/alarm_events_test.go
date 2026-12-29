@@ -811,6 +811,21 @@ func TestAffectedMachines(t *testing.T) {
 	guard := func(who alarmWho) string {
 		return alarmText(&store.Alarm{ID: 1, Act: true, Pending: store.AlarmNew}, "guard_missing", who, 1, "")
 	}
+	// Each of the shutdown times says when a removed machine leaves the list, but its end doesn't.
+	const leave = " Once a removed machine is off in Azure, take it off the scaler's list."
+	for code, r := range alarmRules {
+		if !r.fleet || r.level != alarmAct {
+			continue
+		}
+		for _, pending := range []string{store.AlarmNew, store.AlarmRepeat, store.AlarmDue, store.AlarmOver} {
+			for _, removed := range []bool{false, true} {
+				text := alarmText(&store.Alarm{ID: 1, Act: true, Pending: pending}, code.code, alarmWho{[]string{"build-1"}, removed}, 1, "")
+				if said := strings.HasSuffix(text, leave); said != (removed && pending != store.AlarmOver) {
+					t.Errorf("%s, removed %v: %q", pending, removed, text)
+				}
+			}
+		}
+	}
 	if got := guard(alarmWho{names: []string{"build-1"}}); !strings.HasSuffix(got, "Affected: build-1. Set one in Azure for each.") {
 		t.Errorf("%q", got)
 	}

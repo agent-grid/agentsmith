@@ -59,7 +59,7 @@ var alarmRules = func() map[alarmCode]alarmRule {
 	act := func(text string) alarmRule { return alarmRule{level: alarmAct, text: text} }
 	many := func(text, several string) alarmRule { return alarmRule{level: alarmAct, text: text, several: several} }
 	info := func(text string) alarmRule { return alarmRule{level: alarmInfo, text: text} }
-	const offList = "Take removed machines off the scaler's list."
+	const offList = "Once a removed machine is off in Azure, take it off the scaler's list."
 	guard := func(rank int, text string) alarmRule {
 		return alarmRule{level: alarmAct, event: alarmGuard, rank: rank, fleet: true, text: text, alone: true,
 			// The watch can also have been turned off.

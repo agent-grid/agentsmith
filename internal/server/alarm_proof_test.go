@@ -310,7 +310,7 @@ func TestAlarmsOutliveTheirMachine(t *testing.T) {
 		if !strings.Contains(x.got[0], "Affected: build-1 (removed). Azure turns off") {
 			t.Errorf("%q", x.got)
 		}
-		if !strings.HasSuffix(x.got[0], "Take removed machines off the scaler's list.") {
+		if !strings.HasSuffix(x.got[0], "Once a removed machine is off in Azure, take it off the scaler's list.") {
 			t.Errorf("not how it ends: %q", x.got)
 		}
 		w.move(0, 180)
