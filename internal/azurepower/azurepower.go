@@ -264,6 +264,9 @@ func orNil(err *Error) error {
 
 var vmRE = regexp.MustCompile(`(?i)^/subscriptions/([^/]+)/resourceGroups/([^/]+)/providers/Microsoft\.Compute/virtualMachines/([^/]+)$`)
 
+// ValidVMID reports whether id names one VM that this package can ask about.
+func ValidVMID(id string) bool { return validVMID(id) }
+
 // validVMID reports whether id is the full resource id of one VM and safe as
 // a URL path: nothing after the name, so no other resource and no action.
 func validVMID(id string) bool {

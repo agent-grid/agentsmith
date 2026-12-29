@@ -2622,7 +2622,7 @@ What was decided is checked again on what is read right before, and only then se
 6. Azure is asked. A stop is one request, never two ("One request per stop"). A start whose sign-in is refused (401) is sent once more with a new token.
 7. Azure is read every 10 seconds until it says `running` or `deallocated`, and after a start until the machine is seen. Only then is it recorded; `starting` is not on. The first time a stop is confirmed marks the machine as stopped on purpose (§3.2, `scaler`), in the same transaction and once: a later look or a restart does not set it again. A start clears the mark when it is sent. A mark that can't be written is logged and holds nothing up.
 
-**The hold before a stop.** GitHub can give a machine a job between the last look at it and the call to Azure, and that job would be lost. So a stop needs a hold on new jobs of its machine. AgentSmith changes no runner that it did not create or adopt; it writes down which runners are to be held (`scaler_holds`), and how they are held is not part of this yet (#711). Each hold is for one machine and one stop. A machine has at most one that is not closed, and none is asked for while a start or stop of it is under way.
+**The hold before a stop.** GitHub can give a machine a job between the last look at it and the call to Azure, and that job would be lost. So a stop needs a hold on new jobs of its machine. AgentSmith changes no runner that it did not create or adopt; it writes down which runners are to be held (`scaler_holds`), and how they are held is not part of this yet (#711; the keeper of §3.12 will do it for the machines an administrator lists). Each hold is for one machine and one stop. A machine has at most one that is not closed, and none is asked for while a start or stop of it is under way.
 
 - In the transaction that writes a stop, the hold must be this machine's, still wanted, asked for at most 15 minutes ago (`store.HoldSendFor`), and not used by any stop yet. Without it there is no stop (`no_hold`); there is no way around it. A stop that was written down and then not sent gives its hold back.
 - A hold is not released while the stop sent under it is not over, whatever its age.
@@ -2772,6 +2772,62 @@ A test reads the codes from the source and fails when one has no level. A critic
 **Storage.** A change writes the token, the settings and the last results in one transaction, so what was confirmed for one token or group never stands beside another. The status reads them together with the link, so one answer never mixes old and new. The token is `telegram_bot_token` in the `secrets` table. The bot's name and the group are the setting `alarms`, the last results the state row `alarms`. The short names and the switch are in the setting too. The API never returns the token or the group's address.
 
 **A demo or development server** never asks Telegram anything: it runs no check, sends no alarm, and every write answers 403.
+
+### 3.12 The keeper: hold and release runners before a stop
+
+`agentsmith keeper` (#916) is a program of its own on the management host, under its own OS account. It is not the agent's keeper of managed runners (§3.2). It takes the labels off the runners of a machine that is about to be stopped, so that GitHub gives them no new job, and puts them back. Later it also moves the cloud's own shutdown time on. The server decides, asks for a hold, proves it and sends the power request (§3.10). The keeper only carries out, and never decides that a machine may stop.
+
+**Built so far:** the list, the decision and `keeper check`. Nothing runs it and nothing calls GitHub or Azure yet.
+
+**Why apart.** The server gets no right to change runners, so neither its web interface nor its accounts reach that right. The keeper has no inbound port and no way to write to the server, and can't start or stop a machine.
+
+#### The list
+
+`/etc/agentsmith/keeper.json`, on macOS `/Library/Application Support/agentsmith/keeper.json`. Only an administrator writes it: the root rule of `provision.json` (§3.5) is checked before every read, and no flag or variable names another file. Without the file the keeper is off. A file that breaks the root rule, has an unknown field, or a machine, cloud id or runner twice is refused as a whole, and nothing is touched.
+
+```json
+{"hold_label": "stop-hold", "max_held": 1, "lead_s": 7200,
+ "machines": [{"machine_id": "m1", "azure_id": "/subscriptions/…/virtualMachines/build-1",
+   "runners": [{"github_id": 11, "name": "build-1-a", "scope": "acme", "labels": ["linux", "x64"]}]}]}
+```
+
+- `max_held`: the most machines held at once, whatever the server asks (1 to 200).
+- `lead_s`: how far ahead the shutdown time is moved (5400 to 43200).
+- `machines`: at most 200, each with **every** runner it has and that runner's exact normal labels. `scope` is an organization.
+- The labels are a limit, not a second record of a hold: when the server's stored labels and the file differ, nothing is touched. Only "Held alone" below goes by the file by itself.
+
+#### Labels
+
+Each round compares the server's holds (`scaler_holds`) with what GitHub shows of every listed runner. The hold that the server stored before it asked is the record of what is under way, so the keeper keeps none: after a crash the next round comes to the same result. Labels are compared without case and order, as GitHub does.
+
+| Hold at the server | Labels at GitHub | The keeper |
+|---|---|---|
+| none | normal | nothing |
+| `hold` | normal | sets exactly `[hold_label]`, one request per runner |
+| `hold` | some held, some normal | goes on with the normal ones |
+| `hold` | anything else on one runner | nothing more; `labels_changed` |
+| `hold`, asked for over 15 minutes ago | normal | nothing; `hold_old`. The server sends no stop under it any more |
+| `hold`, `max_held` machines are held | normal | waits; `held_enough`. The oldest hold goes first. A machine whose runners could not be read counts as held |
+| `stop_sent` | any | nothing, whatever its age |
+| `release` | held or partly held | puts the normal labels back, each round until GitHub shows them. A runner with other labels stays as it is; `labels_changed` |
+| any | the runners differ from the file or from the hold (id, name, scope, number) | nothing; `roster_differs` |
+| any | not every runner was read | nothing; `not_read` |
+| for a machine that is not in the file | | nothing; `not_listed` |
+| none, or no usable answer | held | "Held alone" |
+
+**A usable answer** is complete, at most 60 seconds old, has at most one hold for a machine and no unknown phase. Anything else counts as no answer (`no_answer`), and an answer with another `hold_label` than the file's as none either (`hold_label`): no hold is set or released by it.
+
+**Held alone.** A machine can be held while no hold explains it: the server was restored from a backup, or it is silent. A stop may still be under way, since the server sends one up to 15 minutes after its hold was asked for, and it can be alive while the keeper does not reach it. So the labels of the file go back only when all of this holds:
+
+- for 20 minutes no usable answer named a hold for the machine;
+- Azure has said `running`, or `deallocated`, and the same in every read, for at least a minute. `stopping`, `starting`, `stopped` or a failed read begins that minute again (`cloud_not_read` once the 20 minutes are over and Azure can't be read);
+- the runner has exactly the hold label.
+
+The wait is only in memory. A restart begins it again, which is the safe side.
+
+#### `keeper check`
+
+Reads the list and says whether it is valid, with `--json` as an object. Exit 0 valid, 3 no list, 6 refused. It sends nothing.
 
 ## 4. Security model
 
@@ -4588,6 +4644,7 @@ agentsmith server token create [--short] [--ttl 1h] [--uses 1] [--runner-repo o/
 agentsmith server github set-token [--provision] [--token-file F]   # else stdin
 agentsmith server burst set-credential azure|github | clear-credential azure|github [--data-dir DIR]   # §3.8; set reads stdin
 agentsmith server scaler set [--data-dir DIR] < settings.json   # §3.10; changes the fields sent
+agentsmith keeper check [--json]   # §3.12; the list of machines whose runners may be held
 agentsmith server github token-source set (--url URL [--credential-file F] | -- PROGRAM [ARG...]) [--no-check] | check | clear   # §4.1.1
 agentsmith server github app-token --app-id ID --installation-id ID --key-file F   # the reference signer, §4.1.1
 agentsmith server watch add|remove|list [owner/repo]
@@ -5280,6 +5337,7 @@ internal/burst/            on-demand cloud VMs: how many the waiting jobs call f
 internal/burst/azure/      the Azure client behind it (§3.8)
 internal/azurepower/       reads, starts and deallocates Azure VMs that already exist; signs in with a certificate (docs/azure-power.md)
 internal/scaler/           which existing machines to start and stop (§3.10)
+internal/keeper/           the keeper: holds and releases the runners of listed machines (§3.12)
 internal/telegram/         the Telegram client of the alarm channel (§3.11)
 internal/azurepower/       reads, starts and deallocates Azure VMs that already exist; signs in with a certificate (docs/azure-power.md)
 internal/agent/            agent loop, heartbeat client, join, status, doctor, config file
