@@ -65,6 +65,7 @@ var (
 	scopeRE   = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
 )
 
+// validLabel also refuses U+FFFD: the decoder puts it in place of broken text.
 func validLabel(s string) bool {
 	return s != "" && !strings.ContainsRune(s, utf8.RuneError) && len(s) <= 100 && !strings.ContainsFunc(s, func(r rune) bool { return r <= ' ' || r == ',' || r == 0x7f })
 }
@@ -105,9 +106,6 @@ func Load(path string) (File, error) {
 }
 
 func parse(raw []byte) (File, error) {
-	if !utf8.Valid(raw) {
-		return File{}, errors.New("the list is not valid: it is not UTF-8")
-	}
 	if err := plainKeys(json.NewDecoder(bytes.NewReader(raw))); err != nil {
 		return File{}, fmt.Errorf("the list is not valid: %w", err)
 	}
