@@ -206,6 +206,10 @@ func TestSeenOffThenOnInAnOutage(t *testing.T) {
 			l.wantMissed("too early", 0, 0)
 			l.outage(6)
 			l.wantMissed("in the outage", 1, 1)
+			// It counts as on, and what it cost as not known.
+			if got := l.read(); got.On != 2 || !slices.Contains(got.NotRecorded, l.id[0]) {
+				t.Errorf("%d on, want 2; not recorded %q", got.On, got.NotRecorded)
+			}
 			l.wantSent()
 		})
 	}
@@ -214,19 +218,29 @@ func TestSeenOffThenOnInAnOutage(t *testing.T) {
 // It reported while nothing was decided, and is silent again for so long that
 // the first decision has another missed stop.
 func TestAnotherMissedStop(t *testing.T) {
-	l := newLiveFixture(t)
-	l.agent[1], l.runner[1].Busy = true, true
-	l.minute()
-	l.lost()
-	l.minutes(13)
-	l.wantMissed("the first", 1, 1)
-	l.up[0] = true
-	l.e.advance(time.Minute)
-	l.beat()
-	l.up[0] = false
-	l.e.advance(12 * time.Minute)
-	l.minute()
-	l.wantMissed("the second", 2, 1)
+	for name, online := range map[string]bool{"not listed": false, "GitHub has it online at first": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			l := newLiveFixture(t)
+			l.agent[1], l.runner[1].Busy = true, true
+			l.minute()
+			l.lost()
+			l.minutes(13)
+			l.wantMissed("the first", 1, 1)
+			l.up[0] = true
+			l.e.advance(time.Minute)
+			l.beat()
+			l.up[0] = false
+			l.e.advance(12 * time.Minute)
+			if online {
+				l.hub(func() { l.names[0], l.gh.gone[101] = "build-1-a", false })
+				l.minute()
+				l.lost()
+			}
+			l.minute()
+			l.wantMissed("the second", 2, 1)
+		})
+	}
 }
 
 // GitHub can't be read at all. The jobs are not known then, but a machine that
@@ -300,6 +314,64 @@ func TestDroppedStopIsRecorded(t *testing.T) {
 	l.wantMissed("dropped", 1, 0)
 	l.minutes(5)
 	l.wantMissed("later", 1, 0)
+}
+
+// Its stop was dropped as of unknown power, and it is on again. The next try waits
+// for its turn over several decisions. That is one row, not one for each decision,
+// also when one still found the machine silent and others found it not due.
+func TestDroppedStopThenOnAgain(t *testing.T) {
+	for name, silent := range map[string]int{"at once": 0, "after a decision": 1} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			l := idling(t)
+			l.set(func(s *api.ScalerSettings) { l.setUp(s); s.StopEnabled, s.StartEnabled, s.IdleS = true, true, 120 })
+			tried := false
+			l.az.set(func() {
+				l.az.during = func(string) {
+					if !tried {
+						tried = true
+						l.lost()
+						l.e.advance(31 * time.Second)
+					}
+				}
+			})
+			for range 5 {
+				if l.minute(); tried {
+					break
+				}
+			}
+			c := &l.e.srv.scaler
+			key := refusedKey{l.id[0], true}
+			if why := l.e.srv.lastStop(l.id[0]).why.Reason; why != scaler.PowerUnknown {
+				t.Fatalf("the stop was refused as %q", why)
+			}
+			l.minutes(silent)
+			l.wantMissed("silent", silent, 0)
+			l.hub(func() { l.up[0], l.names[0], l.gh.gone[101] = true, "build-1-a", false })
+			for range cap(c.stops) { // other stops have every turn
+				c.stops <- struct{}{}
+			}
+			defer func() {
+				for range cap(c.stops) {
+					<-c.stops
+				}
+				l.e.srv.Wait()
+			}()
+			due := false
+			for range 5 {
+				l.scalerFixture.minute()
+				c.actMu.Lock()
+				_, stands := c.refused[key]
+				due = due || stands && c.acting[l.id[0]]
+				c.actMu.Unlock()
+			}
+			if !due {
+				t.Error("it was not due while the refusal stood")
+			}
+			l.wantMissed("on again", 1, 0)
+			l.wantSent()
+		})
+	}
 }
 
 // Draining: a person knows about it.
@@ -408,9 +480,12 @@ func TestPowerSince(t *testing.T) {
 		"it was refused in a gap":   {m: scaler.Machine{AgentAt: ago(4 * time.Minute), ReportAt: ago(2 * time.Hour)}, last: scalerLast{At: ago(6 * time.Minute), PowerUnknown: at(ago(time.Hour)), MissedFrom: at(ago(time.Hour))}, unknown: ago(time.Hour), missed: true},
 		"on and silent":             {m: scaler.Machine{Power: scaler.On, BusyWhy: scalerSilent}, last: scalerLast{PowerUnknown: at(ago(time.Hour))}, unknown: ago(time.Hour)},
 		"on":                        {m: scaler.Machine{Power: scaler.On}, last: scalerLast{PowerUnknown: at(ago(time.Hour))}},
+		"on, it reported in a gap":  {m: scaler.Machine{Power: scaler.On, BusyWhy: scalerSilent, AgentAt: ago(time.Minute), ReportAt: ago(time.Minute)}, last: scalerLast{At: ago(47 * time.Hour), PowerUnknown: at(ago(48 * time.Hour)), MissedFrom: at(ago(48 * time.Hour))}, unknown: ago(time.Minute)},
 		"off":                       {m: offAt(ago(time.Minute)), last: scalerLast{PowerUnknown: at(ago(time.Hour))}, off: ago(time.Minute)},
 		"off, says the cloud":       {m: offAt(ago(time.Hour)), known: scaler.Known{Off: ago(time.Minute)}, off: ago(time.Minute)},
 		"off, by an older list":     {m: offAt(ago(2 * time.Hour)), last: scalerLast{PowerUnknown: at(ago(time.Hour))}, unknown: ago(time.Hour)},
+		"off by an older list, gap": {m: scaler.Machine{Power: scaler.Off, Slots: []scaler.Slot{{ListAt: ago(2 * time.Hour)}}, AgentAt: ago(time.Minute), ReportAt: ago(time.Minute)}, last: scalerLast{At: ago(47 * time.Hour), PowerUnknown: at(ago(48 * time.Hour)), MissedFrom: at(ago(48 * time.Hour))}, unknown: ago(time.Minute)},
+		"off by a newer list, gap":  {m: scaler.Machine{Power: scaler.Off, Slots: []scaler.Slot{{ListAt: now}}, AgentAt: ago(time.Minute), ReportAt: ago(time.Minute)}, last: scalerLast{At: ago(47 * time.Hour), PowerUnknown: at(ago(48 * time.Hour)), MissedFrom: at(ago(48 * time.Hour))}, off: now},
 		"a newer list had it on":    {m: offAt(ago(2 * time.Minute)), last: scalerLast{At: ago(time.Minute), OnlineAt: at(ago(time.Minute))}, unknown: now},
 		"its agent was on after it": {m: called(offAt(ago(2*time.Minute)), ago(3*time.Minute)), last: scalerLast{At: ago(time.Minute), OnSince: at(ago(time.Hour)), OnlineAt: at(ago(4 * time.Minute))}, off: ago(2 * time.Minute)},
 		"a list from the future":    {m: offAt(ago(2 * time.Minute)), last: scalerLast{At: ago(time.Minute), OnlineAt: at(now.Add(time.Hour))}, off: ago(2 * time.Minute)},

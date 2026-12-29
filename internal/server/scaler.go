@@ -256,12 +256,18 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 			rows = append(rows, row)
 		}
 	}
+	tries := map[string]refusedTry{} // by machine: the try, if there was one
 	refuse := func(ref api.ScalerRefusal, row api.ScalerAction) {
 		next.Refusals = append(next.Refusals, ref)
 		told := slices.Contains(last.Refusals, ref)
 		if missedStop(ref) {
-			_, told = missedFrom[ref.MachineID]
-			missedFrom[ref.MachineID] = unknown[ref.MachineID]
+			tries[ref.MachineID] = s.lastStop(ref.MachineID)
+			if from, ok := unknown[ref.MachineID]; ok {
+				_, told = missedFrom[ref.MachineID]
+				missedFrom[ref.MachineID] = from
+			} else { // on again, and the refusal of the last try still stands
+				told = tries[ref.MachineID].told
+			}
 		}
 		if !told {
 			row.Refused, row.Detail, row.EndedAt = ref.Reason, ref.Detail, &now
@@ -322,6 +328,7 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 		}
 		return err
 	}
+	s.stopsTold(tries)
 	if in.StopsHeld == "" && !in.Incomplete { // stops are held while the jobs are stale too
 		s.scaler.decided.Store(now.Unix())
 		if err := s.dropHolds(ctx, d); err != nil {

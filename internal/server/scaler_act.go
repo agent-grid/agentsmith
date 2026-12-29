@@ -1081,8 +1081,29 @@ type refusedKey struct {
 }
 
 type refusedTry struct {
-	at  time.Time
-	why scaler.Refusal
+	at   time.Time
+	why  scaler.Refusal
+	told bool // as a missed stop: it has its row
+}
+
+// lastStop is the last try to stop the machine, when that was refused.
+func (s *Server) lastStop(machine string) refusedTry {
+	s.scaler.actMu.Lock()
+	defer s.scaler.actMu.Unlock()
+	return s.scaler.refused[refusedKey{machine, true}]
+}
+
+// stopsTold: these tries, by machine, have their row. A newer one does not.
+func (s *Server) stopsTold(tries map[string]refusedTry) {
+	s.scaler.actMu.Lock()
+	defer s.scaler.actMu.Unlock()
+	for machine, try := range tries {
+		key := refusedKey{machine, true}
+		if r, ok := s.scaler.refused[key]; ok && r.at.Equal(try.at) {
+			r.told = true
+			s.scaler.refused[key] = r
+		}
+	}
 }
 
 func (s *Server) setRefused(row api.ScalerAction, why scaler.Refusal) {
@@ -1102,7 +1123,7 @@ func (s *Server) setRefused(row api.ScalerAction, why scaler.Refusal) {
 		delete(s.scaler.refused, key)
 		return
 	}
-	s.scaler.refused[key] = refusedTry{s.Now(), why}
+	s.scaler.refused[key] = refusedTry{at: s.Now(), why: why}
 	s.Log.Info("scaler", "action", row.Action, "machine_id", row.MachineID, "not_sent", why.Reason, "detail", why.Detail)
 }
 
