@@ -27,6 +27,8 @@ const (
 	holdReadTime = 45 * time.Second // of such a read
 	holdWantFor  = 90 * time.Second // so long after a decision its machine is still to be held
 	holdPause    = 15 * time.Minute // so long after a hold the machine is left alone
+	holdShown    = 5 * time.Minute  // so long the dashboard says why a machine can't be held; it is tried again sooner
+	holdBackLate = 10 * time.Minute // so long after a hold somebody has to look where the labels are
 
 	// The jobs are read once more right before the stop. holdLastRead is the most
 	// from the beginning of that read to the stop. What is due at the same time
@@ -695,15 +697,9 @@ func hasBack(now, before []string) bool {
 	return !has(scaler.StopHoldLabel) && !slices.ContainsFunc(before, func(l string) bool { return !has(l) })
 }
 
-// holdWaitsFor is what the hold waits for at now, "" while the time runs.
-func (s *Server) holdWaitsFor(id int64, now time.Time) holdWhy {
-	c := &s.scaler.holds
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	w := c.watch[id]
+// waitsFor is what keeps the stop back at now, nothing while the time runs.
+func (w *holdWatch) waitsFor(now time.Time) holdWhy {
 	switch {
-	case w == nil:
-		return holdWhy{}
 	case w.off.IsZero():
 		return w.why
 	case w.block.Why != "":
@@ -712,4 +708,65 @@ func (s *Server) holdWaitsFor(id int64, now time.Time) holdWhy {
 		return holdWhy{holdAgentUnclear, ""}
 	}
 	return holdWhy{}
+}
+
+func (s *Server) holdWaitsFor(id int64, now time.Time) holdWhy {
+	c := &s.scaler.holds
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if w := c.watch[id]; w != nil {
+		return w.waitsFor(now)
+	}
+	return holdWhy{}
+}
+
+// holdStatus is, by machine, what it waits for before its stop, why it was let
+// go, or why it can't be held.
+func (s *Server) holdStatus(ctx context.Context, now time.Time) (map[string]*api.ScalerHold, error) {
+	holds, err := s.Store.ScalerHolds(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ended, err := s.Store.EndedHolds(ctx, now.Add(-holdPause))
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]*api.ScalerHold{}
+	c := &s.scaler.holds
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for id, r := range c.refused {
+		if age := now.Sub(r.at); age >= 0 && age < holdShown {
+			out[id] = &api.ScalerHold{Phase: "refused", Since: r.at.UTC(), Why: r.why.Why, Detail: r.why.Detail}
+		}
+	}
+	for id, h := range ended {
+		out[id] = letGo(h)
+	}
+	for _, h := range holds {
+		if h.Phase == store.HoldRelease {
+			out[h.MachineID] = letGo(h) // it can be older
+			continue
+		}
+		x := &api.ScalerHold{Phase: h.Phase, Since: h.PhaseAt}
+		out[h.MachineID] = x
+		w := c.watch[h.ID]
+		if h.Phase != store.HoldWanted || w == nil {
+			continue
+		}
+		why := w.waitsFor(now)
+		x.WaitS = int64(scaler.StopHoldWait / time.Second)
+		x.Why, x.Detail, x.Again, x.AgainDetail = why.Why, why.Detail, w.again.Why, w.again.Detail
+		if !w.off.IsZero() {
+			off := w.off.UTC()
+			x.OffAt, x.OffS = &off, max(0, *secondsSince(now, off))
+		}
+	}
+	return out, nil
+}
+
+// letGo is a hold that ended, for the dashboard.
+func letGo(h store.ScalerHold) *api.ScalerHold {
+	why, until := readHoldReason(h.Reason), h.PhaseAt.Add(holdPause)
+	return &api.ScalerHold{Phase: h.Phase, Since: h.PhaseAt, Why: why.Why, Detail: why.Detail, Gone: why.Gone, Until: &until}
 }

@@ -1,9 +1,9 @@
 // Mock answers for the start and stop of existing machines (SPEC.md §3.10).
 // One ?mock= each: scaleroff, scalerdry, scaleron (stops on), scalerboth,
-// scalergate (a gate refuses to turn anything on), scalerlimit (the daily
-// limit is reached), scalerstale (GitHub's list is too old) and scalerfail
-// (the state can't be read; switching off still works). Every name and id is
-// made up.
+// scalerhold (machines wait for their stop), scalergate (a gate refuses to turn
+// anything on), scalerlimit (the daily limit is reached), scalerstale (GitHub's
+// list is too old) and scalerfail (the state can't be read; switching off still
+// works). Every name and id is made up.
 const ID = '00000000-0000-0000-0000-000000000000';
 const vmID = name => `/subscriptions/${ID}/resourceGroups/example-rg/providers/Microsoft.Compute/virtualMachines/${name}`;
 const NAMES = ['build-1', 'build-2', 'build-3', 'build-4'];
@@ -30,6 +30,7 @@ const SCENES = {
   scalerdry: LISTED,
   scaleron: { ...LISTED, stop_enabled: true },
   scalerboth: { ...LISTED, stop_enabled: true, start_enabled: true },
+  scalerhold: { ...LISTED, max_on: 4, stop_enabled: true, start_enabled: true },
   scalerbudget: budget,
   scalerrecovered: budget,
   scalergate: LISTED,
@@ -62,14 +63,18 @@ export function scalerStatus(set, name, limit, now = Date.now(), fail = null) {
   const live = set.stop_enabled || set.start_enabled, off = set.mode === 'off', reached = name === 'scalerlimit';
   // The rows are from before a switch-off too: what the scene began with.
   const began = SCENES[name] || set, real = began.stop_enabled || began.start_enabled, kind = real ? 'auto' : 'dry_run';
-  const states = live ? ['busy', 'idle', 'stopping', 'off'] : ['busy', 'would_stop', 'idle', 'off'];
+  // Before a stop: one waits, one can't be held, and one was let go for a job.
+  const holds = name !== 'scalerhold' || !set.stop_enabled ? [] : [null, { phase: 'hold', since: ago(now, 4), off_at: ago(now, 2.5), off_s: 150, wait_s: 300 },
+    { phase: 'refused', since: ago(now, 1), why: 'own_labels', detail: 'build-3-a' },
+    { phase: 'closed', since: ago(now, 6), why: 'job_waits', detail: 'acme/web', until: ago(now, -9) }];
+  const states = holds.length ? ['busy', 'would_stop', 'would_stop', 'idle'] : live ? ['busy', 'idle', 'stopping', 'off'] : ['busy', 'would_stop', 'idle', 'off'];
   const machines = off ? [] : set.machines.map((m, i) => ({ machine_id: m.machine_id, name: NAMES[i] || m.machine_id, region: m.region, os: m.os,
-    state: states[i % states.length], ...(states[i % states.length] === 'idle' ? { idle_s: 260 } : {}), usd_per_hour: 0.456 }));
+    state: states[i % states.length], ...(states[i % states.length] === 'idle' ? { idle_s: 260 } : {}), usd_per_hour: 0.456, ...(holds[i] ? { hold: holds[i] } : {}) }));
   const stop = (id, t, x) => ({ id, at: ago(t, 0), machine_id: machineID('build-3'), action: 'stop', kind, demand: [], takes: [], steps: [], idle_s: 600,
     usd_per_hour: 0.456, idle_since: ago(t, 10), due_at: ago(t, 0), ...x });
   const y1 = yesterdayAt(now, 20, 0), y2 = yesterdayAt(now, 18, 10);
   const actions = began.mode === 'off' || !began.machines.length ? [] : [
-    stop(41, now - 2 * 60e3, real ? { stage: 'stopping', sent_at: ago(now, 2), tried_at: ago(now, 2), tries: 1 } : {}),
+    ...(holds.length ? [] : [stop(41, now - 2 * 60e3, real ? { stage: 'stopping', sent_at: ago(now, 2), tried_at: ago(now, 2), tries: 1 } : {})]),
     { id: 40, at: ago(now, 55), machine_id: machineID('build-1'), action: 'start', kind: began.start_enabled ? 'auto' : 'dry_run', demand: ['acme/web#812'], takes: ['acme/web#812'], steps: [], waited_s: 131,
       usd_per_hour: 0.456, ...(began.start_enabled ? { stage: 'confirmed', sent_at: ago(now, 55), tried_at: ago(now, 55), confirmed_at: ago(now, 53), tries: 1, ended_at: ago(now, 53), ended: 'on' } : {}) },
     // Its first answer was unclear, and then Azure confirmed it: the error stays on the row.

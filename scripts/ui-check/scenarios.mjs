@@ -42,6 +42,7 @@ const SCALER_STATES = [
   ['scalerdry', 'Dry run · nothing is started or stopped · 3 machines on, at most 3', [OFF, ...TURN_ON], ...VIEWS.map(v => v.name)],
   ['scaleron', 'On · stops only · 3 machines on, at most 3', [OFF, 'Turn off stops', TURN_ON[1]], 'phone-dark'],
   ['scalerboth', 'On · starts and stops · 3 machines on, at most 3', [OFF, 'Turn off stops', 'Turn off starts'], ...VIEWS.map(v => v.name)],
+  ['scalerhold', 'On · starts and stops · 4 machines on, at most 4', [OFF, 'Turn off stops', 'Turn off starts'], 'desktop-light', 'phone-dark'],
   ['scalerlimit', 'Jobs wait and no machine is started: the daily limit is reached.', [OFF, 'Turn off stops', 'Turn off starts'], 'phone-light'],
   ['scalerstale', 'GitHub\'s list is too old, nothing is started or stopped.', [OFF, 'Turn off stops', TURN_ON[1]], 'desktop-dark'],
   ['scalerfail', 'Not known now', ['Try again', OFF, 'Turn off stops', 'Turn off starts'], 'phone-dark'],

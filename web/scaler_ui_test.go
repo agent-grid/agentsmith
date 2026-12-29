@@ -1,6 +1,8 @@
 package web
 
 import (
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -149,6 +151,103 @@ console.log(scope(el, "scaler-alerts") + " " + scope(el, "scaler-refusals"));
 		if !strings.Contains(got, want) {
 			t.Fatalf("missing %q in %q", want, got)
 		}
+	}
+}
+
+// What a machine waits for before its stop, and why it was let go, one sentence
+// or two for each: also for someone who never heard of a hold.
+func TestScalerHoldWords(t *testing.T) {
+	t.Parallel()
+	got := runConnectJS(t, scalerHarness+`
+const { holdWords } = await import("./js/scaler.js");
+// The clock's day is left out: the mock's is long over.
+const clock = s => T(s).replace(/\d+ \w+, TIME/g, "TIME");
+const at = "2026-01-02T17:15:00Z", say = x => console.log(clock(holdWords({ since: at, ...x })) || "nothing");
+const on = x => say({ phase: "hold", wait_s: 300, ...x }), off = x => on({ off_at: at, off_s: 150, ...x });
+on({});
+on({ why: "labels_on" });
+on({ why: "labels_on", detail: "build-1-a" });
+on({ why: "read_failed", detail: "acme/web" });
+on({ why: "read_failed", detail: "acme:7" });
+on({ why: "labels_on", detail: "build-1-a", again: "labels_on", again_detail: "build-1-a" });
+on({ why: "labels_on", again: "server_restarted" });
+off({ off_s: 0 });
+off({});
+off({ again: "labels_on", again_detail: "build-1-a" });
+off({ off_s: 380 });
+off({ off_s: 300, why: "run_without_jobs", detail: "acme/web" });
+say({ phase: "stop_sent" });
+const ended = { until: "2026-01-02T17:30:00Z" };
+say({ phase: "release", why: "job_waits", detail: "acme/web", ...ended });
+say({ phase: "closed", why: "job_waits", detail: "acme/web", ...ended });
+say({ phase: "release", why: "stopped", ...ended });
+say({ phase: "closed", why: "stopped", ...ended });
+say({ phase: "closed", why: "stopped", gone: ["build-1-a"], ...ended });
+say({ phase: "closed", why: "runner_changed", detail: "build-1-a", gone: ["build-1-a", "build-1-b"], ...ended });
+say({ phase: "refused", why: "own_labels", detail: "build-1-a" });
+
+// In the card: once, and in place of the bare refusal.
+const { el } = await mount("scalerhold", { status: { refusals: [{ action: "stop", machine_id: "m-scaler-2", reason: "no_hold" }, { action: "stop", machine_id: "m-scaler-1", reason: "no_hold" }] } });
+console.log(clock(scope(el, "scaler-holds")));
+console.log(scope(el, "scaler-refusals"));
+console.log(all(el, n => n.tag === "tr" && n.attrs && /^scaler-machine:/.test(n.attrs["data-key"] || n.attrs["data-scope"] || "")).map(text).join(" | "));
+console.log("none: " + scope((await mount("scalerboth")).el, "scaler-holds") + ".");`)
+	want := strings.Join([]string{
+		"Waits until its job labels are off.",
+		"Waits until its job labels are off.",
+		"Waits until its job labels are off: labels other than stop-hold on runner build-1-a.",
+		"Waits until its job labels are off: GitHub could not be read whole for acme/web.",
+		"Waits until its job labels are off: GitHub could not be read whole for acme.",
+		"Waits until its job labels are off again: labels other than stop-hold on runner build-1-a.",
+		"Waits until its job labels are off. The wait began again: the server was restarted.",
+		"Labels off since TIME, 0 of 5 minutes.",
+		"Labels off since TIME, 2 of 5 minutes.",
+		"Labels off since TIME, 2 of 5 minutes. The wait began again: labels other than stop-hold on runner build-1-a.",
+		"Labels off since TIME, 5 of 5 minutes.",
+		"Labels off since TIME, 5 of 5 minutes. No stop yet: a run in acme/web just began and shows no jobs yet.",
+		"The stop was sent at TIME.",
+		"Not stopped: a job came in acme/web that needs this machine. Waits until its job labels are back.",
+		"Not stopped: a job came in acme/web that needs this machine. Left alone until TIME.",
+		"The stop is over. Waits until its job labels are back.",
+		"nothing",
+		"The stop is over. Runner build-1-a is no longer registered at GitHub.",
+		"Not stopped: runner build-1-a is gone, new or registered again. Left alone until TIME. Runners build-1-a, build-1-b are no longer registered at GitHub.",
+		"Not stopped: runner build-1-a has GitHub's own labels, which can't be taken off; register it again without them.",
+		"build-2: Labels off since TIME, 2 of 5 minutes. build-3: Not stopped: runner build-3-a has GitHub's own labels, which can't be taken off; register it again without them. build-4: Not stopped: a job came in acme/web that needs this machine. Left alone until TIME.",
+		"Stop of build-1: waits until its runners can get no new jobs",
+		"build-1 Busy – not available $0.46 | build-2 Waiting to stop – not available $0.46 | build-3 Would stop – not available $0.46 | build-4 Idle 4m 20s $0.46",
+		"none: .",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Every reason that the server can give has words, with and without what it is
+// about.
+func TestScalerHoldReasons(t *testing.T) {
+	t.Parallel()
+	var codes []string
+	for _, file := range []string{"../internal/server/stop_hold_judge.go", "../internal/scaler/hold.go"} {
+		src, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range regexp.MustCompile(`(?m)^\t(?:hold|Labels|Job|Held|No)[A-Z]\w*\s+= "([a-z_]+)"`).FindAllStringSubmatch(string(src), -1) {
+			codes = append(codes, m[1])
+		}
+	}
+	if len(codes) < 28 {
+		t.Fatalf("only %q", codes)
+	}
+	got := runConnectJS(t, scalerHarness+`
+const { holdReason } = await import("./js/scaler.js");
+for (const code of "`+strings.Join(append(codes, "too_much_to_read"), " ")+`".split(" ")) for (const d of ["", "acme/x"]) {
+  const words = holdReason(code, d);
+  if (words.includes(code) || words.includes("undefined") || !/ .* /.test(words)) console.log(code + " " + d + ": " + words);
+}`)
+	if got != "" {
+		t.Errorf("no words for\n%s", got)
 	}
 }
 

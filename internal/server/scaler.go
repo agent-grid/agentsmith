@@ -1059,6 +1059,10 @@ func (s *Server) scalerStatus(ctx context.Context) (api.ScalerStatus, error) {
 	if err != nil {
 		return out, err
 	}
+	holds, err := s.holdStatus(ctx, now)
+	if err != nil {
+		return out, err
+	}
 	for _, m := range last.Machines {
 		if (ownerErr != nil || last.HandsOffVersion != owner.Version) && (m.State == scaler.StateWouldStop || m.State == scaler.StateWouldStart) {
 			m.State = scaler.StatePowerOdd
@@ -1068,6 +1072,7 @@ func (s *Server) scalerStatus(ctx context.Context) (api.ScalerStatus, error) {
 			continue // left the list since
 		}
 		m.Name, m.Region, m.OS = names[m.MachineID], set.Machines[i].Region, set.Machines[i].OS
+		m.Hold = holds[m.MachineID]
 		m.USDPerHour = nil // show the current price, even if removed since the decision
 		if usd, ok := prices.ComputeUSDPerHour(m.Name); ok {
 			m.USDPerHour = &usd

@@ -106,7 +106,7 @@ type ScalerStatus struct {
 // (making_room, in ScalerStatus only). Alert codes are job_lost, no_effect,
 // listeners_short, vm_gone, start_slow, stop_slow, stop_late, stop_check_slow, limit_reached, last_on_budget, azure_sign_in,
 // certificate, cant_read, jobs_stale, queue_not_read, runners_stale,
-// starts_held, hands_off, hands_off_new, hands_off_wait, start_unresolved,
+// starts_held, hands_off, hands_off_new, hands_off_wait, start_unresolved, labels_not_back,
 // guard_ends, guard_silent, guard_unread, guard_missing or guard_watch
 // (ScalerStatus only).
 type ScalerAlert struct {
@@ -149,6 +149,31 @@ type ScalerMachineStatus struct {
 	State      string   `json:"state"` // off, starting, stopping, would_start, would_stop, idle, busy, draining, busy_unknown or power_unknown
 	IdleS      int64    `json:"idle_s,omitempty"`
 	USDPerHour *float64 `json:"usd_per_hour,omitempty"`
+	// Hold is how far the hold before its stop is, now and not at the decision.
+	Hold *ScalerHold `json:"hold,omitempty"`
+}
+
+// ScalerHold is what a machine waits for before its stop, or why it was not
+// stopped (SPEC.md §3.10 "The hold before a stop"). Why and Again are codes.
+type ScalerHold struct {
+	// Phase: hold, stop_sent or release while it is open; closed for 15 minutes
+	// after it was let go; refused while the machine is due and can't be held.
+	Phase string    `json:"phase"`
+	Since time.Time `json:"since"` // of the phase; closed: since it was let go
+	// OffAt is since when GitHub shows the job labels off, OffS how long that is
+	// and WaitS how long it has to be. Without OffAt they are not known to be off.
+	OffAt *time.Time `json:"off_at,omitempty"`
+	OffS  int64      `json:"off_s,omitempty"`
+	WaitS int64      `json:"wait_s,omitempty"`
+	// Why: in hold what it waits for, besides the time; else why it ended, or
+	// can't be. Detail: the runner, the repository or the other code it is about.
+	Why    string `json:"why,omitempty"`
+	Detail string `json:"detail,omitempty"`
+	// Again: why the wait began again, the last time.
+	Again       string     `json:"again,omitempty"`
+	AgainDetail string     `json:"again_detail,omitempty"`
+	Gone        []string   `json:"gone,omitempty"`  // its runners that GitHub no longer has
+	Until       *time.Time `json:"until,omitempty"` // no other hold is asked for before
 }
 
 // ScalerRefusal is what was not done and why.
