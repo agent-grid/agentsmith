@@ -5,8 +5,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/agent-grid/agentsmith/internal/azurepower"
 )
 
 // Hold.Phase. A closed hold is not in the answer.
@@ -71,9 +69,15 @@ const (
 	NotRead       = "not_read"       // GitHub did not show every runner
 	RosterDiffers = "roster_differs" // the runners are not those of the file
 	LabelsChanged = "labels_changed" // a label that is neither normal nor ours
+	DefaultLabel  = "default_label"  // a runner has a label that GitHub set itself: it can't be held
 	HeldEnough    = "held_enough"    // max_held machines are held
 	HoldOld       = "hold_old"       // asked for too long ago for a stop
 	HeldAlone     = "held_alone"     // held, and no hold explains it
+	WriteFailed   = "write_failed"   // GitHub did not take a label, or gave no clear answer
+	GitHubFailed  = "github_failed"  // the runner list could not be read
+	StillHeld     = "still_held"     // a runner that is not in the file has our hold label
+	ListRefused   = "list_refused"   // the file is gone or not valid any more
+	RestartNeeded = "restart_needed" // another sign-in, address or switch in the file
 	CloudNotRead  = "cloud_not_read" // held alone long enough, but the cloud does not say what the machine does
 )
 
@@ -108,17 +112,16 @@ type Alone struct {
 	Since time.Time
 	// Power is running or deallocated and what every read since PowerSince
 	// said, or "".
-	Power      azurepower.Power
+	Power      string
 	PowerSince time.Time
 }
 
 // next is the wait after one more read of the cloud.
-func (a Alone) next(read string, now time.Time) Alone {
+func (a Alone) next(power string, now time.Time) Alone {
 	if a.Since.IsZero() {
 		a.Since = now
 	}
-	power := azurepower.Power(read)
-	if power != azurepower.Running && power != azurepower.Deallocated {
+	if power != cloudRunning && power != cloudDeallocated {
 		return Alone{Since: a.Since}
 	}
 	if power != a.Power {
@@ -150,6 +153,7 @@ const (
 type view struct {
 	state       state
 	held, other []int
+	fixed       bool
 }
 
 func (f File) view(m Machine, seen []Runner) view {
@@ -165,6 +169,7 @@ func (f File) view(m Machine, seen []Runner) view {
 		if at < 0 || !sameRunner(seen[at], want) {
 			return view{state: differs}
 		}
+		v.fixed = v.fixed || seen[at].Fixed
 		switch labels := seen[at].Labels; {
 		case sameLabels(labels, want.Labels):
 		case sameLabels(labels, []string{f.HoldLabel}):
@@ -245,7 +250,7 @@ func Decide(in Input) Decision {
 			report(h.MachineID, NotListed)
 			continue
 		}
-		if h.Phase != PhaseHold || v.state != known || len(v.other) > 0 || in.Now.Sub(h.Since) > maxHoldAge {
+		if h.Phase != PhaseHold || v.state != known || v.fixed || len(v.other) > 0 || in.Now.Sub(h.Since) > maxHoldAge {
 			continue
 		}
 		if len(v.held) > 0 {
@@ -309,7 +314,9 @@ func Decide(in Input) Decision {
 		}
 		if !admitted[m.ID] {
 			code := HeldEnough
-			if in.Now.Sub(hold.Since) > maxHoldAge {
+			if v.fixed {
+				code = DefaultLabel
+			} else if in.Now.Sub(hold.Since) > maxHoldAge {
 				code = HoldOld
 			}
 			report(m.ID, code)

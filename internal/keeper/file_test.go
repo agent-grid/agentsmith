@@ -12,6 +12,11 @@ import (
 const testAzure = "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/ci/providers/Microsoft.Compute/virtualMachines/"
 
 const goodFile = `{
+ "state_dir": "/var/lib/agentsmith-keeper",
+ "server": {"url": "https://ci.example.com", "token_file": "/var/lib/agentsmith-keeper/token"},
+ "github": {"app_id": "123", "installation_id": 456, "vault_key_id": "https://example-vault.vault.azure.net/keys/app/0123456789abcdef0123456789abcdef"},
+ "azure": {"tenant_id": "00000000-0000-4000-8000-000000000002", "client_id": "00000000-0000-4000-8000-000000000003",
+  "cert_file": "/var/lib/agentsmith-keeper/cert.pem", "key_file": "/var/lib/agentsmith-keeper/key.pem"},
  "hold_label": "stop-hold", "max_held": 1, "lead_s": 7200,
  "machines": [
   {"machine_id": "m1", "azure_id": "` + testAzure + `build-1", "runners": [
@@ -25,6 +30,9 @@ func TestParse(t *testing.T) {
 	f, err := parse([]byte(goodFile))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if f.Act {
+		t.Fatal("on without being switched on")
 	}
 	if len(f.Machines) != 2 || len(f.Machines[0].Runners) != 2 || f.Machines[0].Runners[1].GitHubID != 12 {
 		t.Fatalf("read %+v", f)
@@ -53,6 +61,15 @@ func TestParse(t *testing.T) {
 		"label twice":            {`"labels": ["linux"]`, `"labels": ["linux", "Linux"]`},
 		"label with space":       {`"labels": ["linux"]`, `"labels": ["a b"]`},
 		"machine without runner": {`{"github_id": 21, "name": "build-2-a", "scope": "acme", "labels": ["linux", "x64"]}`, ``},
+		"another organization":   {`"name": "build-2-a", "scope": "acme"`, `"name": "build-2-a", "scope": "other"`},
+		"plain http":             {`https://ci.example.com`, `http://ci.example.com`},
+		"relative state dir":     {`"state_dir": "/var`, `"state_dir": "var`},
+		"relative token file":    {`"token_file": "/var`, `"token_file": "var`},
+		"relative key file":      {`"key_file": "/var`, `"key_file": "var`},
+		"no installation":        {`"installation_id": 456`, `"installation_id": 0`},
+		"another vault host":     {`example-vault.vault.azure.net`, `example.com`},
+		"key without version":    {`/0123456789abcdef0123456789abcdef`, ``},
+		"no tenant":              {`00000000-0000-4000-8000-000000000002`, `x`},
 		"something after it":     {"\n ]}", "\n ]} {}"},
 	} {
 		t.Run(name, func(t *testing.T) {
