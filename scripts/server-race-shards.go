@@ -19,7 +19,7 @@ import (
 	"strings"
 )
 
-var laneNames = []string{"first", "rest", "third", "fourth"}
+var laneNames = []string{"first", "rest", "third", "fourth", "fifth"}
 
 // Each lane runs its server tests in this many processes side by side.
 const laneProcesses = 2
@@ -29,8 +29,8 @@ const laneProcesses = 2
 // snapshot and the third the lane script's own tests, which most pull requests
 // skip: both values lie between the times with and without them. The fourth has
 // the other packages' race tests: 126 to 232 s with most of them run afresh,
-// about 30 s when Go takes them from its cache.
-var allowancesMS = []int{70_000, 60_000, 70_000, 170_000}
+// about 30 s when Go takes them from its cache. The fifth has only its setup.
+var allowancesMS = []int{70_000, 60_000, 70_000, 170_000, 30_000}
 
 // What a test without a weight counts for. About 92% of the measured tests take
 // no longer.
@@ -58,7 +58,7 @@ type weightedTests struct {
 
 func main() {
 	if len(os.Args) != 3 {
-		fmt.Fprintln(os.Stderr, "usage: server-race-shards WEIGHTS first|rest|third|fourth")
+		fmt.Fprintln(os.Stderr, "usage: server-race-shards WEIGHTS first|rest|third|fourth|fifth")
 		os.Exit(2)
 	}
 	if err := printPattern(os.Stdin, os.Args[1], os.Args[2]); err != nil {
