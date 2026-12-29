@@ -24,15 +24,15 @@ var laneNames = []string{"first", "rest", "third", "fourth"}
 // Each lane runs its server tests in this many processes side by side.
 const laneProcesses = 2
 
-// What each lane's job does besides its server tests, in milliseconds, checked
-// against seven CI runs with two processes. The first also has the Go checks. The second
-// has the release snapshot and the third the lane script's own tests, which most
-// pull requests skip: both values lie between the times with and without them.
-// The fourth has the other packages' race tests: 148 s with most of them run
-// afresh, less when Go takes more of them from its cache.
-var allowancesMS = []int{95_000, 60_000, 60_000, 145_000}
+// What each lane's job does besides its server tests, in milliseconds, from
+// eight CI runs. The first also has the Go checks. The second has the release
+// snapshot and the third the lane script's own tests, which most pull requests
+// skip: both values lie between the times with and without them. The fourth has
+// the other packages' race tests: 126 to 232 s with most of them run afresh,
+// about 30 s when Go takes them from its cache.
+var allowancesMS = []int{70_000, 60_000, 70_000, 170_000}
 
-// What a test without a weight counts for. About 94% of the measured tests take
+// What a test without a weight counts for. About 92% of the measured tests take
 // no longer.
 // The timing report names new tests that take longer (race-test-timings.go).
 const unmeasuredMS = 3_000

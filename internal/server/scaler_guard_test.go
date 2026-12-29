@@ -564,9 +564,19 @@ func TestGuardAlertsAfterAPause(t *testing.T) {
 				}
 				l.e.srv.renewAppToken(t.Context())
 				l.minute()
-				if found < 0 && slices.Contains(l.alerts(), "guard_ends") {
-					found = minute
+				// Only the scaler's own list. The Overview and MCP take most of the
+				// time, so alerts compares all three only every 20 minutes, also
+				// while the reads fail, and at the end.
+				if minute%20 == 0 {
+					l.alerts()
 				}
+				if slices.ContainsFunc(l.read().Alerts, func(a api.ScalerAlert) bool { return a.Code == "guard_ends" }) {
+					found = minute
+					break
+				}
+			}
+			if slices.Contains(l.alerts(), "guard_ends") != (found >= 0) {
+				t.Errorf("alerts %q, guard_ends at minute %d", l.alerts(), found)
 			}
 			if (found >= 0) != c.want || c.want && due-found < 30 {
 				t.Errorf("guard_ends at minute %d, off at %d", found, due)
