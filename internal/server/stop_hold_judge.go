@@ -32,6 +32,7 @@ const (
 	holdJobWaits     = "job_waits"        // for a runner that could be this machine's
 	holdApproval     = "approval_waits"   // and once it is given such a job waits
 	holdJobEnded     = "job_ended"        // since, without ever having had a runner
+	holdRunDeleted   = "run_deleted"      // since the read before, and nobody can say which jobs it had
 	holdRunnerBusy   = "runner_busy"      // it has a job, or had one since
 	holdRunnerNew    = "runner_changed"   // it is new, gone or registered again
 	holdRunnerLost   = "runner_unknown"   // GitHub does not list it where its agent says it is
@@ -139,6 +140,9 @@ func (m heldMachine) judge(r *holdRead, watched map[string]bool) (v holdVerdict)
 	for _, repo := range slices.Sorted(maps.Keys(repos)) {
 		for _, id := range slices.Sorted(maps.Keys(r.runs[repo])) {
 			run := r.runs[repo][id]
+			if run.Conclusion == runGone {
+				v.end.set(holdRunDeleted, repo)
+			}
 			if store.RunWithoutJobs(run.Run, run.jobs, r.jobsBegan) {
 				v.block.set(holdRunNoJobs, repo)
 			}

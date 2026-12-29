@@ -161,6 +161,7 @@ const HOLD = {
   job_waits: d => `a job came${where(d)} that needs this machine`,
   approval_waits: d => `a job${where(d)} that this machine could run waits for approval; approve or reject it`,
   job_ended: d => `a job${where(d)} that this machine could have run ended without a runner`,
+  run_deleted: d => `a run${where(d)} was deleted, so nobody can say which jobs it had`,
   runner_busy: d => (d.includes('/') ? `one of its runners has or had a job${where(d)}` : `${runner(d)} has or had a job`),
   runner_changed: d => `${runner(d)} is gone, new or registered again`,
   runner_unknown: d => (d ? `runner ${d} was not found at GitHub` : 'its agent reports no runner'),

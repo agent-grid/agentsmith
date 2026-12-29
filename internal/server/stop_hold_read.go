@@ -285,7 +285,7 @@ func runsForHold(ctx context.Context, c *github.Client, repo string, from time.T
 // longer lists is looked up by its id; without an answer it ended with no runner.
 func jobsForHold(ctx context.Context, c *github.Client, repo string, run github.Run, before holdRun) ([]github.Job, error) {
 	if run.Conclusion == runGone {
-		return []github.Job{{Status: "completed"}}, nil // nobody can say which it had: one that fits any runner
+		return nil, nil // it is judged without them
 	}
 	jobs, err := c.EveryJob(ctx, repo, run.ID)
 	if err != nil {

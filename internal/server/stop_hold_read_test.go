@@ -52,25 +52,26 @@ func TestHoldFollowsRuns(t *testing.T) {
 		begin func(h *heldFixture, now, old time.Time) *hubRun
 		waits holdWhy
 		then  func(h *heldFixture, hr *hubRun)
+		ends  string
 	}{
 		"an old run, started again": {func(h *heldFixture, now, old time.Time) *hubRun {
 			hr := h.q.add(holdWeb, 50, old, "queued", customS, "completed")
 			hr.jobs[0].Completed, hr.run.Attempt, hr.run.Started = &old, 2, &now
 			return hr
-		}, holdWhy{holdRunNoJobs, holdWeb}, over},
+		}, holdWhy{holdRunNoJobs, holdWeb}, over, holdJobEnded},
 		"the next job of an old run": {func(h *heldFixture, _, old time.Time) *hubRun {
 			hr := h.q.add(holdWeb, 50, old, "in_progress", []string{"docs"}, "in_progress")
 			hr.jobs[0].RunnerName = "other"
 			return hr
-		}, holdWhy{}, over},
+		}, holdWhy{}, over, holdJobEnded},
 		"deleted": {func(h *heldFixture, now, _ time.Time) *hubRun {
 			return h.q.add(holdWeb, 50, now, "queued", []string{"docs"}, "queued")
-		}, holdWhy{}, deleted},
+		}, holdWhy{}, deleted, holdRunDeleted},
 		"deleted before it had jobs": {func(h *heldFixture, now, _ time.Time) *hubRun {
 			hr := h.q.add(holdWeb, 50, now, "queued", nil)
 			hr.jobs = []github.Job{}
 			return hr
-		}, holdWhy{holdRunNoJobs, holdWeb}, deleted},
+		}, holdWhy{holdRunNoJobs, holdWeb}, deleted, holdRunDeleted},
 	} {
 		for _, failed := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/failed=%v", name, failed), func(t *testing.T) {
@@ -89,7 +90,7 @@ func TestHoldFollowsRuns(t *testing.T) {
 					h.q.edit(func() { h.q.fail = nil })
 				}
 				h.turn()
-				h.wantHold(store.HoldRelease, holdWhy{holdJobEnded, holdWeb})
+				h.wantHold(store.HoldRelease, holdWhy{c.ends, holdWeb})
 			})
 		}
 	}

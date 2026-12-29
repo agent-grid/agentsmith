@@ -312,6 +312,20 @@ func TestHoldJudgesRunsWithoutJobs(t *testing.T) {
 	}
 }
 
+// Nobody can say which jobs a deleted run had. It counts for the runners that its
+// repository may use.
+func TestHoldJudgesDeletedRuns(t *testing.T) {
+	j := newJudged()
+	j.r.runs["acme/api"][1] = holdRun{Run: github.Run{ID: 1, Status: "completed", Conclusion: runGone, Created: judgedAt}}
+	if got := j.verdict(); got != [3]holdWhy{{holdRunDeleted, "acme/api"}} {
+		t.Errorf("%+v", got)
+	}
+	j.m.Roster, j.m.agent = j.m.Roster[1:], j.m.agent[1:] // the runner of the other repository
+	if got := j.verdict(); got != [3]holdWhy{} {
+		t.Errorf("a run elsewhere: %+v", got)
+	}
+}
+
 // Each runner is tied to the jobs that it could get, for the checks in the
 // transaction that writes the stop.
 func TestHoldNamesItsRunners(t *testing.T) {

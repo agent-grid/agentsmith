@@ -18,6 +18,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/mcpbridge"
+	"github.com/agent-grid/agentsmith/internal/scaler"
 )
 
 const (
@@ -27,9 +28,9 @@ const (
 	minLeadS    = 90 * 60
 	maxLeadS    = 12 * 3600
 
-	// stopHold is the only hold label. The server's word is fixed too. With
-	// another one a runner that a person set aside could look held.
-	stopHold = "stop-hold"
+	// stopHold is the only hold label, and the one that the server looks for.
+	// With another one a runner that a person set aside could look held.
+	stopHold = scaler.StopHoldLabel
 )
 
 // DefaultPath is the list, beside provision.json (SPEC.md §3.5).
