@@ -152,7 +152,7 @@ func (h *heldFixture) waits() (why holdWhy, off time.Time) {
 	if w == nil {
 		h.t.Fatal("nothing is known of the hold")
 	}
-	return h.e.srv.holdWaitsFor(id, h.e.now()), w.off
+	return w.waitsFor(h.e.now()), w.off
 }
 
 // asks lets machine 1 be due, and its hold be asked for.

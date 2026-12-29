@@ -65,10 +65,12 @@ export function scalerStatus(set, name, limit, now = Date.now(), fail = null) {
   const live = set.stop_enabled || set.start_enabled, off = set.mode === 'off', reached = name === 'scalerlimit';
   // The rows are from before a switch-off too: what the scene began with.
   const began = SCENES[name] || set, real = began.stop_enabled || began.start_enabled, kind = real ? 'auto' : 'dry_run';
-  // Before a stop: one waits, one can't be held, and one was let go for a job.
+  // Before a stop: one waits, one can never be proven free of jobs, and one was let go for a job.
   const holds = name !== 'scalerhold' || !set.stop_enabled ? [] : [null, { phase: 'hold', since: ago(now, 4), off_at: ago(now, 2.5), off_s: 150, wait_s: 300 },
-    { phase: 'refused', since: ago(now, 1), why: 'own_labels', detail: 'build-3-a' },
+    { phase: 'refused', since: ago(now, 1), why: 'check_too_big', detail: '318/288/45/1' },
     { phase: 'closed', since: ago(now, 6), why: 'job_waits', detail: 'acme/web', until: ago(now, -9) }];
+  const unproven = holds.length ? [{ code: 'stop_unproven', severity: 'warning', machine_id: machineID('build-3'), machine: 'build-3', since: ago(now, 185),
+    text: 'build-3 should be off, but for 3 hours AgentSmith couldn\'t prove that its runners have no job. It stays on and costs money. Its last check needs at least 318 requests to GitHub in one go, and at most 288 can ever be spared: 45 repositories may use its runners. Let fewer repositories use its runner group. If you turn it off yourself, stop its runners first: one could get a job at any moment.' }] : [];
   const states = holds.length ? ['busy', 'would_stop', 'would_stop', 'idle'] : live ? ['busy', 'idle', 'stopping', 'off'] : ['busy', 'would_stop', 'idle', 'off'];
   const machines = off ? [] : set.machines.map((m, i) => ({ machine_id: m.machine_id, name: NAMES[i] || m.machine_id, region: m.region, os: m.os,
     state: states[i % states.length], ...(states[i % states.length] === 'idle' ? { idle_s: 260 } : {}), usd_per_hour: 0.456, ...(holds[i] ? { hold: holds[i] } : {}) }));
@@ -107,7 +109,7 @@ export function scalerStatus(set, name, limit, now = Date.now(), fail = null) {
     as_of: ago(now, 0.5), queue_read_at: ago(now, name === 'scalerstale' ? 4 : 0.7), queue_age_s: name === 'scalerstale' ? 210 : 12, stale: name === 'scalerstale',
     on: machines.filter(m => m.state !== 'off').length,
     usd_today: reached ? 100.4 : 41.2, usd_limit: limit.usd_per_day, dry_run_usd_today: live ? 0 : 3.1, machines,
-    alerts: reached && set.start_enabled ? [{ code: 'limit_reached', severity: 'warning', text: 'Jobs wait and no machine is started: the daily limit is reached. Raise it, or wait for 00:00 UTC.' }] : name === 'scalerremoved' && live ? removed : [],
+    alerts: reached && set.start_enabled ? [{ code: 'limit_reached', severity: 'warning', text: 'Jobs wait and no machine is started: the daily limit is reached. Raise it, or wait for 00:00 UTC.' }] : name === 'scalerremoved' && live ? removed : unproven,
     refusals: reached ? [{ action: 'start', reason: 'max_usd', requires: 'acme/web: self-hosted, linux' }] : [],
   };
 }

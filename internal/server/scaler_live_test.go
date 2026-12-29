@@ -196,6 +196,7 @@ type liveFixture struct {
 		groups   func(http.ResponseWriter, *http.Request) // answers for the runner groups
 		own      map[int64]bool                           // runners with labels that GitHub gave them itself
 		group    map[int64]int64                          // runners whose group the list names
+		slow     func(path string) time.Duration          // how long an answer takes; nil: no time
 	}
 }
 
@@ -315,7 +316,17 @@ func (l *liveFixture) github(w http.ResponseWriter, r *http.Request) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.gh.asked++
-	if l.gh.down {
+	if l.gh.slow != nil {
+		if d := l.gh.slow(r.URL.Path); d > 0 { // the others are answered meanwhile
+			l.mu.Unlock()
+			select {
+			case <-time.After(d):
+			case <-r.Context().Done():
+			}
+			l.mu.Lock()
+		}
+	}
+	if l.gh.down || r.Context().Err() != nil { // nobody waits for that answer any more
 		w.WriteHeader(http.StatusBadGateway)
 		return
 	}
@@ -404,7 +415,7 @@ func (l *liveFixture) github(w http.ResponseWriter, r *http.Request) {
 		testJSON(l.t, w, map[string]any{"id": 1, "full_name": "acme/web", "default_branch": "main", "owner": map[string]string{"type": "Organization"}})
 	case l.gh.groups != nil && strings.HasPrefix(p, "/orgs/acme/actions/runner-groups"):
 		l.gh.groups(w, r)
-	case l.runs != nil && (p == "/repos/acme/web" || strings.HasPrefix(p, "/repos/acme/web/actions/") || strings.HasPrefix(p, "/repos/acme/api/actions/")):
+	case l.runs != nil && (p == "/repos/acme/web" || strings.HasPrefix(p, "/repos/acme/") && strings.Contains(p, "/actions/")):
 		l.runs.ServeHTTP(w, r)
 	case p == "/repos/acme/web": // a renewed App token is used only when it reads a watched repository
 		testJSON(l.t, w, map[string]any{"id": 1, "full_name": "acme/web", "default_branch": "main"})

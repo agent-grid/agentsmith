@@ -518,6 +518,11 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 		if since, ok := last.Unsent[m.MachineID]; ok && !odd[m.MachineID] && last.At.Sub(since) >= scalerUnsent {
 			add("stop_late", mcp.SeverityWarning, m.MachineID, &since, "%s is due to be stopped, nothing speaks against it, and it was not sent for %s.", name(m.MachineID), humanDur(last.At.Sub(since)))
 		}
+		// Whatever else is said of the machine: that comes and goes with each try.
+		if u, ok := last.Unproven[m.MachineID]; ok && u.lasts() && set.StopEnabled {
+			add("stop_unproven", mcp.SeverityWarning, m.MachineID, &u.Since, "%s should be off, but for %s AgentSmith couldn't prove that its runners have no job. It stays on and costs money. %s If you turn it off yourself, stop its runners first: one could get a job at any moment.",
+				name(m.MachineID), humanDur(max(0, now.Sub(u.Since))), unprovenWords(u.Why, u.Detail))
+		}
 	}
 	return append(out, guard.note...), nil
 }
@@ -655,6 +660,9 @@ func (s *Server) attentionScaler(ctx context.Context, now time.Time, fresh func(
 			repo, labels, _ := strings.Cut(a.Requires, ": ")
 			it.Subject.Repo, it.Subject.Labels = mcp.Clean(repo), cleanLabels(strings.Split(labels, ", "))
 			it.Summary = fmt.Sprintf("The last machine stays on at %v USD per hour. A restart would exceed the daily limit. Reset at 00:00 UTC.", *a.USDPerHour)
+		}
+		if a.Code == "stop_unproven" { // its text names a runner or a repository, and is too long
+			it.Summary = "A machine that should be off stays on and costs money: its runners can't be proven free of jobs. The scaler card shows why."
 		}
 		if len(a.Machines) > 0 {
 			it.Summary, it.Evidence.RunnersAffected = guardSummary(a, now), len(a.Machines)

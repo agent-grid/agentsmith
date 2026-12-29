@@ -129,6 +129,7 @@ var alarmRules = func() map[alarmCode]alarmRule {
 		{"labels_not_back", warn}: info("It was held before a stop, and its runners didn't get their job labels back. It takes no jobs. Check the program that changes the labels."),
 		{"hold_not_set", warn}:    info("It should be stopped, but GitHub doesn't show that its runners' job labels are off. It costs money meanwhile. Check the program that changes the labels."),
 		{"stop_check_slow", warn}: info("It stays on because its jobs couldn't be checked in time. It costs money meanwhile."),
+		{"stop_unproven", warn}:   info("It should be off, but for hours AgentSmith couldn't prove that its runners have no job, so it isn't stopped. It costs money meanwhile. The dashboard shows the cause."),
 		{"last_on_budget", warn}:  info("It stays on without a job, because starting it again would pass the daily cost limit. Raise the limit to change that."),
 		{"power_unknown", warn}:   info("It may still be running and costing money. Nobody can say whether it is on, so it isn't stopped. Look at it in Azure."),
 		{"cant_read", warn}:       info("Its state can't be read, so it isn't started or stopped by itself. The dashboard shows the cause."),

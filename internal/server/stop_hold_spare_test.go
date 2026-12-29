@@ -302,7 +302,7 @@ func TestHoldIsClosedWithNothingToSpare(t *testing.T) {
 		h.spent(c.used, -1, time.Hour)
 		sent, _ := h.cost(h.follow)
 		h.wantHold(c.phase, holdWhy{holdNotWanted, ""})
-		if other := h.e.srv.holdWaitsFor(holds[1].ID, h.e.now()); sent != c.sent || other != c.other {
+		if other := h.e.srv.heldUp(holds[1].ID, h.e.now()); sent != c.sent || other != c.other {
 			t.Errorf("%d used: %d requests, the other hold waits for %+v", c.used, sent, other)
 		}
 		if used, _ := h.shares(); used != 3000 {

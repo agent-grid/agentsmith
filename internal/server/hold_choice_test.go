@@ -490,7 +490,7 @@ func TestStopTried(t *testing.T) {
 // What stays until somebody changes it counts at once, like a slow failure.
 func TestStopTriedForLasting(t *testing.T) {
 	s := newLiveFixture(t).e.srv
-	for _, why := range []string{holdRepoRunner, holdOwnLabels, holdGroupOpen, holdNotWatched, scaler.NoJobLabels, scaler.HeldAlready} {
+	for _, why := range []string{holdRepoRunner, holdOwnLabels, holdGroupOpen, holdNotWatched, holdTooBig, scaler.NoJobLabels, scaler.HeldAlready} {
 		clear(s.scaler.holds.tried)
 		s.cantHold("m", holdWhy{why, "build-1-a"}, false)
 		if got := s.scaler.holds.tried["m"]; !got.slow || s.triedFor(scaler.Machine{ID: "m"}, got).IsZero() {
@@ -724,12 +724,13 @@ func TestHoldReadAlone(t *testing.T) {
 		}
 	}
 	h.q.edit(func() { h.q.fail = nil })
-	for i := range holdReads {
+	for i := range 120 { // more than can be spared then, and not too many for a quiet hour
 		h.q.add(holdWeb, int64(1000+i), h.e.now().Add(-24*time.Hour), []string{"queued", "in_progress", "waiting"}[i%3], []string{"docs"}, "queued")
 	}
 	h.e.advance(refusedPause)
 	h.wanted(h.id[0], h.id[1])
 	ask()
+	h.spent(183, -1, time.Hour)
 	h.follow()
 	for i := range 2 {
 		if got := c.tried[h.id[i]]; got.times != 2 || !got.alone {
@@ -740,6 +741,7 @@ func TestHoldReadAlone(t *testing.T) {
 	h.e.advance(refusedPause)
 	h.wanted(h.id[0], h.id[1])
 	ask()
+	h.spent(0, -1, time.Hour)
 	h.follow()
 	if got := h.open(); !slices.Equal(got, h.id[:1]) || c.tried[h.id[0]].alone {
 		t.Fatalf("held: %q, tried %+v", got, c.tried)

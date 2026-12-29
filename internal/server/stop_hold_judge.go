@@ -17,6 +17,7 @@ const (
 	holdLabelsOn     = "labels_on"        // it has other labels than stop-hold
 	holdNoLabel      = "no_label"         // it has none, and GitHub refuses such a runner
 	holdReadFailed   = "read_failed"      // what could not be read whole
+	holdTooSlow      = "read_too_slow"    // detail: lookSize; the time was over before GitHub had answered it all
 	holdReadGap      = "read_gap"         // GitHub was not read for too long
 	holdClockBack    = "clock_back"       // the server's clock was set back
 	holdRestarted    = "server_restarted" // the wait is kept in memory only
@@ -43,7 +44,8 @@ const (
 	holdGroupUnknown = "group_unknown"    // nobody says in which group it is
 	holdNotWatched   = "repo_not_watched" // its group admits it
 	holdQueueSlow    = "queue_interval"   // the jobs are read too seldom
-	holdTooLong      = "too_long"         // detail: what it waited for last
+	holdTooBig       = "check_too_big"    // detail: lookSize; its last look can never get that many requests
+	holdTooLong      = "too_long"         // detail: what it waited for last, or why its time began again
 	holdSwitchedOff  = "switched_off"     // stops, or the machine, were taken out of the settings
 	holdNotWanted    = "not_wanted"       // detail: why the scaler does not stop the machine now
 	holdStopped      = "stopped"          // the stop is over
@@ -156,6 +158,9 @@ func (m heldMachine) judge(r *holdRead, watched map[string]bool) (v holdVerdict)
 				m.judgeJob(&v, repo, run.Run, j)
 			}
 		}
+	}
+	if v.on.Why == holdTooSlow { // no single repository is to blame
+		v.on.Detail = r.lookSize(m).String()
 	}
 	return v
 }

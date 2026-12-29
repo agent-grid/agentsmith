@@ -183,6 +183,7 @@ const SCALER_WORDS = {
   stop_late: 'is not stopped, though due',
   power_unknown: 'may still be running · nobody can say whether it is on',
   stop_check_slow: 'stays on · job check too slow',
+  stop_unproven: "stays on · can't prove its runners are free",
   labels_not_back: 'takes no jobs · labels missing after a hold',
   hold_not_set: 'not stopped · job labels not known to be off',
   limit_reached: 'Daily limit reached: no machine starts',

@@ -105,7 +105,7 @@ type ScalerStatus struct {
 
 // ScalerAlert describes something that needs a person, or a progress note
 // (making_room, in ScalerStatus only). Alert codes are job_lost, job_not_taken, no_effect,
-// listeners_short, vm_gone, start_slow, stop_slow, stop_late, stop_check_slow, limit_reached, last_on_budget, azure_sign_in,
+// listeners_short, vm_gone, start_slow, stop_slow, stop_late, stop_check_slow, stop_unproven, limit_reached, last_on_budget, azure_sign_in,
 // certificate, cant_read, power_unknown, jobs_stale, queue_not_read, runners_stale,
 // starts_held, hands_off, hands_off_new, hands_off_wait, start_unresolved, labels_not_back, hold_not_set,
 // guard_ends, guard_silent, guard_unread, guard_missing or guard_watch
@@ -169,7 +169,10 @@ type ScalerHold struct {
 	OffS  int64      `json:"off_s,omitempty"`
 	WaitS int64      `json:"wait_s,omitempty"`
 	// Why: in hold what it waits for, besides the time; else why it ended, or
-	// can't be. Detail: the runner, the repository or the other code it is about.
+	// can't be. Detail: the runner, the repository or the other code it is about. Of
+	// check_too_big and read_too_slow the four numbers "318/288/45/1": the requests
+	// that the last check needs at least, how many it can ever have, the repositories
+	// that may use the machine's runners, and the runs that are open there.
 	Why    string `json:"why,omitempty"`
 	Detail string `json:"detail,omitempty"`
 	// Again: why the wait began again, the last time.
