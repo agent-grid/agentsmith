@@ -417,33 +417,37 @@ func TestIdleSinceWithAnOldReportElsewhere(t *testing.T) {
 func TestIdleSinceReadsOneMoment(t *testing.T) {
 	f := newIdleFixture(t)
 	f.beat("a", "b!")
-	done := make(chan struct{})
+	// The reports are made here: only the test's own goroutine may stop it.
+	done, read := make(chan struct{}), make(chan error, 1)
 	go func() {
-		defer close(done)
-		for range 100 {
-			f.beat("a").beat("a", "b!")
-		}
+		read <- func() error {
+			for asked := 0; ; asked++ {
+				rows, err := f.e.st.ListMachines(t.Context())
+				if err != nil {
+					return err
+				}
+				idle, _, err := f.e.srv.idleTimes(t.Context(), rows, f.e.now())
+				if err != nil {
+					return err
+				}
+				if got := idle[f.m.MachineID]; got.Unknown != "busy" && got.Unknown != "runner_missing" {
+					return fmt.Errorf("after %d answers: %+v", asked, got)
+				}
+				select {
+				case <-done:
+					return nil
+				default:
+				}
+			}
+		}()
 	}()
-	for asked := 0; ; asked++ {
-		rows, err := f.e.st.ListMachines(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		idle, _, err := f.e.srv.idleTimes(t.Context(), rows, f.e.now())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := idle[f.m.MachineID]; got.Unknown != "busy" && got.Unknown != "runner_missing" {
-			t.Errorf("after %d answers: %+v", asked, got)
-			break
-		}
-		select {
-		case <-done:
-			return
-		default:
-		}
+	for range 100 {
+		f.beat("a").beat("a", "b!")
 	}
-	<-done
+	close(done)
+	if err := <-read; err != nil {
+		t.Error(err)
+	}
 }
 
 // The poller's own reads: only a list that GitHub gave can end it.
