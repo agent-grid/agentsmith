@@ -174,3 +174,43 @@ One line when something begins, one when it is over.
 | `list_refused` | the list can't be used, nothing is changed | `agentsmith keeper check` says why |
 | `restart_needed` | the switch, the organization, a sign-in or an address changed | install the service again |
 | `alarm_failed` | the outside alarm did not take the request; over when it took one | look at its address |
+
+## Only watching machines that something else renews
+
+`agentsmith keeper watch` is for Azure VMs that should be on all the time while something else moves their daily shutdown time on. It reads whether each one is on and how far away its shutdown is, and changes nothing. It needs neither the dashboard nor GitHub, and none of the setup above. Like the keeper it is off until you set it up.
+
+1. **Account.** One of its own, as in section 1, neither the dashboard's, an agent's nor the keeper's. It needs the certificate and key of an Azure app registration of its own and the file with the address of the outside alarm, both mode `0600`.
+2. **Rights,** for the listed VMs and their schedules only: `Microsoft.Compute/virtualMachines/read` and `Microsoft.Compute/virtualMachines/instanceView/read` on each VM, `Microsoft.DevTestLab/schedules/read` on each VM's schedule. No write, no start, no stop.
+3. **Outside alarm.** One of its own, as in section 2. The watch looks every 2 minutes, so ten minutes of grace fit.
+4. **List.** `/etc/agentsmith/watch.json`, on macOS `/Library/Application Support/agentsmith/watch.json`, with the same owner rule as the keeper's:
+
+   ```json
+   {
+     "min_left_s": 64800,
+     "max_left_s": 83700,
+     "alarm_url_file": "/var/lib/agentsmith-watch/alarm",
+     "azure": {"tenant_id": "00000000-0000-4000-8000-000000000002", "client_id": "00000000-0000-4000-8000-000000000004",
+       "cert_file": "/var/lib/agentsmith-watch/cert.pem", "key_file": "/var/lib/agentsmith-watch/key.pem"},
+     "machines": [
+       {"azure_id": "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/ci/providers/Microsoft.Compute/virtualMachines/build-1",
+        "should_run": true}
+     ]
+   }
+   ```
+
+   The limits must fit what renews the time. With a renewal to 23 hours from now every 4 hours, at least 19 hours are left, so 18 hours (`64800`) means that one was missed. The upper limit must be above the 23 hours and at most 23 hours and 30 minutes (`84600`): a time that ran out looks almost 24 hours away again, so 23 hours and 15 minutes (`83700`) finds that. When something else renews one of the machines with another lead, give that machine its own `min_left_s` and `max_left_s` beside its `should_run`; they count instead of the list's.
+5. **Try it** as the watch's account: `agentsmith keeper watch --once` prints each machine and ends with exit 0 when all is well. It sends nothing to the outside alarm.
+6. **Install it:** `sudo agentsmith service install watch --user USER`. Wait until the outside alarm got its first request. Then try the alarm, with at least one machine that has `should_run: true`: set `min_left_s` above what `--once` says is left, but below `max_left_s`, wait until the outside alarm goes off, set it back, and wait until the outside alarm says that all is well again.
+
+**Before planned work on a machine, and before you stop one on purpose,** set its `should_run` to `false`, and back to `true` once it runs again and its time is renewed. Meanwhile the watch says nothing about it. It doesn't look at runners: the dashboard's own alerts about the machine and its runners are apart from this. Limits and machines count from the next look. After a change of the sign-in or of `alarm_url_file`, and after `agentsmith upgrade`, install the service again.
+
+| Code | Meaning |
+|---|---|
+| `not_running` | a machine that should be on is off, stopping, or has been starting for over 10 minutes |
+| `time_too_short` | its shutdown is nearer than `min_left_s`: the renewal has stopped |
+| `time_too_long` | its shutdown is further away than `max_left_s`: the time has just passed, or somebody set another one |
+| `shutdown_unfit` | it has no daily shutdown in UTC that is on |
+| `azure_not_read` | Azure gave no answer, or refused: look at the sign-in and the rights |
+| `list_refused` | the list can't be used: `agentsmith keeper watch --once` says why |
+| `restart_needed` | the sign-in or `alarm_url_file` changed: install the service again |
+| `alarm_failed` | the outside alarm did not take the request: look at its address |

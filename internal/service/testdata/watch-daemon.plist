@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>dev.agentsmith.watch</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/Agent Smith &amp; Tools/agentsmith</string>
+    <string>keeper</string>
+    <string>watch</string>
+  </array>
+  <key>UserName</key>
+  <string>watch</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key>
+    <string>/home/watch</string>
+  </dict>
+  <key>Umask</key>
+  <integer>63</integer>
+  <key>KeepAlive</key>
+  <true/>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>AbandonProcessGroup</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/home/watch/.agentsmith/logs/watch.log</string>
+  <key>StandardErrorPath</key>
+  <string>/home/watch/.agentsmith/logs/watch.log</string>
+</dict>
+</plist>

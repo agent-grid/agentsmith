@@ -17,7 +17,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/redact"
 )
 
-const usage = "usage: agentsmith keeper run [--watch-only] | check [--online] [--json]"
+const usage = "usage: agentsmith keeper run [--watch-only] | check [--online] [--json] | watch [--once]"
 
 // path is the list. No flag or variable moves it: the account the keeper runs
 // as must not choose what it may touch. Tests replace it.
@@ -27,6 +27,9 @@ var path = DefaultPath()
 func Main(args []string, stdout, stderr io.Writer) error {
 	if runtime.GOOS == "windows" {
 		return cliutil.Usagef("the keeper runs on macOS or Linux")
+	}
+	if len(args) > 0 && args[0] == "watch" {
+		return watchMain(args[1:], stdout, stderr)
 	}
 	if len(args) == 0 || args[0] != "check" && args[0] != "run" {
 		return cliutil.Usagef("%s", usage)
