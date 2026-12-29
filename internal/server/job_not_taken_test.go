@@ -518,6 +518,26 @@ func TestJobNotTakenRefused(t *testing.T) {
 	})
 }
 
+// What another sign-in couldn't read is asked about again: its pauses and tries
+// say nothing about this one.
+func TestJobNotTakenNewSignIn(t *testing.T) {
+	e := newNotTakenEnv(t)
+	e.job(1, 0, "null")
+	for _, wait := range []time.Duration{0, time.Minute, 5 * time.Minute, 15 * time.Minute, 30 * time.Minute} {
+		e.advance(wait)
+		e.wantAsked("fails", 1)
+	}
+	e.says(1, notes(gaveUp))
+	e.advance(time.Hour)
+	e.wantAsked("its tries are used up")
+	if err := e.st.PutSecret(t.Context(), store.SecretGitHubToken, "asa_TESTOTHER"); err != nil {
+		t.Fatal(err)
+	}
+	e.advance(time.Minute)
+	e.wantAsked("another sign-in", 1)
+	e.wantTold("found", 1)
+}
+
 // What passes is no refusal: GitHub's rate limit, an error of GitHub, and one
 // job whose messages are gone.
 func TestJobNotTakenNotRefused(t *testing.T) {
