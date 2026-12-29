@@ -478,13 +478,11 @@ func TestDecideHoldsAtMostMaxHeld(t *testing.T) {
 	}
 }
 
-// GitHub counts the runners of each organization for itself.
+// GitHub counts the runners of each organization for itself. The file allows only
+// one; the decision does not count on that.
 func TestDecideSameNumberInTwoOrganizations(t *testing.T) {
 	f := testFile(t)
 	f.Machines[0].Runners[1] = Runner{GitHubID: 11, Name: "build-1-a", Scope: "other", Labels: []string{"docs"}}
-	if err := f.validate(); err != nil {
-		t.Fatal(err)
-	}
 	m := f.Machines[0]
 	now := allNormal(f)
 	for range 2 {

@@ -232,6 +232,17 @@ func TestAnswerWithOtherLabels(t *testing.T) {
 	}
 }
 
+// A held runner of no listed machine takes the place of max_held.
+func TestHeldElsewhereCounts(t *testing.T) {
+	w := newWorld(t, true)
+	w.put(900, "stop-hold")
+	w.setHolds(holdOf(w.f.Machines[0], 1, PhaseHold))
+	w.round()
+	if len(w.puts()) != 0 || !slices.Contains(w.k.said, Report{"m1", HeldEnough}) || !slices.Contains(w.k.said, Report{"", StillHeld}) {
+		t.Fatalf("%v %v", w.puts(), w.k.said)
+	}
+}
+
 // Our runners are on the second page.
 func TestEveryPageIsRead(t *testing.T) {
 	w := newWorld(t, true)

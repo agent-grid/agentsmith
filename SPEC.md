@@ -2807,7 +2807,6 @@ The same object also has the switch and the connection:
 - `server.token_file`: a read-only API token (§5.5). `server.allow_http` is needed for an address without TLS.
 - `github.vault_key_id`: one version of one key, so nobody can swap the key behind it.
 - `azure`: the keeper's own app registration and certificate, shared with nothing that can start or stop a machine.
-
 - `hold_label`: only for the keeper. A job that asks for it would reach held runners, so no workflow may name it.
 - `max_held`: the most machines held at once, whatever the server asks (1 to 200).
 - `lead_s`: how far ahead the shutdown time is moved (5400 to 43200).
