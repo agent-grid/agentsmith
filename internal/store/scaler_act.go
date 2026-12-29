@@ -347,17 +347,53 @@ func (s *Store) SetScalerActionError(ctx context.Context, id int64, code string)
 // GitHub gave the machine as it went off: a poll can bring it late.
 const ScalerLostWindow = 6 * time.Hour
 
+// jobsRunner is that a runner r has the name of job j's and is registered to its
+// repository or that one's owner. Ids of the two are separate numbers.
+const jobsRunner = `r.name = j.runner_name COLLATE NOCASE
+				AND LOWER(r.scope) IN (LOWER(j.repo), LOWER(SUBSTR(j.repo, 1, INSTR(j.repo, '/') - 1)))`
+
+// maybeJobsRunner is that a runner r can be the one of job j, as far as it is
+// known: an agent that can't read a registration reports no scope, no name or no
+// id, and a service's scope can be a flattened owner-repo (agentRunner.is).
+const maybeJobsRunner = `LOWER(r.scope) IN ('', LOWER(j.repo), LOWER(SUBSTR(j.repo, 1, INSTR(j.repo, '/') - 1)), LOWER(REPLACE(j.repo, '/', '-')))
+				AND r.name COLLATE NOCASE IN (j.runner_name, '') -- for the index: the OR alone uses none
+				AND (r.name = j.runner_name COLLATE NOCASE AND (COALESCE(j.runner_id, 0) = 0 OR COALESCE(r.github_runner_id, 0) IN (0, j.runner_id))
+					OR r.name = '' AND r.github_runner_id = j.runner_id)`
+
 // MarkScalerLostJobs finds the jobs that began on a machine between the last
 // look at GitHub before its stop and its end, and did not succeed before that.
 // The 30 s are for GitHub's clock.
+//
+// A job without a machine is the stop's when the machine has its runner: by the
+// name, the scope and, where both are known, GitHub's id. A machine that was
+// removed has no runners. Then it must have dropped the job's runner after the stop
+// was decided, however long after: by the id and the name together. Both times are
+// the server's: a clock set back can hide a job, or very rarely take a runner
+// dropped before the stop for one dropped after it.
+//
+// In doubt a job is no stop's: when another machine, there or removed, has or had a
+// runner that could be the same. That goes for one that is tied to the machine too,
+// because the name alone can have tied it. Only the job's very runner, by its id,
+// there or dropped since the decision, is beyond doubt.
+//
+// A stop that ended as "gone" isn't searched: Azure may only have the machine
+// under another id, and then its jobs run on.
 func (s *Store) MarkScalerLostJobs(ctx context.Context, now time.Time) (found int64, err error) {
+	const droppedIt = `j.runner_id > 0 AND EXISTS (SELECT 1 FROM dropped_runners r
+				WHERE r.machine_id = a.machine_id AND r.dropped_at >= a.at AND r.github_runner_id = j.runner_id AND ` + jobsRunner + `)`
 	res, err := s.DB.ExecContext(ctx, `UPDATE scaler_actions SET lost_job = found.job FROM (
 		SELECT a.id AS row, MIN(j.repo || '#' || j.id) AS job FROM scaler_actions a
 		JOIN jobs j ON j.started_at >= a.tried_at - 30 AND j.started_at <= a.ended_at
 		WHERE a.ended_at >= ? AND a.kind = 'auto' AND a.action = 'stop' AND a.ended = 'off' AND a.lost_job = ''
 		AND NOT (j.status = 'completed' AND j.conclusion IN ('success', 'skipped') AND j.completed_at <= a.ended_at)
-		AND (j.machine_id = a.machine_id OR j.runner_name <> '' AND EXISTS (
-			SELECT 1 FROM runners r WHERE r.machine_id = a.machine_id AND r.name = j.runner_name COLLATE NOCASE))
+		AND (j.machine_id = a.machine_id OR j.machine_id IS NULL AND j.runner_name <> '' AND (EXISTS (
+				SELECT 1 FROM runners r WHERE r.machine_id = a.machine_id AND `+jobsRunner+`
+				AND (COALESCE(r.github_runner_id, 0) = 0 OR COALESCE(j.runner_id, 0) IN (0, r.github_runner_id)))
+			OR `+droppedIt+`))
+		AND (j.machine_id = a.machine_id AND (`+droppedIt+` OR EXISTS (
+				SELECT 1 FROM runners r WHERE r.machine_id = a.machine_id AND r.github_runner_id = j.runner_id AND `+jobsRunner+`))
+			OR NOT EXISTS (SELECT 1 FROM dropped_runners r WHERE r.machine_id <> a.machine_id AND `+maybeJobsRunner+`)
+			AND NOT EXISTS (SELECT 1 FROM runners r WHERE r.machine_id <> a.machine_id AND `+maybeJobsRunner+`))
 		GROUP BY a.id) AS found
 		WHERE scaler_actions.id = found.row`, Unix(now.Add(-ScalerLostWindow)))
 	if err != nil {
