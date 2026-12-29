@@ -21,6 +21,11 @@ func powerSince(in *scaler.Input, last scalerLast, now time.Time) {
 		}
 		since, known := last.PowerUnknown[m.ID]
 		known = known && !since.After(now)
+		// It reported while nothing was decided, as with the mode off: what is
+		// missed from then on is another stop.
+		if known && now.Sub(last.At) > decisionGap && m.ReportAt.After(since) && !m.ReportAt.After(now) {
+			since = m.ReportAt.UTC()
+		}
 		switch {
 		case m.Power == scaler.Off:
 			proof := offProof(*m, in.Known[m.ID])
@@ -42,11 +47,6 @@ func powerSince(in *scaler.Input, last scalerLast, now time.Time) {
 		case stillOff(*m, last.OffAt[m.ID], in.Known[m.ID], now):
 			m.OffAt = last.OffAt[m.ID]
 		case known:
-			// It reported while nothing was decided, as with the mode off: this is
-			// another missed stop.
-			if now.Sub(last.At) > decisionGap && m.ReportAt.After(since) && !m.ReportAt.After(now) {
-				since = m.ReportAt.UTC()
-			}
 			m.UnknownFrom, m.StopMissed = since, last.MissedFrom[m.ID].Equal(since)
 		default:
 			m.UnknownFrom = now.UTC()
