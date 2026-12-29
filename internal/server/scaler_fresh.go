@@ -228,12 +228,12 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 				return false
 			}
 			n++
-			state, _, err := s.askJob(readCtx, client, p, in.Demand[i])
+			said, _, err := s.askJob(readCtx, client, p, in.Demand[i])
 			if err != nil {
 				s.Log.Warn("GitHub could not say whether a job still waits", "job", id, "err", err)
 				failed[id] = true
 			}
-			proven[id] = err == nil && state == jobReady
+			proven[id] = err == nil && said.state == jobReady
 			changed = changed || !proven[id]
 			return true
 		}
@@ -522,7 +522,7 @@ type jobState int
 
 const (
 	jobGone  jobState = iota // over, or it asks for something else
-	jobHeld                  // its run waits for a concurrency group or an approval
+	jobHeld                  // its run waits as a whole for a concurrency group or an approval
 	jobReady                 // it can be given to a runner right now
 	jobTaken                 // like jobGone, and a runner has it
 )
@@ -536,6 +536,7 @@ type jobSaid struct {
 	state    jobState
 	got      time.Time // when the answer was there
 	requires string
+	held     heldRun // why it is ready although its run is held
 }
 
 // jobSaidReady: GitHub said within scalerAskAge that the job waits.
@@ -622,7 +623,7 @@ func (s *Server) askShare(ctx context.Context) (int, error) {
 }
 
 // askJob asks GitHub for w, and remembers what it said.
-func (s *Server) askJob(ctx context.Context, client *github.Client, p waitPicture, w scaler.Demand) (jobState, store.ScalerTrigger, error) {
+func (s *Server) askJob(ctx context.Context, client *github.Client, p waitPicture, w scaler.Demand) (jobSaid, store.ScalerTrigger, error) {
 	id, _ := strconv.ParseInt(w.ID, 10, 64)
 	var job store.ScalerTrigger
 	for _, j := range p.queued {
@@ -632,15 +633,16 @@ func (s *Server) askJob(ctx context.Context, client *github.Client, p waitPictur
 		}
 	}
 	at := s.Now()
-	state, err := s.jobWaits(ctx, client, job.Repo, id, w.Requires)
+	state, held, err := s.jobWaits(ctx, client, job.Repo, id, w.Requires)
 	if err != nil {
-		return state, job, err
+		return jobSaid{}, job, err
 	}
 	s.scaler.actMu.Lock()
 	defer s.scaler.actMu.Unlock()
 	maps.DeleteFunc(s.scaler.said, func(_ int64, a jobSaid) bool { return at.Sub(a.at) > waitingHorizon })
-	s.scaler.said[id] = jobSaid{at, state, s.Now(), w.Requires}
-	return state, job, nil
+	said := jobSaid{at, state, s.Now(), w.Requires, held}
+	s.scaler.said[id] = said
+	return said, job, nil
 }
 
 // jobsSaid is what askJob remembers.

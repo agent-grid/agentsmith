@@ -137,6 +137,16 @@ func upsertPollRun(ctx context.Context, db pollRunExecutor, repo string, run git
 	return err
 }
 
+// JobsBeside says of the other jobs of a run's attempt, as they were read last,
+// whether one is held and whether one runs or had a runner. A job that GitHub
+// copied from an earlier attempt has its runner from there: it says nothing.
+func (s *Store) JobsBeside(ctx context.Context, run int64, attempt int, job int64) (held, ran bool, err error) {
+	err = s.DB.QueryRowContext(ctx, `SELECT COALESCE(MAX(status IN ('waiting','pending','requested')),0),
+		COALESCE(MAX((status='in_progress' OR COALESCE(runner_id,0)<>0 OR runner_name<>'') AND `+notCopied("")+`),0)
+		FROM jobs WHERE run_id=? AND run_attempt=? AND id<>?`, run, max(attempt, 1), job).Scan(&held, &ran)
+	return held, ran, err
+}
+
 type JobRunFailures struct {
 	Count       int
 	NextRetryAt time.Time

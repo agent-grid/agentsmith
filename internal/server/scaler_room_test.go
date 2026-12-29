@@ -76,6 +76,38 @@ func TestScalerRoomHeldRun(t *testing.T) {
 	}
 }
 
+// The queued job of a held run is the only one that waits. It makes room like any
+// other when another job of the run is held or had a runner, and the machine goes
+// that it can't use. While the run waits as a whole no machine goes for it.
+func TestScalerRoomForAHeldRun(t *testing.T) {
+	for name, c := range map[string]struct {
+		beside, runner string // the other job; "": none
+		sent           []string
+	}{
+		"held as a whole":   {},
+		"another is held":   {beside: "pending", sent: []string{"deallocate 1"}},
+		"another had one":   {beside: "completed", runner: "build-9-a", sent: []string{"deallocate 1"}},
+		"another is queued": {beside: "queued"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := roomFixture(t)
+			if c.beside != "" {
+				l.job(c.beside, c.runner, time.Hour)
+			}
+			l.hub(func() { l.gh.runs = "pending" })
+			l.minute()
+			l.wantSent(c.sent...)
+			rows := l.auto()
+			if len(rows) != len(c.sent) {
+				t.Fatalf("rows %+v", rows)
+			}
+			if len(rows) == 1 && !slices.Equal(rows[0].Demand, []string{"1"}) {
+				t.Errorf("the stop is for %q", rows[0].Demand)
+			}
+		})
+	}
+}
+
 func TestScalerRoomHeldEvidence(t *testing.T) {
 	l := roomFixture(t)
 	id := l.job("queued", "", 30*time.Minute)
