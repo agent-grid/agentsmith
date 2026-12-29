@@ -57,6 +57,9 @@ func TestHoldGivesUp(t *testing.T) {
 				h.turn()
 				h.wantHold(store.HoldWanted, holdWhy{})
 			}
+			if got := h.alerts(); slices.Contains(got, "labels_not_back 1") {
+				t.Errorf("before it was let go: %q", got)
+			}
 			h.turn()
 			h.wantHold(c.phase, holdWhy{holdTooLong, c.last})
 			h.wantSent()

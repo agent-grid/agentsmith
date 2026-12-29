@@ -139,9 +139,9 @@ func TestHoldLabelsNotBack(t *testing.T) {
 		if got := h.warnings()[0]; !strings.Contains(got.Text, h.names[0][:7]) || got.Since == nil {
 			t.Errorf("%+v", got)
 		}
-		if !on { // so it is when the machine was removed meanwhile, and is on no other list
+		if !on { // so it is when the machine was removed meanwhile, and nothing else is left
 			h.exec(`DELETE FROM scaler_actions`)
-			h.set(func(s *api.ScalerSettings) { s.Machines = s.Machines[1:] })
+			h.set(func(s *api.ScalerSettings) { s.Machines = nil })
 			if err := h.e.st.RevokeMachine(t.Context(), h.id[0], h.e.now()); err != nil {
 				t.Fatal(err)
 			}

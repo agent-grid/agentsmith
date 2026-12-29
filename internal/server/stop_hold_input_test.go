@@ -11,6 +11,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/scaler"
+	"github.com/agent-grid/agentsmith/internal/store"
 )
 
 var stopHeld = []string{"Stop-Hold"} // GitHub compares labels without case
@@ -127,6 +128,33 @@ func TestHeldMachineCountsWithItsOwnLabels(t *testing.T) {
 				t.Errorf("its labels are back: %+v", in.Machines[0])
 			}
 		})
+	}
+}
+
+// Each held runner counts with its own labels from before, also when GitHub does
+// not say which it has now. One of which nobody knew them stays unknown.
+func TestHeldLabels(t *testing.T) {
+	l := newLiveFixture(t)
+	if _, err := l.e.st.AskHold(t.Context(), l.id[0], []scaler.Listener{
+		{Scope: "acme", ID: 101, Name: "build-1-a", Labels: []string{"docs"}},
+		{Scope: "acme", ID: 102, Name: "build-1-b", Labels: []string{"gpu"}},
+		{Scope: "acme", ID: 103, Name: "build-1-c"},
+	}, l.e.now()); err != nil {
+		t.Fatal(err)
+	}
+	p := waitPicture{machines: []routeMachine{{row: store.MachineRow{ID: l.id[0]}, runners: []routeRunner{
+		{scope: "acme", githubID: 101, name: "build-1-a", labels: stopHeld},
+		{scope: "acme", githubID: 102, name: "build-1-b", unknown: api.LabelsNotListed},
+		{scope: "acme", githubID: 103, name: "build-1-c", unknown: api.LabelsNotListed},
+	}}}}
+	held, err := l.e.srv.heldLabels(t.Context(), p)
+	if err != nil || !held[l.id[0]] {
+		t.Fatal(held, err)
+	}
+	for i, want := range []routeRunner{{labels: []string{"docs"}}, {labels: []string{"gpu"}}, {unknown: api.LabelsNotListed}} {
+		if got := p.machines[0].runners[i]; !slices.Equal(got.labels, want.labels) || got.unknown != want.unknown {
+			t.Errorf("%s has %q, not known: %q", got.name, got.labels, got.unknown)
+		}
 	}
 }
 

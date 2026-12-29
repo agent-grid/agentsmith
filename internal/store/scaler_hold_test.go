@@ -104,8 +104,15 @@ func TestScalerHold(t *testing.T) {
 	if ended, err := s.EndedHolds(ctx, now.Add(time.Minute+time.Second)); err != nil || len(ended) != 0 {
 		t.Errorf("let go before that: %+v, %v", ended, err)
 	}
-	if next, err := s.AskHold(ctx, "m1", roster, now); err != nil || next.ID <= h.ID {
+	next, err := s.AskHold(ctx, "m1", roster, now)
+	if err != nil || next.ID <= h.ID {
 		t.Fatalf("the number was used again: %+v, %v", next, err)
+	}
+	if err := s.ReleaseHold(ctx, next.ID, now, "work"); err != nil {
+		t.Fatal(err)
+	}
+	if err := bind(next.ID, "m1", id, now); !errors.Is(err, ErrNoHold) {
+		t.Errorf("sent under one that was let go without a stop: %v", err)
 	}
 	addStop(t, s, "m2", now)
 	if _, err := s.AskHold(ctx, "m2", roster, now); !errors.Is(err, ErrHoldOpen) {

@@ -27,6 +27,7 @@ func TestStopRechecksHeldWork(t *testing.T) {
 		job
 		only []string // the repositories that may use the runner; nil: not said
 		want error
+		let  bool // it is a week old, and was let go during the hold
 	}{
 		"nothing": {job: job{status: "queued", labels: []string{"windows"}}},
 		// A run in any of these states can still give the job to a runner.
@@ -44,6 +45,7 @@ func TestStopRechecksHeldWork(t *testing.T) {
 		"a repo not let in": {job: job{repo: "acme/app", status: "queued", labels: fits}, only: []string{"acme/web"}},
 		"which not said":    {job: job{repo: "acme/app", status: "queued", labels: fits}, want: ErrScalerWork},
 
+		"let go after a week":         {job: job{status: "queued", labels: fits}, let: true, want: ErrScalerWork},
 		"last seen before the hold":   {job: job{status: "queued", labels: fits, seen: 8 * time.Minute}},
 		"cancelled meanwhile":         {job: job{status: "completed", end: "cancelled", labels: fits, over: 2 * time.Minute}, want: ErrScalerWork},
 		"cancelled before":            {job: job{status: "completed", end: "cancelled", labels: fits, over: 8 * time.Minute}},
@@ -76,8 +78,12 @@ func TestStopRechecksHeldWork(t *testing.T) {
 			if c.over != 0 {
 				over = Unix(now.Add(-c.over))
 			}
-			if _, err := s.DB.Exec(`INSERT INTO jobs (id, run_id, repo, name, status, conclusion, labels_json, runner_id, created_at, completed_at, synced_at) VALUES (1, 1, ?, 'test', ?, ?, ?, ?, ?, ?, ?)`,
-				repo, c.status, c.end, string(raw), runner, Unix(asked.Add(-time.Hour)), over, Unix(now.Add(-c.seen))); err != nil {
+			created, let := asked.Add(-time.Hour), any(nil)
+			if c.let {
+				created, let = asked.Add(-7*24*time.Hour), Unix(asked.Add(time.Minute))
+			}
+			if _, err := s.DB.Exec(`INSERT INTO jobs (id, run_id, repo, name, status, conclusion, labels_json, runner_id, created_at, released_at, completed_at, synced_at) VALUES (1, 1, ?, 'test', ?, ?, ?, ?, ?, ?, ?, ?)`,
+				repo, c.status, c.end, string(raw), runner, Unix(created), let, over, Unix(now.Add(-c.seen))); err != nil {
 				t.Fatal(err)
 			}
 			check := ScalerCheck{Hold: h.ID}

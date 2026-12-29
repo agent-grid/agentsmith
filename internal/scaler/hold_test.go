@@ -52,12 +52,16 @@ func TestLeavingIsNoCapacity(t *testing.T) {
 		})
 	}
 
-	// Nor is it one that only its labels keep from the work.
-	near := leaving(idle("a", 1, 0))
+	// Nor is it one that only its labels keep from the work, or one that will do it.
+	near := idle("a", 1, 0)
 	near.Slots[0].Serves, near.Slots[0].Near, near.Covers = nil, map[string]bool{ci: true}, nil
-	in := Input{Now: t0, Settings: rules(), Machines: []Machine{near}, Demand: []Demand{waits("1", hour)}}
+	in := Input{Now: t0, Settings: rules(), Machines: []Machine{leaving(near)}, Demand: []Demand{waits("1", hour)}}
 	if got := Decide(in).Mismatch; len(got) != 0 {
 		t.Errorf("reported as the wrong pool: %+v", got)
+	}
+	in.Machines = []Machine{near, leaving(idle("b", 1, 0))}
+	if got := Decide(in).Mismatch; len(got) != 1 || !slices.Equal(got[0].Machines, []string{"a"}) {
+		t.Errorf("beside a held machine that serves the job, the wrong pool is %+v", got)
 	}
 }
 

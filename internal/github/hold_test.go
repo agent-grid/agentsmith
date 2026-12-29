@@ -132,9 +132,10 @@ func TestEveryJob(t *testing.T) {
 }
 
 // GitHub's links to the next page name the repository or the organization by its
-// number. That is the same list; any other path is not.
+// number. That is the same list; any other path is not, nor is one that asks for
+// something else.
 func TestStrictPagesByNumber(t *testing.T) {
-	var next string
+	var next, other string
 	c := holdClient(t, func(w http.ResponseWriter, r *http.Request) {
 		page := func(id int) map[string]any {
 			item := []map[string]any{{"id": id}}
@@ -146,29 +147,40 @@ func TestStrictPagesByNumber(t *testing.T) {
 		}
 		q := r.URL.Query()
 		q.Set("page", "2")
+		if other != "" {
+			q.Set(other, "other")
+		}
 		w.Header().Set("Link", "<"+testutil.FakeURL(r)+next+"?"+q.Encode()+`>; rel="next"`)
 		_ = json.NewEncoder(w).Encode(page(1))
 	})
 	runners := func() (int, error) { rs, err := c.OrgRunners(t.Context(), "acme"); return len(rs), err }
 	jobs := func() (int, error) { js, err := c.EveryJob(t.Context(), "acme/web", 7); return len(js), err }
+	runs := func() (int, error) {
+		rs, err := c.RunsForHold(t.Context(), "acme/web", time.Unix(0, 0), time.Unix(60, 0))
+		return len(rs), err
+	}
 	for _, x := range []struct {
-		next string
-		read func() (int, error)
-		ok   bool
+		next, other string // other: what the link asks for differently
+		read        func() (int, error)
+		ok          bool
 	}{
-		{"/organizations/12/actions/runners", runners, true},
-		{"/orgs/acme/actions/runners", runners, true},
-		{"/repositories/34/actions/runs/7/jobs", jobs, true},
-		{"/organizations/12/actions/runner-groups", runners, false},
-		{"/organizations/other/actions/runners", runners, false},
-		{"/repositories/12/actions/runners", runners, false},
-		{"/repositories/34/actions/runs/8/jobs", jobs, false},
-		{"/organizations/34/actions/runs/7/jobs", jobs, false},
-		{"/repos/acme/other/actions/runs/7/jobs", jobs, false},
+		{"/organizations/12/actions/runners", "", runners, true},
+		{"/orgs/acme/actions/runners", "", runners, true},
+		{"/repositories/34/actions/runs/7/jobs", "", jobs, true},
+		{"/repositories/34/actions/runs", "", runs, true},
+		{"/organizations/12/actions/runner-groups", "", runners, false},
+		{"/organizations/other/actions/runners", "", runners, false},
+		{"/repositories/12/actions/runners", "", runners, false},
+		{"/repositories/34/actions/runs/8/jobs", "", jobs, false},
+		{"/organizations/34/actions/runs/7/jobs", "", jobs, false},
+		{"/repos/acme/other/actions/runs/7/jobs", "", jobs, false},
+		{"/repositories/34/actions/runs/7/jobs", "filter", jobs, false},
+		{"/repositories/34/actions/runs", "status", runs, false},
+		{"/repositories/34/actions/runs", "created", runs, false},
 	} {
-		next = x.next
+		next, other = x.next, x.other
 		if n, err := x.read(); (err == nil) != x.ok || x.ok && n != 2 || !x.ok && !errors.Is(err, ErrPagination) {
-			t.Errorf("next page at %s: %d items, %v", x.next, n, err)
+			t.Errorf("next page at %s, other %q: %d items, %v", x.next, x.other, n, err)
 		}
 	}
 }
