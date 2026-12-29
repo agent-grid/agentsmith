@@ -627,7 +627,7 @@ export function lessThan(line) {
 // lines, as they come from agent-reported platforms.
 export function workflowLines(st, tw) {
   const real = ((tw && tw.runs_on) || []).filter(safeRunsOn);
-  const both = ((st && st.runs_on) || []).filter(l => real.includes(l));
+  const both = real.filter(l => ((st && st.runs_on) || []).includes(l)); // in the server's order: an online runner's first
   return both.length ? both : real;
 }
 
@@ -644,7 +644,8 @@ export function makeItRunSection(st, tw) {
   // A line of one label has no subset to warn about.
   const wide = runsOn.find(l => lessThan(l) !== l);
   if (wide) parts.push(h('p', { class: 'small muted fleet-capability' }, `These runners are named for what they are, not for a machine. This line keeps the job on runners with this role. It doesn't keep other jobs off them: GitHub gives a runner every job whose runs-on labels it all carries, so any job in ${repo} asking for a subset, such as ${lessThan(wide)}, can land there too. What protects them is what ${repo}'s jobs ask for, plus repo scope.`));
-  parts.push(h('p', { class: 'small muted fleet-legacy' }, 'Workflows that still ask for agentsmith, such as runs-on: [self-hosted, agentsmith], won\'t reach these new runners: change them to the line above.'));
+  // Runners from before roles have that label.
+  if (!runsOn.some(l => /[[ ]agentsmith[,\]]/.test(l))) parts.push(h('p', { class: 'small muted fleet-legacy' }, 'Workflows that still ask for agentsmith, such as runs-on: [self-hosted, agentsmith], won\'t reach these new runners: change them to the line above.'));
   if (runsOn.every(platformOf) && new Set(runsOn.map(platformOf)).size > 1) {
     parts.push(h('p', { class: 'small muted' }, 'Your machines run more than one OS or architecture, so each line names one: a job built for one pool would fail on another.'));
   }
