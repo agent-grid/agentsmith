@@ -199,7 +199,7 @@ export function alarmsCard(ctx) {
       return;
     }
     body.replaceChildren(h('div', { class: 'alarms-not-yet', id: 'alarms-not-yet' }, h('strong', null, head()), ' A sign of life through a second service comes in a later version. Until then nothing tells you when AgentSmith itself is down, so keep watching the dashboard.', late('alarms-late')),
-      h('p', { class: 'panel-lead', id: 'alarms-next' }, MISSING[st.missing === 'check' && !st.last_check ? 'unchecked' : st.missing === 'test' && st.last_failure ? 'untold' : st.missing] ?? ''), h('ol', { class: 'gh-steps' }, botStep(), groupStep(), testStep(), switchStep()), checkLine() || '');
+      st.enabled && st.look_problem && !st.missing ? '' : h('p', { class: 'panel-lead', id: 'alarms-next' }, MISSING[st.missing === 'check' && !st.last_check ? 'unchecked' : st.missing === 'test' && st.last_failure ? 'untold' : st.missing] ?? ''), h('ol', { class: 'gh-steps' }, botStep(), groupStep(), testStep(), switchStep()), checkLine() || '');
     if (had) body.querySelector(`#${had}`)?.focus();
     again();
   }

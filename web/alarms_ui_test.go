@@ -311,7 +311,7 @@ const show = async (what, x) => {
   st = { available: true, enabled: true, missing: "", bot: "fake_bot", group: "CI", last_sent_at: at, last_check: ok, last_look_at: at, open: 0, waiting: 0, ...x };
   await open();
   const last = find(el, n => n.tag === "ol").kids[3], [box, step] = [id("alarms-late"), id("alarms-late-step")];
-  console.log(what + ": " + [last.attrs.class.includes("done") ? "done" : "open", box ? box.attrs.class + " " + text(box).replace(/ look was \d.*/, " look was X") : "-", !!step && text(step) === text(box)].join(" | "));
+  console.log(what + ": " + [last.attrs.class.includes("done") ? "done" : "open", box ? box.attrs.class + " " + text(box).replace(/ look was \d.*/, " look was X") : "-", !!step && text(step) === text(box), /Alarms go to the group/.test(text(el))].join(" | "));
 };
 await show("well", {});
 for (const look_problem of ["alerts", "machines", "store", "none"]) await show(look_problem, { look_problem });
@@ -329,15 +329,15 @@ api.alarms = async () => st;
 await soon.pop()(); await tick(5);
 console.log(JSON.stringify(text(id("alarms-said"))));
 `)
-	want := `well: done | - | false
-alerts: open | msg err Alarms may be missing. The server can't read its alerts. Its log says why. The last whole look was X | true
-machines: open | msg err Alarms may be missing. The server can't read the alerts about starting and stopping machines. Its log says why. The others are sent. The last whole look was X | true
-store: open | msg err Alarms may be missing. The server can't read or write its database, so it sends nothing. Its log says why. The last whole look was X | true
-none: open | msg err Alarms may be missing. The server hasn't looked at its alerts. Restart it if this stays. The last whole look was X | true
-never: open | msg err Alarms may be missing. The server hasn't looked at its alerts. Restart it if this stays. No look was whole yet. | true
-refused: open | msg err The last message wasn't confirmed. Step 3 says why. | true
-off: open | - | false
-well: done | - | false
+	want := `well: done | - | false | true
+alerts: open | msg err Alarms may be missing. The server can't read its alerts. Its log says why. The last whole look was X | true | false
+machines: open | msg err Alarms may be missing. The server can't read the alerts about starting and stopping machines. Its log says why. The others are sent. The last whole look was X | true | false
+store: open | msg err Alarms may be missing. The server can't read or write its database, so it sends nothing. Its log says why. The last whole look was X | true | false
+none: open | msg err Alarms may be missing. The server hasn't looked at its alerts. Restart it if this stays. The last whole look was X | true | false
+never: open | msg err Alarms may be missing. The server hasn't looked at its alerts. Restart it if this stays. No look was whole yet. | true | false
+refused: open | msg err The last message wasn't confirmed. Step 3 says why. | true | false
+off: open | - | false | false
+well: done | - | false | true
 msg err The state of the alarms can't be read now, so what is shown here may be old.
 ""`
 	if strings.TrimSpace(got) != want {
