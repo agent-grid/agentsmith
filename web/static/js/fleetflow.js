@@ -136,33 +136,30 @@ const OS_LABEL = { linux: 'Linux', darwin: 'macOS', windows: 'Windows' };
 const ARCH_LABEL = { amd64: 'X64', arm64: 'ARM64' };
 const poolText = p => `${OS_LABEL[p.os] || p.os} ${ARCH_LABEL[p.arch] || p.arch}`;
 
-// capabilityLine is a pool's runs-on value: GitHub's default labels for the
-// platform plus the runners' role, ci by default (SPEC.md §3.5). Never bare
-// defaults, which would also match a release runner of that platform.
-export function capabilityLine(os, arch, role) {
-  return `[${['self-hosted', OS_LABEL[os] || os, ARCH_LABEL[arch] || arch, role || DEFAULT_ROLE].join(', ')}]`;
-}
+// platformOf is "Linux, X64" in a line that has GitHub's default labels, else ''.
+const platformOf = line => (/^\[self-hosted, ((?:Linux|macOS|Windows), \w+), /.exec(line) || ['', ''])[1];
 
 export { ROLE_RULE, roleError, DEFAULT_ROLE } from './labels.js';
 
 // beforeAfter is the busiest job's runs-on line now and after the change,
 // matched to the OS of the machines that got runners (pools: [{os, arch}]).
-// The after line is that pool's capability line (runsOn). A job that asks
+// The after line is one of runsOn: that OS's capability line, or one without an
+// OS when the machines have only one; '' when there is none. A job that asks
 // for an OS no machine has gets mismatch, a plain sentence, instead of a
 // swap that would move it onto the wrong OS.
 export function beforeAfter(busiest, pools, runsOn) {
   const labels = busiest && busiest.labels && busiest.labels.length ? busiest.labels : ['ubuntu-latest'];
   const before = labels.length === 1 ? `runs-on: ${labels[0]}` : `runs-on: [${labels.join(', ')}]`;
   const os = jobOS(labels);
-  if (!os) return { before, after: `runs-on: ${(runsOn && runsOn[0]) || `[self-hosted, ${DEFAULT_ROLE}]`}` };
+  if (!os) return { before, after: runsOn && runsOn[0] ? `runs-on: ${runsOn[0]}` : '' };
   const all = pools || [];
   if (!all.some(p => p.os === os)) {
     const have = [...new Set(all.map(poolText))].join(' and ') || 'none yet';
     return { before, mismatch: `This job runs on ${OS_LABEL[os]} today; your runners for this repo are ${have}. Moving it would run it on the wrong OS: point a job that builds on ${have} at them instead, or add runners on a ${OS_LABEL[os]} machine.` };
   }
-  const line = (runsOn || []).find(l => l.includes(`, ${OS_LABEL[os]}, `));
-  const pool = all.find(p => p.os === os);
-  return { before, after: `runs-on: ${line || capabilityLine(os, pool.arch)}` };
+  const line = (runsOn || []).find(l => l.includes(`, ${OS_LABEL[os]}, `))
+    || (all.every(p => p.os === os) && (runsOn || []).find(l => !platformOf(l)));
+  return { before, after: line ? `runs-on: ${line}` : '' };
 }
 
 export function firstJobText(fj) {
@@ -185,11 +182,12 @@ export function repoStatus(ctx, repo, rr, tw) {
   const reqs = rr.requests || [];
   const parts = [line, ...reqs.map(r => requestBlock(ctx, r))];
   // Once runners are registered, Make it run stays on the repo page.
-  if (hasResult(rr)) {
-    const last = reqs.find(r => (r.machines || []).some(m => m.state === 'registered' || m.state === 'online')) || null;
+  const last = reqs.find(r => (r.machines || []).some(m => m.state === 'registered' || m.state === 'online')) || null;
+  const make = hasResult(rr) ? makeItRunSection(last, tw || null) : null;
+  if (make) {
     const det = h('details', { class: 'fleet-request fleet-make', open: !makeClosed.has(repo) },
       h('summary', { 'data-key': `make:${repo}`, tabindex: 0 }, h('strong', null, 'Make it run'), h('span', { class: 'small muted' }, ' · the runs-on line and a test job')),
-      makeItRunSection(last, tw || null));
+      make);
     det.addEventListener('toggle', () => { if (det.open) makeClosed.delete(repo); else makeClosed.add(repo); });
     parts.push(det);
   }
@@ -327,7 +325,8 @@ export function openRunOnFleet(ctx, repo, { opener, role } = {}) {
     const parts = [];
     if (last) parts.push(h('section', { class: 'fleet-step', 'aria-label': 'Result' }, h('h3', null, `Runners for ${repo}`), requestLines(last), firstJobLine(last.first_job)));
     else parts.push(h('p', null, statusText(rr)));
-    parts.push(makeItRunSection(last, tw));
+    const make = makeItRunSection(last, tw);
+    if (make) parts.push(make);
     parts.push(h('div', { class: 'row' }, more));
     body.replaceChildren(...parts);
   }
@@ -563,7 +562,7 @@ export function openRunOnFleet(ctx, repo, { opener, role } = {}) {
   }
 
   // ---- Live status -------------------------------------------------------
-  let made = null; // the Make it run section, built once
+  let made = null, madeFor = 0; // the Make it run section, built again only when more machines are online
   let note = ''; // what happened to the pasted token, shown with the status
 
   async function showStatus(id, first) {
@@ -587,8 +586,9 @@ export function openRunOnFleet(ctx, repo, { opener, role } = {}) {
       cancel.addEventListener('click', async () => { cancel.disabled = true; try { await api.cancelProvision(id); } catch { /* shown on next poll */ } showStatus(id); });
       parts.push(h('div', { class: 'row' }, cancel, h('span', { class: 'small muted' }, 'Machines that already started keep going.')));
     }
-    if ((st.machines || []).some(m => m.state === 'online')) {
-      if (!made) made = await makeItRun(st);
+    const on = (st.machines || []).filter(m => m.state === 'online').length;
+    if (on) {
+      if (!made || madeFor !== on) { made = await makeItRun(st); madeFor = on; }
       if (made) parts.push(made);
       const fj = firstJobLine(st.first_job);
       if (fj) parts.push(fj);
@@ -621,31 +621,43 @@ export function lessThan(line) {
   return `[${parts.slice(0, Math.min(2, parts.length)).join(', ')}]`;
 }
 
+// workflowLines are the runs-on lines to suggest: the request's that one of the
+// repo's runners still takes, else what the repo's runners take (tw). A line that
+// none takes is never one of them: its job would wait forever. Only well-formed
+// lines, as they come from agent-reported platforms.
+export function workflowLines(st, tw) {
+  const real = ((tw && tw.runs_on) || []).filter(safeRunsOn);
+  const both = ((st && st.runs_on) || []).filter(l => real.includes(l));
+  return both.length ? both : real;
+}
+
 // Step 7: the exact runs-on line, the busiest job's before/after and the
-// test job helper. The dashboard never edits the repo or starts a run.
+// test job helper; null without a line. The dashboard never edits the repo or
+// starts a run.
 export function makeItRunSection(st, tw) {
-  const fromReq = st && st.runs_on && st.runs_on.length ? st.runs_on : null;
-  const runsOn = fromReq || (tw && tw.runs_on && tw.runs_on.length ? tw.runs_on : [`[self-hosted, ${DEFAULT_ROLE}]`]);
+  const runsOn = workflowLines(st, tw);
+  if (!runsOn.length) return null;
   const repo = (st && st.repo) || 'this repo';
   const parts = [h('h3', null, 'Make it run')];
   parts.push(h('p', { class: 'small' }, 'Point a job at your fleet with this line in its workflow:'));
-  // Only well-formed label lines reach a copy box (they come from agent-reported platforms).
-  for (const line of runsOn.filter(safeRunsOn)) parts.push(kit.commandBox({ text: `runs-on: ${line}`, label: 'Copy', id: `runs-on-${line}` }));
-  parts.push(h('p', { class: 'small muted fleet-capability' }, `These runners are named for what they are, not for a machine. This line keeps the job on runners with this role. It doesn't keep other jobs off them: GitHub gives a runner every job whose runs-on labels it all carries, so any job in ${repo} asking for a subset, such as ${lessThan(runsOn[0])}, can land there too. What protects them is what ${repo}'s jobs ask for, plus repo scope.`));
+  for (const line of runsOn) parts.push(kit.commandBox({ text: `runs-on: ${line}`, label: 'Copy', id: `runs-on-${line}` }));
+  // A line of one label has no subset to warn about.
+  const wide = runsOn.find(l => lessThan(l) !== l);
+  if (wide) parts.push(h('p', { class: 'small muted fleet-capability' }, `These runners are named for what they are, not for a machine. This line keeps the job on runners with this role. It doesn't keep other jobs off them: GitHub gives a runner every job whose runs-on labels it all carries, so any job in ${repo} asking for a subset, such as ${lessThan(wide)}, can land there too. What protects them is what ${repo}'s jobs ask for, plus repo scope.`));
   parts.push(h('p', { class: 'small muted fleet-legacy' }, 'Workflows that still ask for agentsmith, such as runs-on: [self-hosted, agentsmith], won\'t reach these new runners: change them to the line above.'));
-  if (runsOn.length > 1) {
+  if (runsOn.every(platformOf) && new Set(runsOn.map(platformOf)).size > 1) {
     parts.push(h('p', { class: 'small muted' }, 'Your machines run more than one OS or architecture, so each line names one: a job built for one pool would fail on another.'));
   }
   if (tw && tw.busiest) {
     // The machines that got runners: the request's, else the repo's pools.
-    const pools = st && st.machines && st.machines.length
+    const pools = st && st.machines && st.machines.length && (st.runs_on || []).includes(runsOn[0])
       ? st.machines.filter(m => m.state === 'online' || m.state === 'registered').map(m => ({ os: m.os, arch: m.arch }))
       : (tw.pools || []);
     const ba = beforeAfter(tw.busiest, pools, runsOn);
     const wf = tw.busiest.url ? h('a', { href: tw.busiest.url, target: '_blank', rel: 'noopener noreferrer' }, tw.busiest.workflow) : h('strong', null, tw.busiest.workflow);
     if (ba.mismatch) {
       parts.push(h('p', { class: 'small' }, 'Your busiest job, ', wf, ` · ${tw.busiest.job} (${ba.before}): `, ba.mismatch));
-    } else {
+    } else if (ba.after) {
       parts.push(h('p', { class: 'small' }, 'In ', wf, ` (job ${tw.busiest.job}), only this line changes:`));
       parts.push(h('pre', { class: 'fleet-diff', 'aria-label': 'Before and after' },
         h('span', { class: 'del' }, `- ${ba.before}`), '\n', h('span', { class: 'add' }, `+ ${ba.after}`)));
@@ -659,7 +671,7 @@ export function makeItRunSection(st, tw) {
     } else {
       parts.push(h('p', { class: 'small' }, `Commit this file as ${tw.path} on the default branch, then press Run workflow on GitHub. It runs only when you press it.`));
       // The test job asks for exactly the line shown above, role included.
-      parts.push(kit.commandBox({ text: String(tw.yaml || '').replace(/runs-on: .*/, `runs-on: ${safeRunsOn(runsOn[0]) || '[self-hosted, ci]'}`), label: 'Copy file', id: 'hello-yaml' }));
+      parts.push(kit.commandBox({ text: String(tw.yaml || '').replace(/runs-on: .*/, `runs-on: ${runsOn[0]}`), label: 'Copy file', id: 'hello-yaml' }));
       parts.push(h('p', null, h('a', { href: tw.run_url, target: '_blank', rel: 'noopener noreferrer' }, 'Open the workflow on GitHub')));
     }
   }

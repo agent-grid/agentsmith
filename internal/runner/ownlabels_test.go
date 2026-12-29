@@ -114,6 +114,24 @@ func TestNoDefaultLabelsNeedsARole(t *testing.T) {
 	}
 }
 
+// One of GitHub's own labels is refused either way, but only without the option
+// does every runner have it already.
+func TestGitHubLabelAsRole(t *testing.T) {
+	for _, l := range []string{"self-hosted", "Linux", "x64"} {
+		for _, labels := range [][]string{{l}, {"size-s", l}} {
+			err := validateLabels(api.RunnerSpec{Repo: "acme/web", Labels: labels, NoDefaultLabels: true})
+			want := `"` + l + `" is one of GitHub's default labels, which --no-default-labels leaves out; pick a role label such as size-s`
+			if err == nil || err.Error() != want {
+				t.Errorf("%q with the option: %v", labels, err)
+			}
+		}
+	}
+	err := validateLabels(api.RunnerSpec{Repo: "acme/web", Labels: []string{"self-hosted"}})
+	if err == nil || !strings.Contains(err.Error(), `"self-hosted" is one of GitHub's default labels, which every runner already has`) || strings.Contains(err.Error(), "--no-default-labels") {
+		t.Errorf("without the option: %v", err)
+	}
+}
+
 // stop-hold belongs to the hold before a stop: no new runner may have it.
 func TestStopHoldIsNoRole(t *testing.T) {
 	if err := validateLabels(api.RunnerSpec{Repo: "acme/web", Labels: []string{scaler.StopHoldLabel}}); err == nil {
@@ -121,9 +139,9 @@ func TestStopHoldIsNoRole(t *testing.T) {
 	}
 }
 
-// Add is what orders and join tokens use: it refuses the option, whatever the
-// labels, and says where it works.
-func TestOrdersRefuseNoDefaultLabels(t *testing.T) {
+// Add is what join tokens (and orders, which can't carry the option) use: it
+// refuses the option, whatever the labels, and says where it works.
+func TestJoinRefusesNoDefaultLabels(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("Add refuses to run as root before it looks at the labels")
 	}

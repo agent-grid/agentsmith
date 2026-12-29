@@ -45,8 +45,8 @@ type releaseAsset struct {
 // knows. A new runner carries GitHub's default labels (self-hosted, OS,
 // arch) plus only rule labels (as-<slug>, or agentsmith from old servers).
 //
-// Orders and join tokens come here: a runner without the default labels is
-// refused.
+// Orders and join tokens come here. An order can't ask for a runner without the
+// default labels; a join token's runner that does is refused.
 func Add(ctx context.Context, home string, spec api.RunnerSpec, indexes []int, token, checksum string, out io.Writer) ([]api.AddedRunner, error) {
 	if spec.NoDefaultLabels {
 		return nil, cliutil.Usagef("%s", runnername.NoDefaultLabelsRefused)
@@ -210,6 +210,13 @@ func containsFold(list []string, s string) bool {
 // all it has, so the role is named by hand, never a silent ci. Saved records of
 // existing runners are never checked against this.
 func validateLabels(spec api.RunnerSpec) error {
+	if spec.NoDefaultLabels {
+		for _, l := range spec.Labels {
+			if runnername.GitHubLabel(l) {
+				return fmt.Errorf("%q is one of GitHub's default labels, which --no-default-labels leaves out; pick a role label such as size-s", l)
+			}
+		}
+	}
 	err := runnername.ValidateLabels(spec.Labels)
 	switch {
 	case err != nil && spec.NoDefaultLabels:

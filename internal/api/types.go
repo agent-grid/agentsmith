@@ -90,7 +90,7 @@ type EnrollResponse struct {
 type RunnerSpec struct {
 	Repo            string   `json:"repo"`                        // "owner/repo"; must be on the watch list
 	Labels          []string `json:"labels,omitempty"`            // as-<slug> rule labels and at most one role label ("agentsmith" still accepted); added to GitHub's defaults
-	NoDefaultLabels bool     `json:"no_default_labels,omitempty"` // only `runner add` on the machine itself; refused in a join token or approve (SPEC.md §3.2)
+	NoDefaultLabels bool     `json:"no_default_labels,omitempty"` // only for `runner add` on the machine itself; a join token with it is refused (SPEC.md §3.2)
 	Count           int      `json:"count,omitempty"`             // default 1, max 8
 }
 

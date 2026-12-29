@@ -553,6 +553,17 @@ export const SCENARIOS = [
     await env.shot('warnings');
   } },
 
+  // Make it run suggests the line that the repo's runners take: their own label
+  // alone when they have none of GitHub's defaults.
+  ...[['fleetbare', '[size-s]'], ['fleetdone', '[self-hosted, macOS, ARM64, size-s]']].map(([mock, line]) => ({ name: `make-it-run-${mock}`, views: only('desktop-light', 'phone-dark'), async run(page, env) {
+    await page.goto(`/?mock=${mock}#/repos/acme/web`);
+    await page.see('.fleet-make', `runs-on: ${line}`);
+    await page.check();
+    const lines = await page.run(() => [...new Set(document.querySelector('.fleet-make').textContent.match(/runs-on: \[[^\]]*\]/g))]);
+    same(lines.filter(l => l !== 'runs-on: [self-hosted, agentsmith]'), [`runs-on: ${line}`]);
+    await env.shot('line');
+  } })),
+
   // A job's page, by a click on its row, and back to the list as it was.
   { name: 'job-details', views: VIEWS, async run(page, env) {
     const ROW = '[data-scope^="job:"]', FACTS = '.job-facts';

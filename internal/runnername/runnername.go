@@ -49,10 +49,13 @@ var defaultLabels = map[string]bool{
 	"x64": true, "arm64": true, "arm": true,
 }
 
-// NoDefaultLabelsRefused is the answer wherever a runner is asked for from
-// afar (orders, join tokens): only the local command may leave out GitHub's
-// default labels (SPEC.md §3.2).
+// NoDefaultLabelsRefused is the answer to a join token that asks for such a
+// runner: only the local command may leave out GitHub's default labels (SPEC.md
+// §3.2).
 const NoDefaultLabelsRefused = "a runner without GitHub's default labels (self-hosted, OS, architecture) can only be added on the machine itself, with `agentsmith runner add --no-default-labels`"
+
+// GitHubLabel reports whether l is one of GitHub's default labels, in any case.
+func GitHubLabel(l string) bool { return defaultLabels[strings.ToLower(l)] }
 
 // OSLabel is GitHub's default label for a GOOS, "" for one it has none for.
 func OSLabel(goos string) string {
