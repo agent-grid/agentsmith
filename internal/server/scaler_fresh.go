@@ -536,7 +536,7 @@ type jobSaid struct {
 	state    jobState
 	got      time.Time // when the answer was there
 	requires string
-	held     heldRun // why it is ready although its run is held
+	held     heldRunWhy // why it is ready although its run is held
 }
 
 // jobSaidReady: GitHub said within scalerAskAge that the job waits.

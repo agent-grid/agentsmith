@@ -497,7 +497,7 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 		return broken(err)
 	}
 	var trigger store.ScalerTrigger
-	var held heldRun
+	var held heldRunWhy
 	requires := ""
 	if !stop {
 		var why string
@@ -998,7 +998,7 @@ func listRunners(ctx context.Context, client *github.Client, scope string) ([]ru
 // stillWaits asks GitHub whether one of the jobs behind a start still waits for
 // a runner, long enough and for what the machine offers, and returns what that
 // one requires. Only a job assigned to this machine can justify its start.
-func (s *Server) stillWaits(ctx context.Context, client *github.Client, row api.ScalerAction, trigger *store.ScalerTrigger, held *heldRun) (requires, why string) {
+func (s *Server) stillWaits(ctx context.Context, client *github.Client, row api.ScalerAction, trigger *store.ScalerTrigger, held *heldRunWhy) (requires, why string) {
 	in, p, _, err := s.inputNow(ctx, nil, time.Time{})
 	if err != nil {
 		if ctx.Err() == nil {
@@ -1043,28 +1043,28 @@ func (s *Server) stillWaits(ctx context.Context, client *github.Client, row api.
 // jobWaits: jobReady when the job is ready for a runner right now and has none.
 // "queued" is the only such status of the job. Its run can be listed as held
 // because it waits as a whole for its concurrency group or an approval, and then no
-// runner may take the job, or because another of its jobs is held: heldRun.
-func (s *Server) jobWaits(ctx context.Context, client *github.Client, repo string, id int64, requires string) (jobState, heldRun, error) {
+// runner may take the job, or because another of its jobs is held: heldRunWhy.
+func (s *Server) jobWaits(ctx context.Context, client *github.Client, repo string, id int64, requires string) (jobState, heldRunWhy, error) {
 	state, run, err := s.askWaits(ctx, client, repo, id, requires)
 	if err != nil || state != jobHeld || !run.Held() {
-		return state, heldRun{}, err
+		return state, heldRunWhy{}, err
 	}
 	held, ran, err := s.Store.JobsBeside(ctx, run.ID, run.Attempt, id)
 	switch {
 	case err != nil:
-		return jobGone, heldRun{}, err
+		return jobGone, heldRunWhy{}, err
 	case held:
-		return jobReady, heldRun{run.ID, run.Status, siblingHeld}, nil
+		return jobReady, heldRunWhy{run.ID, run.Status, siblingHeld}, nil
 	case ran:
-		return jobReady, heldRun{run.ID, run.Status, siblingRan}, nil
+		return jobReady, heldRunWhy{run.ID, run.Status, siblingRan}, nil
 	}
-	return jobHeld, heldRun{}, nil
+	return jobHeld, heldRunWhy{}, nil
 }
 
-// heldRun is why a queued job is ready although GitHub lists its run as held. That
+// heldRunWhy is why a queued job is ready although GitHub lists its run as held. That
 // GitHub gives such a job to a runner was seen once and is documented nowhere. If
 // it is wrong a machine starts too early, and no job is lost.
-type heldRun struct {
+type heldRunWhy struct {
 	id     int64
 	status string // of the run; "" for a job that is ready without all this
 	why    string
