@@ -49,7 +49,7 @@ Usage:
   agentsmith version
 
 Exit codes: 0 ok, 1 error, 2 usage, 3 not configured, 4 server unreachable,
-5 auth refused, 6 doctor check failed. upgrade: 3 restored the old binary,
+5 auth refused, 6 a check of doctor or keeper failed. upgrade: 3 restored the old binary,
 4 not confirmed (SPEC §9.1). server drain --wait: 3 still draining,
 4 pending or stale, 5 idle, 6 gave up (SPEC §8). No command prompts; secrets go in on
 stdin or by file.

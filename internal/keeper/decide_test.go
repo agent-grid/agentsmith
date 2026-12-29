@@ -25,6 +25,9 @@ func holdOf(m Machine, id int, phase string) Hold {
 }
 
 func answer(holds ...Hold) *Holds {
+	if holds == nil {
+		holds = []Hold{}
+	}
 	return &Holds{AsOf: t0, Complete: true, LastDecisionAt: t0, HoldLabel: "stop-hold", Holds: holds}
 }
 
@@ -164,8 +167,8 @@ func write2(m Machine, to string) []Write { return []Write{set(m, 0, to), set(m,
 func sameWrites(a, b []Write) bool { return len(a)+len(b) == 0 || reflect.DeepEqual(a, b) }
 
 // waited is a wait that is over.
-func waited(m Machine) map[string]Alone {
-	return map[string]Alone{m.ID: {Machine: m, Since: t0.Add(-time.Hour), Power: "running", PowerSince: t0.Add(-time.Hour)}}
+func waited(f File, m Machine) map[string]Alone {
+	return map[string]Alone{m.ID: {For: f.waitKey(m), Since: t0.Add(-time.Hour), Power: "running", PowerSince: t0.Add(-time.Hour)}}
 }
 
 // Without a whole, recent answer the server is silent. With one that does not
@@ -193,6 +196,7 @@ func TestDecideAnswers(t *testing.T) {
 		"since after the read": {func(h *Holds) { h.Holds[0].Since = h.AsOf.Add(time.Second) }, BadAnswer},
 		"two for a machine":    {func(h *Holds) { h.Holds = append(h.Holds, holdOf(m, 2, PhaseRelease)) }, BadAnswer},
 		"one id twice":         {func(h *Holds) { h.Holds = append(h.Holds, holdOf(f.Machines[1], 1, PhaseHold)) }, BadAnswer},
+		"no list":              {func(h *Holds) { h.Holds = nil }, BadAnswer},
 		"no hold label":        {func(h *Holds) { h.HoldLabel = "" }, HoldLabel},
 		"other case":           {func(h *Holds) { h.HoldLabel = "Stop-Hold" }, HoldLabel},
 		"other hold label":     {func(h *Holds) { h.HoldLabel = "other-hold" }, HoldLabel},
@@ -215,7 +219,7 @@ func TestDecideAnswers(t *testing.T) {
 			// The same with the machine held and the wait over.
 			held := allNormal(f)
 			held["m1"] = seen(m, "held", "held")
-			got = Decide(Input{File: f, Holds: a, Seen: held, Now: t0, Power: map[string]string{"m1": "running"}, Alone: waited(m)})
+			got = Decide(Input{File: f, Holds: a, Seen: held, Now: t0, Power: map[string]string{"m1": "running"}, Alone: waited(f, m)})
 			want = nil
 			if c.code == NoAnswer {
 				want = write2(m, "normal")
@@ -325,7 +329,7 @@ func TestDecideHeldAlone(t *testing.T) {
 		}
 	}
 
-	in := Input{File: f, Holds: answer(), Seen: held, Now: t0, Power: map[string]string{"m1": "running"}, Alone: waited(m)}
+	in := Input{File: f, Holds: answer(), Seen: held, Now: t0, Power: map[string]string{"m1": "running"}, Alone: waited(f, m)}
 	if got := Decide(in); !sameWrites(got.Writes, write2(m, "normal")) {
 		t.Fatalf("after an hour: %+v", got)
 	}
@@ -345,16 +349,34 @@ func TestDecideHeldAlone(t *testing.T) {
 	}
 	// Another VM or roster under the same machine id waits for itself.
 	in.Holds = nil
-	for name, change := range map[string]func(*Machine){
-		"another VM":     func(m *Machine) { m.AzureID = testAzure + "build-7" },
-		"another runner": func(m *Machine) { m.Runners[0].Labels = []string{"linux"} },
+	for name, change := range map[string]func(*File, *Machine){
+		"another VM":           func(_ *File, m *Machine) { m.AzureID = testAzure + "build-7" },
+		"other normal labels":  func(_ *File, m *Machine) { m.Runners[0].Labels = []string{"linux"} },
+		"changed in place":     func(_ *File, m *Machine) { m.Runners[0].Labels[0] = "other" },
+		"another runner":       func(_ *File, m *Machine) { m.Runners[0].GitHubID = 14 },
+		"another name":         func(_ *File, m *Machine) { m.Runners[0].Name = "build-1-x" },
+		"another organization": func(_ *File, m *Machine) { m.Runners[0].Scope = "other" },
+		"one runner less":      func(_ *File, m *Machine) { m.Runners = m.Runners[1:] },
+		"another hold label": func(f *File, _ *Machine) {
+			f.HoldLabel = "my-hold"
+			held["m1"] = seen(m, "held", "my-hold")
+		},
 	} {
 		other := in
 		other.File = testFile(t)
-		change(&other.File.Machines[0])
+		change(&other.File, &other.File.Machines[0])
 		if got := Decide(other); len(got.Writes) != 0 || !got.Alone["m1"].Since.Equal(t0) {
 			t.Fatalf("%s: %+v", name, got)
 		}
+	}
+	held["m1"] = seen(m, "held", "held")
+	// The same entry in another order goes on waiting.
+	same := in
+	same.File = testFile(t)
+	slices.Reverse(same.File.Machines[0].Runners)
+	slices.Reverse(same.File.Machines[0].Runners[1].Labels)
+	if got := Decide(same); len(got.Writes) != 2 {
+		t.Fatalf("another order: %+v", got)
 	}
 	// Only what we hold, and each runner for itself.
 	in.Seen = map[string][]Runner{"m1": seen(m, "my-hold", "held")}
@@ -399,12 +421,14 @@ func TestDecideAfterEachWrite(t *testing.T) {
 	for _, c := range []struct{ phase, from, to string }{{PhaseHold, "normal", "held"}, {PhaseRelease, "held", "normal"}} {
 		now := allNormal(f)
 		now["m1"] = seen(m, c.from, c.from)
+		done := false
 		for rounds := range 9 {
 			got := Decide(Input{File: f, Holds: answer(holdOf(m, 1, c.phase)), Seen: now, Now: t0})
 			if len(got.Writes) == 0 {
 				if rounds != 2 || !reflect.DeepEqual(now["m1"], seen(m, c.to, c.to)) {
 					t.Fatalf("%s: ended after %d with %+v", c.phase, rounds, now["m1"])
 				}
+				done = true
 				break
 			}
 			// Killed after the first write.
@@ -412,15 +436,19 @@ func TestDecideAfterEachWrite(t *testing.T) {
 			i := slices.IndexFunc(now["m1"], func(r Runner) bool { return r.GitHubID == w.Runner.GitHubID })
 			now["m1"][i].Labels = w.Labels
 		}
+		if !done {
+			t.Fatalf("%s: never ended", c.phase)
+		}
 	}
 }
 
 func TestDecideHoldsAtMostMaxHeld(t *testing.T) {
 	f := testFile(t)
 	holds := answer(holdOf(f.Machines[0], 1, PhaseHold), holdOf(f.Machines[1], 2, PhaseHold))
-	for limit, want := range map[int]int{0: 0, 1: 2, 2: 3} {
+	m1, m2 := f.Machines[0], f.Machines[1]
+	for limit, want := range map[int][]Write{0: nil, 1: write2(m1, "held"), 2: append(write2(m1, "held"), set(m2, 0, "held"))} {
 		f.MaxHeld = limit
-		if got := Decide(Input{File: f, Holds: holds, Seen: allNormal(f), Now: t0}); len(got.Writes) != want {
+		if got := Decide(Input{File: f, Holds: holds, Seen: allNormal(f), Now: t0}); !sameWrites(got.Writes, want) {
 			t.Errorf("max_held %d: %+v", limit, got.Writes)
 		}
 	}
@@ -429,8 +457,44 @@ func TestDecideHoldsAtMostMaxHeld(t *testing.T) {
 	now := allNormal(f)
 	now["m2"] = seen(f.Machines[1], "held")
 	got := Decide(Input{File: f, Holds: answer(holdOf(f.Machines[0], 1, PhaseHold), holdOf(f.Machines[1], 2, PhaseRelease)), Seen: now, Now: t0})
-	if len(got.Writes) != 1 || got.Writes[0].Hold {
+	if !sameWrites(got.Writes, []Write{set(m2, 0, "normal")}) {
 		t.Fatalf("%+v", got)
+	}
+	// So is one with a held runner that is not in the file, or not in its machine.
+	now = allNormal(f)
+	in := Input{File: f, Holds: answer(holdOf(m2, 2, PhaseHold)), Seen: now, Now: t0}
+	if got := Decide(in); !sameWrites(got.Writes, []Write{set(m2, 0, "held")}) {
+		t.Fatalf("%+v", got)
+	}
+	now["m1"] = append(now["m1"], Runner{GitHubID: 99, Name: "build-1-z", Scope: "acme", Labels: []string{"stop-hold"}})
+	if got := Decide(in); len(got.Writes) != 0 || !slices.Contains(got.Reports, Report{"m2", HeldEnough}) {
+		t.Fatalf("with an unknown held runner: %+v", got)
+	}
+	now["m1"] = seen(m1)
+	in.Strays = 1
+	if got := Decide(in); len(got.Writes) != 0 || !slices.Contains(got.Reports, Report{"m2", HeldEnough}) {
+		t.Fatalf("with a held runner elsewhere: %+v", got)
+	}
+}
+
+// GitHub counts the runners of each organization for itself.
+func TestDecideSameNumberInTwoOrganizations(t *testing.T) {
+	f := testFile(t)
+	f.Machines[0].Runners[1] = Runner{GitHubID: 11, Name: "build-1-a", Scope: "other", Labels: []string{"docs"}}
+	if err := f.validate(); err != nil {
+		t.Fatal(err)
+	}
+	m := f.Machines[0]
+	now := allNormal(f)
+	for range 2 {
+		now["m1"] = seen(m, "held", "normal")
+		slices.Reverse(m.Runners) // the order in GitHub's answer
+		got := Decide(Input{File: f, Holds: answer(holdOf(m, 1, PhaseRelease)), Seen: now, Now: t0})
+		slices.Reverse(now["m1"])
+		again := Decide(Input{File: f, Holds: answer(holdOf(m, 1, PhaseRelease)), Seen: now, Now: t0})
+		if len(got.Writes) != 1 || !sameWrites(got.Writes, again.Writes) || len(got.Reports)+len(again.Reports) != 0 {
+			t.Fatalf("%+v\n%+v", got, again)
+		}
 	}
 }
 
