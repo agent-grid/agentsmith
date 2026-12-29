@@ -29,6 +29,7 @@ type queueHub struct {
 	runs      map[string][]*hubRun
 	ok, same  int      // answers with a body, and 304s
 	paths     []string // every request, path and query
+	etags     []string // the If-None-Match of each
 	fail      func(path string) bool
 	missing   func(path string) bool // answers 404
 	refuse    func(path string) bool // answers 403, too many requests
@@ -93,7 +94,7 @@ func (h *queueHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.paths = append(h.paths, r.URL.Path+"?"+r.URL.RawQuery)
+	h.paths, h.etags = append(h.paths, r.URL.Path+"?"+r.URL.RawQuery), append(h.etags, r.Header.Get("If-None-Match"))
 	if h.tick != nil {
 		h.tick(h.paths[len(h.paths)-1])
 	}
@@ -545,8 +546,8 @@ func TestQueueReadUnchangedCostsNothing(t *testing.T) {
 	}
 	e.read(130 * time.Second)
 	ok2, same2, _ := e.hub.counts()
-	// Two lists per repository and the jobs of both open runs.
-	if ok2 != ok || same2-same != 6 || e.fastCount() != counted {
+	// The lists of each repository and the jobs of both open runs.
+	if ok2 != ok || same2-same != 2*len(queueLists)+2 || e.fastCount() != counted {
 		t.Fatalf("second read: %d answers with a body, %d not modified, %d counted (was %d)", ok2-ok, same2-same, e.fastCount(), counted)
 	}
 	if q := e.queue(); len(q.Waiting) != 2 || !q.ReadAt.Equal(e.now) || q.Waiting[0].EarlierRead {
@@ -585,7 +586,7 @@ func TestSlowQueueReadsAreNeverStale(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.s.jobs.requestLimit = 1 << 20
-	const runs = 32 // with the two lists, 40 s at 4 s a request, four job lists at a time
+	const runs = 32 // with the lists, over 40 s at 4 s a request, four job lists at a time
 	for id := range int64(runs) {
 		e.hub.add("acme/web", id+1, e.t0.Add(time.Second), "queued", selfHosted, "queued")
 	}
@@ -670,7 +671,7 @@ func TestFastReadDuringAFullSync(t *testing.T) {
 		}
 	}
 	gh := e.status()
-	if fast != 4 || !gh.LastSuccessAt.Equal(start) || gh.LastError != "" {
+	if fast != 2*len(queueLists) || !gh.LastSuccessAt.Equal(start) || gh.LastError != "" {
 		t.Fatalf("%d status listings, want one read of 2 repositories; %+v", fast, gh)
 	}
 	if want := start.Add(2 * time.Second); !gh.Queue.ReadAt.Equal(want) || gh.Queue.Failed {
@@ -723,7 +724,7 @@ func TestCutReadInAFullSyncConfirmsNothing(t *testing.T) {
 			run.run.Status, run.run.Conclusion, run.run.Updated = "completed", "cancelled", e.now
 			run.jobs[0].Status, run.jobs[0].Conclusion = "completed", "cancelled"
 		}
-		e.now = e.now.Add(14 * time.Second) // the two listings use up the read's time
+		e.now = e.now.Add(14 * time.Second) // the listings use up the read's time
 	})
 	q := e.queue()
 	if !cut || !q.ReadAt.After(start) || q.Stale || len(q.Ready) != 1 {
@@ -1167,7 +1168,7 @@ func TestSyncNowIsTheFastRead(t *testing.T) {
 		t.Fatalf("without a body: %d, pending %q, full %v", code, e.s.jobs.retry.pending(), e.s.jobs.retry.wantsFull())
 	}
 	e.read(time.Minute)
-	if fast, full := listings(); fast != 2 || full != 0 || e.s.jobs.retry.pending() != "" {
+	if fast, full := listings(); fast != len(queueLists) || full != 0 || e.s.jobs.retry.pending() != "" {
 		t.Fatalf("the read it started: %d status listings, %d full ones", fast, full)
 	}
 	// Within the 30 s: neither kind starts.
