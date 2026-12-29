@@ -288,7 +288,7 @@ jobs: {${target#*:}: {runs-on: $release_selector}}" "${target%:*}"
 done
 
 # The ordinary jobs cannot fall back to the shared or legacy pools.
-for job in race-server-first race-server-rest race-server-third race-server-fourth changes test policy; do
+for job in $ci_jobs; do
 	expect fail "old-general-$job" "jobs: {$job: {runs-on: {group: agentsmith-ci, labels: [general-ci, linux]}}}" ci.yml
 	expect fail "old-posix-$job" "jobs: {$job: {runs-on: {group: agentsmith-ci, labels: [general-ci, posix, linux]}}}" ci.yml
 	expect fail "legacy-$job" "jobs: {$job: {runs-on: [self-hosted, agentsmith-ci]}}" ci.yml

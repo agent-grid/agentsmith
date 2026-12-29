@@ -5269,7 +5269,7 @@ scripts/install.sh · scripts/install.ps1 (§3.6) · Makefile · .goreleaser.yam
                            policy (workflow checks, gitleaks, docs tests), test (required aggregate),
                            ui (the dashboard in headless Chromium, scripts/ui-check/)
 .github/workflows/release.yml  tagged releases, only on the dedicated agentsmith-release label
-.github/workflows/pages.yml    the docs website (site/) on agentsmith-linux, main only
+.github/workflows/pages.yml    the docs website (site/) on agentsmith-linux: deployed from main only; a manual run on another branch only builds
 .github/workflows/deploy-build.yml  the files of a dashboard deploy, built twice on agentsmith-linux, main only
 site/                      the docs website: Astro Starlight rendering docs/*.md at build time
 ```
