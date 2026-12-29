@@ -481,7 +481,8 @@ func TestRefreshFencedByDisconnectAndReconnect(t *testing.T) {
 			f.refreshGate, f.refreshParked = gate, parked
 			f.mu.Unlock()
 			done := make(chan error, 1)
-			go func() { _, err := e.srv.appToken(context.Background()); done <- err }()
+			go func() { defer close(done); _, err := e.srv.appToken(context.Background()); done <- err }()
+			defer func() { openGate(); <-done }() // also when a check stops the test
 			// Wait until the refresh request is at GitHub, blocked on the
 			// gate: holding the refresh lock is not enough, because a
 			// request that arrives later would pass and rotate the tokens

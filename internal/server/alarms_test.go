@@ -83,11 +83,29 @@ func (e *alarmEnv) RoundTrip(r *http.Request) (*http.Response, error) {
 // call wants status 200 and no secret in the answer.
 func (e *alarmEnv) call(method, path string, body any) api.AlarmStatus {
 	e.t.Helper()
-	out := e.mustStatus(http.StatusOK, method, "/api/ui/alarms"+path, body)
-	if strings.Contains(string(out), alarmToken) || strings.Contains(string(out), "-100") {
-		e.t.Fatalf("%s %s gives a secret away: %s", method, path, out)
+	st, err := e.ask(method, path, body)
+	if err != nil {
+		e.t.Fatal(err)
 	}
-	return decode[api.AlarmStatus](e.t, out)
+	return st
+}
+
+// ask is call for a goroutine, which must not stop the test: it returns the error.
+func (e *alarmEnv) ask(method, path string, body any) (st api.AlarmStatus, err error) {
+	resp, out, err := e.try(method, "/api/ui/alarms"+path, body)
+	if err != nil {
+		return st, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return st, fmt.Errorf("%s %s: status %d: %s", method, path, resp.StatusCode, out)
+	}
+	if strings.Contains(string(out), alarmToken) || strings.Contains(string(out), "-100") {
+		return st, fmt.Errorf("%s %s gives a secret away: %s", method, path, out)
+	}
+	if err := json.Unmarshal(out, &st); err != nil {
+		return st, fmt.Errorf("%s %s: %w: %s", method, path, err, out)
+	}
+	return st, nil
 }
 
 func (e *alarmEnv) update(text, kind string) {
@@ -703,23 +721,38 @@ func TestAlarmRequestsAtOnce(t *testing.T) {
 		under--
 		mu.Unlock()
 	}
-	var both sync.WaitGroup
+	var all sync.WaitGroup
+	finish := sync.OnceFunc(func() { close(answer); all.Wait() })
+	defer finish() // also when a check stops the test
+	sent := make(chan error, 2)
 	for range 2 {
-		both.Go(func() { e.call("POST", "/test", nil) })
+		all.Go(func() { _, err := e.ask("POST", "/test", nil); sent <- err })
 	}
-	<-arrived
-	done := make(chan api.AlarmStatus, 1)
-	go func() { done <- e.call("GET", "", nil) }()
 	select {
-	case st := <-done:
-		if st.Missing != "test" {
-			t.Errorf("status: %+v", st)
+	case <-arrived:
+	case err := <-sent:
+		t.Fatalf("answered before Telegram did: %v", err)
+	}
+	type result struct {
+		st  api.AlarmStatus
+		err error
+	}
+	done := make(chan result, 1)
+	all.Go(func() { st, err := e.ask("GET", "", nil); done <- result{st, err} })
+	select {
+	case got := <-done:
+		if got.err != nil || got.st.Missing != "test" {
+			t.Errorf("status: %+v", got)
 		}
 	case <-time.After(10 * time.Second):
 		t.Error("the status waits for Telegram")
 	}
-	close(answer)
-	both.Wait()
+	finish()
+	for range 2 {
+		if err := <-sent; err != nil {
+			t.Error(err)
+		}
+	}
 	if most != 1 || len(e.bodies) != 2 {
 		t.Fatalf("%d at once, %d messages", most, len(e.bodies))
 	}
