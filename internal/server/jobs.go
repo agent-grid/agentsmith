@@ -22,6 +22,10 @@ type jobsState struct {
 	// full sync does not move it. Zero: no poll loop. Only pollLoop's goroutine
 	// uses it.
 	queueStart time.Time
+	// queueBy: the next fast read comes no later, whatever the interval: at the
+	// end of GitHub's pause, or at once after the server's start. Zero: at the
+	// interval. As queueStart.
+	queueBy time.Time
 	// queueNext is the repository whose list the next fast read asks for
 	// first, and queueFailed the runs whose jobs GitHub failed to give in the
 	// last one: they go last. Only pollLoop's goroutine uses them.
