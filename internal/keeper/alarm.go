@@ -38,7 +38,7 @@ func (a *alarm) address() (string, error) {
 
 // ping says that all is well. Only a complete good round may call it.
 func (a *alarm) ping(ctx context.Context, now time.Time) error {
-	if !a.last.IsZero() && now.Sub(a.last) < pingEvery {
+	if elapsed(a.last, now) < pingEvery {
 		return nil
 	}
 	address, err := a.address()
