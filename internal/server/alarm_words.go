@@ -239,25 +239,28 @@ func (f alarmFleet) affected(items []store.AlarmItem, count bool) (who alarmWho)
 	}
 	for c, n := range about {
 		who.removed = who.removed || c.removed
-		machines, times := len(ids[c]), ""
-		if count && n > machines {
-			times = fmt.Sprint(n)
-		}
-		s := c.name
+		machines := len(ids[c])
+		s, more := c.name, "" // more goes behind the name, in brackets
 		switch {
 		case s == "" && machines == 1:
 			s = alarmRemoved
 		case s == "":
 			s = fmt.Sprintf("%d removed machines", machines)
 		case machines > 1 && c.removed:
-			s = fmt.Sprintf("%d removed machines called %s", machines, s)
+			more = fmt.Sprintf("%d removed machines", machines)
 		case machines > 1:
-			s = fmt.Sprintf("%d machines called %s", machines, s)
+			more = fmt.Sprintf("%d machines", machines)
 		case c.removed:
-			s, times = s+" ("+strings.TrimSuffix("removed, "+times, ", ")+")", ""
+			more = "removed"
 		}
-		if times != "" {
-			s += " (" + times + ")"
+		if count && n > machines {
+			more = strings.TrimPrefix(fmt.Sprintf("%s, %d", more, n), ", ")
+			if s == c.name && machines > 1 { // two numbers: say what this one is
+				more += " alerts"
+			}
+		}
+		if more != "" {
+			s += " (" + more + ")"
 		}
 		who.names = append(who.names, s)
 	}
