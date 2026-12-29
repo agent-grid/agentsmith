@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -59,10 +60,20 @@ type world struct {
 	fail    map[string]int    // status for "METHOD path", instead of an answer
 	lose    map[string]bool   // done, but the answer is lost
 	before  func(what string)
-	deaf    bool   // a write is answered with success and changes nothing
-	granted string // the right the token gets; "" is what was asked for
+	deaf    bool              // a write is answered with success and changes nothing
+	granted string            // the right the token gets; "" is what was asked for
+	more    map[string]string // and others that nobody asked for
+	life    time.Duration     // of the token
+	header  map[string]string // of an answer that fails
+	cut     bool              // and its body is cut off
+	link    string            // of the runner list
+	loadErr error             // the list can't be used
+	raw     string            // the dashboard's whole answer, instead of holds
+	slow    map[string]bool   // by VM or "METHOD path": no answer until the asker gives up
 	log     strings.Builder
 }
+
+func (w *world) load() (File, error) { w.mu.Lock(); defer w.mu.Unlock(); return w.f, w.loadErr }
 
 func (w *world) clock() time.Time { w.mu.Lock(); defer w.mu.Unlock(); return w.now }
 
@@ -86,7 +97,7 @@ func relabel(r ghRunner, labels []string) ghRunner {
 
 func newWorld(t *testing.T, act bool) *world {
 	t.Helper()
-	w := &world{t: t, f: testFile(t), now: t0, power: map[string]string{}, times: map[string]string{}, fail: map[string]int{}, lose: map[string]bool{}}
+	w := &world{t: t, f: testFile(t), now: t0, power: map[string]string{}, times: map[string]string{}, fail: map[string]int{}, lose: map[string]bool{}, life: time.Hour, slow: map[string]bool{}}
 	w.f.Act = act
 	for _, m := range w.f.Machines {
 		w.setClock(m, "1400")
@@ -105,11 +116,17 @@ func newWorld(t *testing.T, act bool) *world {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key := &vault{keyID: w.f.GitHub.VaultKeyID, base: srv.URL, http: srv.Client(),
+	key := &vault{keyID: w.f.GitHub.VaultKeyID, base: srv.URL, http: newHTTP(requestTimeout),
 		token: func(context.Context, string) (string, error) { return fakeVault, nil }}
-	server := &holdReader{url: address, tokenFile: tokenFile, http: srv.Client()}
-	w.k = &keeper{load: func() (File, error) { return w.f, nil }, first: w.f, act: act, holds: server.read, now: w.clock,
-		power: func(_ context.Context, id string) (string, error) {
+	server := &holdReader{url: address, tokenFile: tokenFile, http: newHTTP(requestTimeout)}
+	w.k = &keeper{load: w.load, first: w.f, act: act, holds: server.read, now: w.clock, limits: usual,
+		power: func(ctx context.Context, id string) (string, error) {
+			w.mu.Lock()
+			slow := w.slow[id]
+			w.mu.Unlock()
+			if slow {
+				<-ctx.Done()
+			}
 			w.mu.Lock()
 			defer w.mu.Unlock()
 			if p := w.power[id]; p != "" {
@@ -117,9 +134,9 @@ func newWorld(t *testing.T, act bool) *world {
 			}
 			return "", errGitHub
 		},
-		gh: &labelClient{base: srv.URL, org: "acme", app: "123", install: 456, write: act, sign: key.sign, http: srv.Client(), now: w.clock},
+		gh: &labelClient{base: srv.URL, org: "acme", app: "123", install: 456, write: act, sign: key.sign, http: newHTTP(requestTimeout), now: w.clock},
 	}
-	w.k.shutdown = &shutdownClient{base: srv.URL, http: srv.Client(), token: func(context.Context, string) (string, error) { return fakeAzure, nil }}
+	w.k.shutdown = &shutdownClient{base: srv.URL, http: newHTTP(requestTimeout), token: func(context.Context, string) (string, error) { return fakeAzure, nil }}
 	w.k.log = slog.New(slog.NewTextHandler(w, nil))
 	return w
 }
@@ -205,6 +222,10 @@ func (w *world) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			http.Error(rw, fakeDashboard, 500)
 			return
 		}
+		if w.raw != "" {
+			fmt.Fprint(rw, w.raw)
+			return
+		}
 		reply(map[string]any{"jsonrpc": "2.0", "id": 1, "result": map[string]any{"isError": false, "structuredContent": w.holds}})
 		return
 	case strings.HasPrefix(r.URL.Path, "/subscriptions/"):
@@ -222,7 +243,21 @@ func (w *world) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.asked = append(w.asked, what)
+	if w.slow[what] {
+		w.mu.Unlock()
+		<-r.Context().Done()
+		w.mu.Lock()
+		return
+	}
 	if status := w.fail[what]; status != 0 {
+		for k, v := range w.header {
+			rw.Header().Set(k, v)
+		}
+		if w.cut {
+			rw.Header().Set("Content-Length", "100000")
+			rw.WriteHeader(status)
+			return
+		}
 		http.Error(rw, "the body says "+fakeToken, status)
 		return
 	}
@@ -239,7 +274,7 @@ func (w *world) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			Permissions map[string]string `json:"permissions"`
 		}
 		_ = json.Unmarshal(body, &ask)
-		right := map[bool]string{true: "write", false: "read"}[w.f.Act]
+		right := map[bool]string{true: "write", false: "read"}[w.k.act]
 		if len(ask.Permissions) != 1 || ask.Permissions["organization_self_hosted_runners"] != right {
 			w.t.Errorf("asked for the rights %v, want only %q on runners", ask.Permissions, right)
 		}
@@ -247,7 +282,9 @@ func (w *world) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			right = w.granted
 		}
 		rw.WriteHeader(http.StatusCreated)
-		reply(map[string]any{"token": fakeToken, "expires_at": w.now.Add(time.Hour), "permissions": map[string]string{"organization_self_hosted_runners": right}})
+		rights := map[string]string{"organization_self_hosted_runners": right, "metadata": "read"}
+		maps.Copy(rights, w.more)
+		reply(map[string]any{"token": fakeToken, "expires_at": w.now.Add(w.life), "permissions": rights})
 		return
 	}
 	want(fakeToken)
@@ -262,6 +299,7 @@ func (w *world) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		size, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
 		from := min((page-1)*size, len(w.runners))
 		if !lost() {
+			rw.Header().Set("Link", w.link)
 			reply(map[string]any{"total_count": len(w.runners), "runners": w.runners[from:min(from+size, len(w.runners))]})
 		}
 		return
@@ -301,6 +339,9 @@ func (w *world) setClock(m Machine, clock string) {
 }
 
 func (w *world) schedule(rw http.ResponseWriter, r *http.Request, what string, body []byte) {
+	if w.before != nil {
+		w.before(what)
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.azure = append(w.azure, what)

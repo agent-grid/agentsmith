@@ -3,11 +3,13 @@ package keeper
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -28,8 +30,29 @@ type vault struct {
 
 func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
+// envProxy is a variable for the test only.
+var envProxy = http.ProxyFromEnvironment
+
+// newHTTP is for every request of the keeper. Each goes out once, on a
+// connection of its own: HTTP/2 and a kept connection can send one again by
+// themselves. Without TLS no proxy is asked, since it would see the token.
 func newHTTP(timeout time.Duration) *http.Client {
-	return &http.Client{Timeout: timeout, CheckRedirect: noRedirect}
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.DisableKeepAlives = true
+	t.ForceAttemptHTTP2 = false
+	t.Protocols = new(http.Protocols)
+	t.Protocols.SetHTTP1(true)
+	t.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+	if t.TLSClientConfig != nil {
+		t.TLSClientConfig.NextProtos = nil
+	}
+	t.Proxy = func(r *http.Request) (*url.URL, error) {
+		if r.URL.Scheme != "https" {
+			return nil, nil
+		}
+		return envProxy(r)
+	}
+	return &http.Client{Timeout: timeout, CheckRedirect: noRedirect, Transport: t}
 }
 
 // sign makes the RS256 signature of a SHA-256 digest. Its errors hold nothing
@@ -86,7 +109,8 @@ func (v *vault) sign(ctx context.Context, digest []byte) ([]byte, error) {
 const maxAnswer = 8 << 20
 
 // fetch sends req and reads its whole answer. Its error is not to be shown: it
-// can hold the address.
+// can hold the address. With an error the status is 0, or that of an answer
+// that was cut off.
 func fetch(client *http.Client, req *http.Request) (int, http.Header, []byte, error) {
 	req.Header.Set("User-Agent", "agentsmith")
 	resp, err := client.Do(req)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"slices"
 	"time"
 )
@@ -33,6 +34,7 @@ type shutdownClient struct {
 	base  string
 	token func(ctx context.Context, refused string) (string, error)
 	http  *http.Client
+	used  string // the token of the last request
 }
 
 var errAzure = errors.New("Azure gave no usable answer")
@@ -93,20 +95,23 @@ func withClock(raw []byte, clock string) ([]byte, error) {
 	return json.Marshal(doc)
 }
 
-// send is one request. A 401 means that nothing was done: once more with a new
-// token.
+// send is one request. A read that gets a 401 is sent once more with a new token.
+// A write goes with the token of the read right before it, and once: signing in
+// now would make that read old.
 func (c *shutdownClient) send(ctx context.Context, method, vmID string, body []byte) ([]byte, error) {
-	used := ""
+	refused := ""
 	for range 2 {
-		var err error
-		if used, err = c.token(ctx, used); err != nil {
-			return nil, errors.New("no sign-in for Azure")
+		if method == http.MethodGet {
+			var err error
+			if c.used, err = c.token(ctx, refused); err != nil {
+				return nil, errors.New("no sign-in for Azure")
+			}
 		}
 		req, err := http.NewRequestWithContext(ctx, method, c.base+scheduleURL(vmID), bytes.NewReader(body))
 		if err != nil {
 			return nil, errors.New("no request for Azure")
 		}
-		req.Header.Set("Authorization", "Bearer "+used)
+		req.Header.Set("Authorization", "Bearer "+c.used)
 		req.Header.Set("Accept", "application/json")
 		if body != nil {
 			req.Header.Set("Content-Type", "application/json")
@@ -115,7 +120,8 @@ func (c *shutdownClient) send(ctx context.Context, method, vmID string, body []b
 		if err != nil {
 			return nil, errAzure
 		}
-		if status == http.StatusUnauthorized {
+		if status == http.StatusUnauthorized && method == http.MethodGet {
+			refused = c.used
 			continue
 		}
 		if status != http.StatusOK && status != http.StatusCreated {
@@ -157,15 +163,16 @@ func (h *Holds) deciding(now time.Time) bool {
 }
 
 // renew moves the shutdown times on that are due, whatever the machine does.
-// h is an answer that Decide found nothing wrong with. It reports whether every
-// machine has a time that was confirmed lately.
-func (k *keeper) renew(ctx context.Context, f File, h *Holds) (bool, []Report) {
+// Decide found nothing wrong with in.Holds. It reports whether every machine has
+// a time that was confirmed lately.
+func (k *keeper) renew(ctx context.Context, in Input) (bool, []Report) {
+	f := in.File
 	was := k.renewals
 	k.renewals = map[string]renewal{}
 	for _, m := range f.Machines {
 		k.renewals[m.AzureID] = was[m.AzureID]
 	}
-	if !h.deciding(k.now()) {
+	if !in.Holds.deciding(k.now()) {
 		return false, []Report{{"", NoDecision}}
 	}
 	ctx, cancel := context.WithTimeout(ctx, renewFor)
@@ -176,7 +183,7 @@ func (k *keeper) renew(ctx context.Context, f File, h *Holds) (bool, []Report) {
 	})
 	for _, m := range due[:min(len(due), renewAtOnce)] {
 		r := k.renewals[m.AzureID]
-		if r.code = k.renewOne(ctx, m, time.Duration(f.LeadS)*time.Second); r.code == "" {
+		if r.code = k.renewOne(ctx, in, m); r.code == "" {
 			r.confirmed = k.now()
 			r.due = r.confirmed.Add(renewEvery)
 		} else {
@@ -196,35 +203,38 @@ func (k *keeper) renew(ctx context.Context, f File, h *Holds) (bool, []Report) {
 	return ok, reports
 }
 
-func (k *keeper) renewOne(ctx context.Context, m Machine, lead time.Duration) (code string) {
-	line := k.log.With("machine_id", m.ID)
+func (k *keeper) renewOne(ctx context.Context, in Input, m Machine) (code string) {
 	raw, clock, ok, err := k.shutdown.read(ctx, m.AzureID)
 	if err != nil {
-		line.Warn("shutdown time not read", "error", err)
+		k.tell("shutdown time not read", "machine_id", m.ID, "error", err)
 		return ShutdownFailed
 	}
 	if !ok {
 		return ShutdownUnfit
 	}
 	now := k.now()
-	want := now.UTC().Add(lead).Truncate(time.Minute)
+	want := now.UTC().Add(time.Duration(in.File.LeadS) * time.Second).Truncate(time.Minute)
 	// Only ever later. The minutes spare a write after a restart or a retry.
 	if !want.After(nextAt(clock, now).Add(closeEnough)) {
 		return ""
 	}
 	to := want.Format("1504")
 	if !k.act {
-		line.Info("would move the shutdown time", "from", clock, "to", to)
+		k.log.Info("would move the shutdown time", "machine_id", m.ID, "from", clock, "to", to)
 		return ""
 	}
+	if f, err := k.load(); err != nil || !reflect.DeepEqual(f, in.File) || !in.Holds.recent(k.now()) || !in.Holds.deciding(k.now()) {
+		k.tell("the list changed or the server's answer is too old: a later round moves the shutdown time", "machine_id", m.ID)
+		return ShutdownFailed
+	}
 	if err := k.shutdown.move(ctx, m.AzureID, raw, to); err != nil {
-		line.Warn("shutdown time not confirmed", "error", err)
+		k.tell("shutdown time not confirmed", "machine_id", m.ID, "error", err)
 		return ShutdownFailed
 	}
 	if _, got, ok, err := k.shutdown.read(ctx, m.AzureID); err != nil || !ok || got != to {
-		line.Warn("shutdown time not confirmed", "error", err)
+		k.tell("shutdown time not confirmed", "machine_id", m.ID, "error", err)
 		return ShutdownFailed
 	}
-	line.Info("shutdown time moved", "from", clock, "to", to)
+	k.log.Info("shutdown time moved", "machine_id", m.ID, "from", clock, "to", to)
 	return ""
 }

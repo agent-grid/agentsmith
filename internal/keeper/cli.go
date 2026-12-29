@@ -101,7 +101,7 @@ func run(f File, watchOnly bool, stderr io.Writer) error {
 		return cliutil.Errorf(cliutil.NotConfigured, "%w", err)
 	}
 	if !watchOnly {
-		held, err := lock(f.StateDir)
+		held, err := lock(path)
 		if err != nil {
 			return err
 		}
