@@ -774,6 +774,7 @@ func TestScalerDecideLoop(t *testing.T) {
 		done := make(chan struct{})
 		f.e.advance(time.Second)
 		go func() { defer close(done); srv.decideLoop(ctx) }()
+		defer func() { cancel(); <-done }() // also when a check stops the test
 		decided()
 		f.e.advance(time.Second)
 		if by == "read" {

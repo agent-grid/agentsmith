@@ -117,6 +117,15 @@ func withoutHeader(k string) reqOpt { return func(r *http.Request) { r.Header.De
 // and the server's own Origin. Options adjust it.
 func (e *testEnv) do(method, path string, body any, opts ...reqOpt) (*http.Response, []byte) {
 	e.t.Helper()
+	resp, out, err := e.try(method, path, body, opts...)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return resp, out
+}
+
+// try is do for a goroutine, which must not stop the test: it returns the error.
+func (e *testEnv) try(method, path string, body any, opts ...reqOpt) (*http.Response, []byte, error) {
 	var rd io.Reader
 	switch b := body.(type) {
 	case nil:
@@ -127,13 +136,13 @@ func (e *testEnv) do(method, path string, body any, opts ...reqOpt) (*http.Respo
 	default:
 		raw, err := json.Marshal(b)
 		if err != nil {
-			e.t.Fatal(err)
+			return nil, nil, err
 		}
 		rd = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequest(method, e.ts.URL+path, rd)
 	if err != nil {
-		e.t.Fatal(err)
+		return nil, nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Origin", e.ts.URL)
@@ -142,11 +151,11 @@ func (e *testEnv) do(method, path string, body any, opts ...reqOpt) (*http.Respo
 	}
 	resp, err := e.client.Do(req)
 	if err != nil {
-		e.t.Fatal(err)
+		return nil, nil, err
 	}
 	defer resp.Body.Close()
 	out, _ := io.ReadAll(resp.Body)
-	return resp, out
+	return resp, out, nil
 }
 
 func (e *testEnv) mustStatus(want int, method, path string, body any, opts ...reqOpt) []byte {

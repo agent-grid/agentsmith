@@ -33,7 +33,11 @@ func TestDevUIRefusesTraversal(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			resp, out := e.do("GET", p, nil)
+			resp, out, err := e.try("GET", p, nil)
+			if err != nil {
+				t.Error(err)
+				return
+			}
 			if strings.Contains(string(out), "SECRET-OUTSIDE") || strings.Contains(string(out), "not served") {
 				t.Errorf("%s leaked a file: %d %q", p, resp.StatusCode, out)
 			}

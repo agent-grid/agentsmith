@@ -31,9 +31,10 @@ func TestForgetReadsAheadTakesItsTimeWithTheLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback()
 	done := make(chan error, 1)
-	go func() { done <- s.ForgetReadsAhead(t.Context()) }()
+	go func() { defer close(done); done <- s.ForgetReadsAhead(t.Context()) }()
+	// Also when a check stops the test: it gets the lock and ends before the store closes.
+	defer func() { _ = tx.Rollback(); <-done }()
 	select {
 	case <-asked: // too early
 	case <-time.After(300 * time.Millisecond):
