@@ -76,18 +76,20 @@ func TestScalerRoomHeldRun(t *testing.T) {
 	}
 }
 
-// The queued job of a held run is the only one that waits. It makes room like any
-// other when another job of the run is held or had a runner, and the machine goes
-// that it can't use. While the run waits as a whole no machine goes for it.
+// The queued job of a held run is the only one that waits, and the machine that is
+// on can't serve it. When another job of the run is held or had a runner, the
+// machine makes room for it like for any other, and the one that fits starts. While
+// the run waits as a whole its job is behind no stop and no start: the machine goes
+// only because it is idle.
 func TestScalerRoomForAHeldRun(t *testing.T) {
 	for name, c := range map[string]struct {
 		beside, runner string // the other job; "": none
-		sent           []string
+		room           bool
 	}{
 		"held as a whole":   {},
-		"another is held":   {beside: "pending", sent: []string{"deallocate 1"}},
-		"another had one":   {beside: "completed", runner: "build-9-a", sent: []string{"deallocate 1"}},
 		"another is queued": {beside: "queued"},
+		"another is held":   {beside: "pending", room: true},
+		"another had one":   {beside: "completed", runner: "build-9-a", room: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := roomFixture(t)
@@ -96,14 +98,23 @@ func TestScalerRoomForAHeldRun(t *testing.T) {
 			}
 			l.hub(func() { l.gh.runs = "pending" })
 			l.minute()
-			l.wantSent(c.sent...)
+			l.wantSent("deallocate 1")
 			rows := l.auto()
-			if len(rows) != len(c.sent) {
+			if len(rows) != 1 {
 				t.Fatalf("rows %+v", rows)
 			}
-			if len(rows) == 1 && !slices.Equal(rows[0].Demand, []string{"1"}) {
-				t.Errorf("the stop is for %q", rows[0].Demand)
+			var demand []string
+			detail, sent := "", []string{"deallocate 1"}
+			if c.room {
+				demand, detail, sent = []string{"1"}, scaler.MaxOn, append(sent, "start 2")
 			}
+			if !slices.Equal(rows[0].Demand, demand) || rows[0].Detail != detail {
+				t.Errorf("the stop is for %q, %q; want %q, %q", rows[0].Demand, rows[0].Detail, demand, detail)
+			}
+			l.off(0)
+			l.look()
+			l.minute()
+			l.wantSent(sent...)
 		})
 	}
 }

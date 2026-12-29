@@ -225,7 +225,8 @@ func TestScalerStartsForAHeldRun(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := waiting(t)
-			job, beside := l.jobs, l.job(c.beside, c.runner, time.Hour)
+			job := l.jobs
+			beside := l.job(c.beside, c.runner, time.Hour)
 			l.exec(`UPDATE jobs SET run_attempt = 2`)
 			if c.beside == "completed" || c.beside == "in_progress" {
 				l.exec(`UPDATE jobs SET started_at = created_at + 5 WHERE id = ?`, beside)
