@@ -261,7 +261,8 @@ func TestHoldLastLookReadsAnew(t *testing.T) {
 }
 
 // Stops that are due within 8 s share a look, if the wait of each was over when it
-// began. One from before the clock was set back is shared by none.
+// began. One from before the clock was set back is shared by none. While a wait is
+// not over there is no look for it.
 func TestHoldsShareALook(t *testing.T) {
 	h := newHeldFixtureN(t, 3)
 	holds := &h.e.srv.scaler.holds
@@ -292,6 +293,12 @@ func TestHoldsShareALook(t *testing.T) {
 	look("while the other one waits", one, true)
 	h.e.advance(time.Second)
 	look("the other one, a second later", other, true)
+
+	h.e.advance(store.QueueStaleAfter) // since GitHub was read in the wait
+	before := holds.look
+	if _, read, err := h.e.srv.lookAtHolds(t.Context(), h.client(), one); err != nil || read != nil || holds.look != before {
+		t.Errorf("the wait is not over any more: %v, %v, read anew %v", read, err, holds.look != before)
+	}
 }
 
 // One read serves all holds: when they are asked for, each minute and right before
