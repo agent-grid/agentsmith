@@ -193,6 +193,120 @@ func TestHoldLastLookHoldsBack(t *testing.T) {
 	}
 }
 
+// GitHub lists a run as held while one of its jobs is, although others run or wait
+// for a runner. Such a run began after the last read of the queue here, so only the
+// last look can see it. All but the new one are old runs that were started again:
+// they are in no list of the new runs, only in the one of their state.
+func TestHoldLastLookSeesHeldRuns(t *testing.T) {
+	const web = "acme/web"
+	type kind struct {
+		job    string // its status, "held" for that of its run, "" for a run without jobs
+		labels []string
+		runner int64
+		name   string
+	}
+	docs := []string{"docs"} // no runner here has it
+	for name, c := range map[string]struct {
+		kind
+		isNew       bool
+		ends, waits holdWhy // neither: the stop is sent
+	}{
+		"no jobs yet":                    {waits: holdWhy{holdRunNoJobs, web}},
+		"all held, one fits":             {kind: kind{job: "held", labels: customS}, ends: holdWhy{holdJobWaits, web}},
+		"all held, none fits":            {kind: kind{job: "held", labels: docs}},
+		"one waits":                      {kind: kind{job: "queued", labels: customS}, ends: holdWhy{holdJobWaits, web}},
+		"one waits, of a new run":        {kind: kind{job: "queued", labels: customS}, isNew: true, ends: holdWhy{holdJobWaits, web}},
+		"one waits and doesn't fit":      {kind: kind{job: "queued", labels: docs}},
+		"one is given to this machine":   {kind: kind{job: "queued", labels: customS, runner: 101}, ends: holdWhy{holdRunnerBusy, web}},
+		"one runs on this machine":       {kind: kind{job: "in_progress", labels: customS, runner: 101, name: "build-1-a"}, ends: holdWhy{holdRunnerBusy, "build-1-a"}},
+		"one runs on another machine":    {kind: kind{job: "in_progress", labels: customS, runner: 102, name: "build-2-a"}},
+		"one runs, nobody knows where":   {kind: kind{job: "in_progress", labels: customS}, waits: holdWhy{holdJobUnclear, web}},
+		"one is given to another runner": {kind: kind{job: "queued", labels: customS, runner: 102, name: "build-2-a"}},
+	} {
+		for _, status := range []string{"pending", "waiting", "requested"} {
+			t.Run(status+"/"+name, func(t *testing.T) {
+				h := newHeldFixture(t)
+				off, job := h.due(), c.job
+				if job == "held" {
+					job = status
+				}
+				h.atLook(func() {
+					now := h.e.now()
+					hr := h.q.add(web, 50, now, status, docs, status)
+					h.q.edit(func() {
+						if !c.isNew {
+							hr.run.Created, hr.run.Started, hr.run.Attempt = now.Add(-4*24*time.Hour), &now, 2
+						}
+						if job == "" {
+							hr.jobs = []github.Job{}
+							return
+						}
+						j := github.Job{ID: 501, Name: "job-1", Status: job, Created: now, Started: &now, Labels: c.labels, RunnerName: c.name}
+						if c.runner != 0 {
+							j.RunnerID = &c.runner
+						}
+						hr.jobs = append(hr.jobs, j)
+						for i := range hr.jobs {
+							hr.jobs[i].Attempt = hr.run.Attempt
+						}
+					})
+				})
+				h.minute()
+				if c.ends.Why == "" && c.waits.Why == "" {
+					h.wantSent("deallocate 1")
+					return
+				}
+				h.wantSent()
+				if c.waits.Why != "" {
+					if why, now := h.waits(); why != c.waits || !now.Equal(off) {
+						t.Errorf("it waits for %+v, off since %v; want %+v, %v", why, now, c.waits, off)
+					}
+					return
+				}
+				want := c.ends
+				if job == "waiting" {
+					want.Why = holdApproval
+				}
+				h.wantHold(store.HoldRelease, want)
+			})
+		}
+	}
+}
+
+// A run in progress whose next job is held goes back to a list that was read
+// already, and is in none. It was open in the read before, so it is asked for by
+// its id.
+func TestHoldLastLookFindsARunThatMovesBack(t *testing.T) {
+	const web = "acme/web"
+	h := newHeldFixture(t)
+	elsewhere := int64(999)
+	hr := h.q.add(web, 50, h.e.now(), "in_progress", []string{"docs"}, "in_progress")
+	h.q.edit(func() { hr.jobs[0].RunnerID, hr.jobs[0].RunnerName = &elsewhere, "build-9-a" })
+	h.q.heldLong(web, h.e.now())
+	h.due()
+	h.atLook(func() {
+		h.q.edit(func() {
+			h.q.paths = nil
+			h.q.tick = func(path string) { // the lock of the runs is held
+				if hr.run.Status != "in_progress" || !strings.Contains(path, "status=queued") {
+					return
+				}
+				now := h.e.now()
+				hr.run.Status, hr.run.Updated = "pending", now
+				hr.jobs = append(hr.jobs,
+					github.Job{ID: 501, Attempt: 1, Status: "pending", Created: now, Started: &now, Labels: []string{"docs"}},
+					github.Job{ID: 502, Attempt: 1, Status: "queued", Created: now, Started: &now, Labels: customS})
+			}
+		})
+	})
+	h.minute()
+	h.wantSent()
+	h.wantHold(store.HoldRelease, holdWhy{holdJobWaits, web})
+	if !slices.Contains(h.q.paths, "/repos/acme/web/actions/runs/50?") {
+		t.Errorf("the run was not asked for by its id: %q", h.q.paths)
+	}
+}
+
 // When the look is over the machine's agent is asked again too: that can be 20 s
 // later, and it may have reported meanwhile without a list of its runners.
 func TestHoldLastLookAsksTheAgent(t *testing.T) {

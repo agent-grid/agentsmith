@@ -12,6 +12,9 @@ import (
 // ListsBeforeStop are the lists of one RunsBeforeStop, in this order. Queued
 // first: a run that starts in between is then in one of them. Queued again
 // last, for a run in progress that is queued again because its next job waits.
+// A run that GitHub shows as held is in none, also while others of its jobs wait
+// for a runner: the last look of the hold, right before this read, asks for those
+// (ListsForHold), and no stop goes without it.
 var ListsBeforeStop = []string{"queued", "in_progress", "queued"}
 
 // RunsBeforeStop reads active runs without the polling cache.
