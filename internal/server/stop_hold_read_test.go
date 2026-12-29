@@ -319,6 +319,115 @@ func TestHoldIsNotAskedForInVain(t *testing.T) {
 	}
 }
 
+// acmeRepos are n repositories of acme, holdWeb among them.
+func acmeRepos(n int) []string {
+	repos := []string{holdWeb}
+	for i := 1; i < n; i++ {
+		repos = append(repos, fmt.Sprintf("acme/lib-%d", i))
+	}
+	return repos
+}
+
+// The last look is measured by what the read saw: the list of an organization's groups
+// and whom each of them admits, seven lists of the runs of each repository, and the
+// jobs of each open run. What two runners share counts once.
+func TestLookSize(t *testing.T) {
+	r := &holdRead{most: 288, open: map[string]int{holdWeb: 3, "acme/docs": 5},
+		access: map[string][]string{"acme:7": {"acme/api", holdWeb}, "acme:8": {holdWeb}, "other:7": {"other/app"}}}
+	for name, c := range map[string]struct {
+		groups []string // of its runners, or the repository that one belongs to
+		want   lookSize
+	}{
+		"one runner":               {[]string{"acme:7"}, lookSize{19, 288, 2, 3}},
+		"two of a group":           {[]string{"acme:7", "acme:7"}, lookSize{19, 288, 2, 3}},
+		"two groups":               {[]string{"acme:7", "acme:8"}, lookSize{20, 288, 2, 3}},
+		"two organizations":        {[]string{"acme:8", "other:7"}, lookSize{21, 288, 2, 3}},
+		"nobody knows whom it has": {[]string{"acme:9"}, lookSize{2, 288, 0, 0}},
+		"a runner of a repository": {[]string{holdWeb}, lookSize{10, 288, 1, 3}},
+	} {
+		var m heldMachine
+		for i, group := range c.groups {
+			scope, _, _ := strings.Cut(group, ":")
+			m.agent = append(m.agent, routeRunner{scope: scope, githubID: int64(101 + i), group: group})
+		}
+		m.Roster = toHold(m.agent)
+		got := r.lookSize(m)
+		if got != c.want {
+			t.Errorf("%s: %+v, want %+v", name, got, c.want)
+		}
+		if back, ok := readLookSize(got.String()); !ok || back != got {
+			t.Errorf("%s: %q is read as %+v, %v", name, got, back, ok)
+		}
+	}
+	for _, detail := range []string{"", holdWeb, "318", "318/288/45", "a/b/c/d"} {
+		if z, ok := readLookSize(detail); ok {
+			t.Errorf("%q is read as %+v", detail, z)
+		}
+	}
+	if (lookSize{need: 288, most: 288}).tooBig() || !(lookSize{need: 289, most: 288}).tooBig() {
+		t.Error("288 requests fit in 288, and 289 do not")
+	}
+}
+
+// A machine whose last look could never get all that it asks for is not held, and no
+// more is read for it than what shows that. Each try measures anew: once fewer
+// repositories may use its runners, fewer runs are open there or the limit is higher,
+// it is held, without a restart. What could not be read adds nothing to the size, and
+// what is too much only for a busy hour is said to be that.
+func TestHoldNeedsALookThatFits(t *testing.T) {
+	type hub struct {
+		repos, runs int    // the runs are open, and all in one repository
+		down        string // the repository whose runs can't be read
+		limit, used int    // requests an hour, 0 for the default, and those that count already
+	}
+	for name, c := range map[string]struct {
+		first hub
+		want  holdWhy
+		sent  int // requests for it, -1: not looked at
+		then  hub // with it the machine is held
+	}{
+		"41 repositories":         {hub{repos: 41}, holdWhy{holdTooBig, "289/288/41/0"}, 3, hub{repos: 40}},
+		"300 open runs":           {hub{repos: 2, runs: 300}, holdWhy{holdTooBig, "316/288/2/300"}, 3 + 14, hub{repos: 2, runs: 200}},
+		"300, and one is unread":  {hub{repos: 2, runs: 300, down: "acme/lib-1"}, holdWhy{holdTooBig, "316/288/2/300"}, -1, hub{repos: 2}},
+		"only one is unread":      {hub{repos: 2, down: "acme/lib-1"}, holdWhy{holdReadFailed, "acme/lib-1"}, -1, hub{repos: 2}},
+		"a busy hour":             {hub{repos: 1, runs: 120, used: 183}, holdWhy{refusedTooMuch, ""}, -1, hub{repos: 1, runs: 120}},
+		"1,000 requests an hour":  {hub{repos: 14, limit: 1000}, holdWhy{holdTooBig, "100/96/14/0"}, 3, hub{repos: 13, limit: 1000}},
+		"none left for any check": {hub{repos: 1, limit: 500}, holdWhy{holdTooBig, "2/0/0/0"}, 0, hub{repos: 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHeldFixture(t)
+			try := func(x hub) (sent int) {
+				h.admit(acmeRepos(x.repos)...)
+				h.q.edit(func() {
+					h.q.runs, h.q.fail = map[string][]*hubRun{}, nil
+					if x.down != "" {
+						h.q.fail = func(path string) bool { return strings.HasPrefix(path, "/repos/"+x.down+"/") }
+					}
+				})
+				for i := range x.runs { // GitHub lists 100 on a page
+					h.q.add(holdWeb, int64(1000+i), h.e.now().Add(-24*time.Hour), []string{"queued", "in_progress", "waiting"}[i%3], []string{"docs"}, "queued")
+				}
+				if err := h.e.st.PutSetting(t.Context(), store.SettingGitHubAppRequestsPerHour, x.limit); err != nil {
+					t.Fatal(err)
+				}
+				h.wanted(h.id[0])
+				h.e.srv.wantHold(h.id[0], holdWanted{vm: testVM(0)})
+				h.spent(x.used, -1, time.Hour)
+				sent, _ = h.cost(h.follow)
+				return sent
+			}
+			refused := func() holdWhy { return h.e.srv.scaler.holds.refused[h.id[0]].why }
+			if sent := try(c.first); len(h.open()) != 0 || refused() != c.want || c.sent >= 0 && sent != c.sent {
+				t.Errorf("held %q, refused for %+v after %d requests; want %+v, %d", h.open(), refused(), sent, c.want, c.sent)
+			}
+			h.e.advance(refusedPause)
+			if try(c.then); !slices.Equal(h.open(), h.id[:1]) {
+				t.Errorf("then held %q, refused for %+v", h.open(), refused())
+			}
+		})
+	}
+}
+
 // GitHub is read for a machine only while a decision wants to stop it. One that
 // could not be held is left alone for two minutes. A run that came after the
 // decision and has no jobs yet is reason enough.

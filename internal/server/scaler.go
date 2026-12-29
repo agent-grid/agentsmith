@@ -322,7 +322,7 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 		}
 	}
 	if in.Settings.Stops {
-		next.SlowStops, next.Unproven = slowStopTimes(last, next, settings.Scaler), s.stillUnproven(ctx, last, now, in, d)
+		next.SlowStops, next.Unproven = slowStopTimes(last, next, settings.Scaler), s.stillUnproven(ctx, last, now, in, d, refused)
 	}
 	ended := map[int64]store.ScalerEnd{}
 	for _, e := range d.Ended {

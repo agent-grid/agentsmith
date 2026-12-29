@@ -54,7 +54,7 @@ func (u *unprovenStops) UnmarshalJSON(raw []byte) error {
 // try on, for as long as the scaler wants it off. What just can't be read ends nothing.
 // Neither does a job that waits and fits the machine: another one may take it. One that
 // needs this machine is found by the next check, or runs here.
-func (s *Server) stillUnproven(ctx context.Context, last scalerLast, now time.Time, in scaler.Input, d scaler.Decision) unprovenStops {
+func (s *Server) stillUnproven(ctx context.Context, last scalerLast, now time.Time, in scaler.Input, d scaler.Decision, refused map[refusedKey]refusedTry) unprovenStops {
 	before, over := last.Unproven, map[string]bool{}
 	if now.Sub(last.At) > unprovenGap {
 		before = nil
@@ -74,7 +74,7 @@ func (s *Server) stillUnproven(ctx context.Context, last scalerLast, now time.Ti
 			over[r.Machine] = true
 		}
 	}
-	tries, out := s.lastTries(ctx, maxTime(last.At, now.Add(-holdPause))), unprovenStops{}
+	tries, out := s.lastTries(ctx, maxTime(last.At, now.Add(-holdPause)), refused), unprovenStops{}
 	for _, m := range in.Machines {
 		due, why := scaler.CantStop(m, in.Settings, now)
 		unread := slices.Contains([]string{scaler.PowerUnknown, scaler.BusyUnknown, scaler.OffersUnknown}, why) ||
@@ -104,8 +104,9 @@ func (s *Server) stillUnproven(ctx context.Context, last scalerLast, now time.Ti
 }
 
 // lastTries is how the last try to stop each machine came to nothing, if it ended at from
-// or later: no hold was asked for, or the hold ended without a stop.
-func (s *Server) lastTries(ctx context.Context, from time.Time) map[string]unprovenStop {
+// or later: no hold was asked for, or the hold ended without a stop. refused are the stops
+// that the last check before them refused.
+func (s *Server) lastTries(ctx context.Context, from time.Time, refused map[refusedKey]refusedTry) map[string]unprovenStop {
 	from = from.Truncate(time.Second) // as the holds are stored
 	ended, err := s.Store.EndedHolds(ctx, from)
 	if err != nil && ctx.Err() == nil {
@@ -117,7 +118,7 @@ func (s *Server) lastTries(ctx context.Context, from time.Time) map[string]unpro
 		t := unprovenStop{Since: h.Since, Tried: h.PhaseAt, Why: why.Why, Detail: why.Detail}
 		if why.Why == holdTooLong {
 			t.Why, t.Detail = why.Detail, why.Of
-			if stop := s.lastStop(id); t.Why == "" && !stop.at.Before(h.Since) { // the wait was over: its last check refused the stop
+			if stop := refused[refusedKey{id, true}]; t.Why == "" && !stop.at.Before(h.Since) { // the wait was over
 				t.Why, t.Detail = stop.why.Reason, stop.why.Detail
 			}
 		}

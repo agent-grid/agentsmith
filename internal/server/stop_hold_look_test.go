@@ -3,6 +3,7 @@
 package server
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -157,6 +158,36 @@ func TestHoldLastLookIsRecent(t *testing.T) {
 			}
 			if asked != c.looks*lists {
 				t.Errorf("%d lists of runs read, want %d looks of %d", asked, c.looks, lists)
+			}
+		})
+	}
+}
+
+// The last look has 14 s, and asks GitHub for four things at a time. At 0.3 s for each
+// answer that is enough for 16 repositories and not for 40. Then the wait begins again,
+// and what is noted is that GitHub was too slow for all that has to be read, not the
+// repository that came last. Here everything goes four times as fast.
+func TestHoldLastLookOfASlowGitHub(t *testing.T) {
+	const faster = 4
+	for repos, again := range map[int]holdWhy{16: {}, 40: {holdTooSlow, "282/288/40/0"}} {
+		t.Run(fmt.Sprintf("%d repositories", repos), func(t *testing.T) {
+			h := newHeldFixture(t)
+			h.asks()
+			id, _, _ := h.hold()
+			h.relabels(stopHeld)
+			h.admit(acmeRepos(repos)...)
+			h.proven(id, h.e.now()).repos = [][]string{slices.Sorted(slices.Values(acmeRepos(repos)))}
+			h.spent(0, -1, time.Hour)
+			h.e.srv.scaler.lookTime = holdLookTime / faster
+			h.hub(func() { h.gh.slow = func(string) time.Duration { return 300 * time.Millisecond / faster } })
+			h.minute()
+			if again.Why == "" {
+				h.wantSent("deallocate 1")
+			} else {
+				h.wantSent()
+			}
+			if got := h.e.srv.heldUp(id, h.e.now()); got != again {
+				t.Errorf("the wait began again for %+v, want %+v", got, again)
 			}
 		})
 	}
