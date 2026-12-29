@@ -353,7 +353,7 @@ func TestAlarmRepeats(t *testing.T) {
 	e.fault = errors.New("no store")
 	e.want("an hour without a look", e.rounds(60), "sound|STILL OPEN since")
 	e.fault = nil
-	e.want("the information goes without a word", e.rounds(90, alert), "sound|STILL OPEN since", "sound|STILL OPEN since")
+	e.want("the information goes without a word", e.rounds(90, alert), "sound|STILL OPEN since")
 	e.want("and comes back", e.round(alert, info), "silent|No. 3")
 }
 

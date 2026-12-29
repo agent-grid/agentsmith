@@ -23,6 +23,8 @@ const (
 	SecretGitHubTokenURL = "github_token_url_credential"
 	// SecretTelegram is the bot's token of the channel for alarms (SPEC.md §3.11).
 	SecretTelegram = "telegram_bot_token"
+	// StateAlarms is what is known of that channel, in the state table.
+	StateAlarms = "alarms"
 )
 
 // Setting keys. The value of each is JSON.
@@ -162,6 +164,49 @@ func (s *Store) PutSecret(ctx context.Context, key, value string) error {
 func (s *Store) DeleteSecret(ctx context.Context, key string) error {
 	_, err := s.DB.ExecContext(ctx, `DELETE FROM secrets WHERE key = ?`, key)
 	return err
+}
+
+// PutAlarmChannel writes the bot's token ("" removes it), the settings and the
+// state of the channel for alarms in one transaction: what was confirmed for one
+// token or group never stands beside another. forget drops every alarm that is
+// open or not told: whoever is written to from now on has heard of none of them.
+func (s *Store) PutAlarmChannel(ctx context.Context, token string, set, state any, forget bool) error {
+	rawSet, err := json.Marshal(set)
+	if err != nil {
+		return err
+	}
+	rawState, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	now := time.Now().Unix()
+	if token == "" {
+		_, err = tx.ExecContext(ctx, `DELETE FROM secrets WHERE key = ?`, SecretTelegram)
+	} else {
+		_, err = tx.ExecContext(ctx, `INSERT INTO secrets (key, value, updated_at) VALUES (?, ?, ?)
+			ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, SecretTelegram, token, now)
+	}
+	if err != nil {
+		return err
+	}
+	if err := putSettingTx(ctx, tx, SettingAlarms, rawSet); err != nil {
+		return err
+	}
+	if forget {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM alarms WHERE over_at = 0 OR pending <> ''`); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO state (key, value_json, updated_at) VALUES (?, ?, ?)
+		ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`, StateAlarms, string(rawState), now); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // Settings assembles api.Settings with defaults for anything unset.

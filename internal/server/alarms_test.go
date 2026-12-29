@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,11 +25,12 @@ const alarmToken = "1234567890:OBVIOUSLY-FAKE-TEST-TOKEN-0000"
 // alarmEnv is a server with a fake clock and a fake Telegram.
 type alarmEnv struct {
 	*testEnv
-	asked   []string          // methods, in order
-	bodies  []string          // of sendMessage
-	answers map[string]string // by method, instead of the usual one
-	once    map[string]string // the same, for one request
-	cut     bool              // the network is down
+	asked   []string                             // methods, in order
+	bodies  []string                             // of sendMessage
+	answers map[string]string                    // by method, instead of the usual one
+	once    map[string]string                    // the same, for one request
+	cut     bool                                 // the network is down
+	during  func(r *http.Request, method string) // while a request is under way
 }
 
 func newAlarmEnv(t *testing.T, adjust func(*Config)) *alarmEnv {
@@ -41,6 +44,12 @@ func (e *alarmEnv) RoundTrip(r *http.Request) (*http.Response, error) {
 	method := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
 	body, _ := io.ReadAll(r.Body)
 	e.asked = append(e.asked, method)
+	if e.during != nil {
+		e.during(r, method)
+	}
+	if err := r.Context().Err(); err != nil && method == "sendMessage" {
+		return nil, err
+	}
 	if e.cut {
 		return nil, errors.New("no route for " + r.URL.String())
 	}
@@ -90,7 +99,7 @@ func (e *alarmEnv) update(text, kind string) {
 // code is the one-time code of a new link.
 func (e *alarmEnv) code() string {
 	e.t.Helper()
-	st := e.call("POST", "/group", nil)
+	st := e.call("POST", "/group", api.AlarmConfirm{Password: testPassword})
 	if st.Setup == nil {
 		e.t.Fatal("no link")
 	}
@@ -105,7 +114,7 @@ func (e *alarmEnv) code() string {
 func (e *alarmEnv) connect() {
 	e.t.Helper()
 	e.login()
-	e.call("PUT", "/token", api.SetTokenRequest{Token: alarmToken})
+	e.call("PUT", "/token", api.AlarmToken{Token: alarmToken, Password: testPassword})
 	e.update("/start@fake_bot "+e.code(), "supergroup")
 	if e.srv.findAlarmGroup(e.t.Context()) {
 		e.t.Fatal("the group was not found")
@@ -129,26 +138,23 @@ func TestAlarmSetup(t *testing.T) {
 	if st := e.call("GET", "", nil); st.Missing != "token" || !st.Available {
 		t.Fatalf("at first: %+v", st)
 	}
-	e.mustStatus(http.StatusBadRequest, "POST", "/api/ui/alarms/group", nil)
+	e.mustStatus(http.StatusBadRequest, "POST", "/api/ui/alarms/group", api.AlarmConfirm{})
 	e.mustStatus(http.StatusBadRequest, "POST", "/api/ui/alarms/test", nil)
 	if got := e.round(time.Hour); len(got) > 0 || e.srv.findAlarmGroup(t.Context()) {
 		t.Fatalf("asked %v without a token", got)
 	}
 
-	if st := e.call("PUT", "/token", api.SetTokenRequest{Token: " " + alarmToken + "\n"}); st.Missing != "group" || st.Bot != "fake_bot" {
+	if st := e.call("PUT", "/token", api.AlarmToken{Token: " " + alarmToken + "\n"}); st.Missing != "group" || st.Bot != "fake_bot" {
 		t.Fatalf("with a token: %+v", st)
 	}
 	if got := e.round(time.Hour); len(got) > 0 {
 		t.Fatalf("asked %v without a group", got)
 	}
 
-	// Only /start with the code in a group counts.
 	code := e.code()
-	for _, x := range [][2]string{{"/start@fake_bot WRONG", "group"}, {"/start@fake_bot " + code, "private"}, {"/start@other_bot " + code, "group"}, {code, "group"}} {
-		e.update(x[0], x[1])
-		if !e.srv.findAlarmGroup(t.Context()) || e.call("GET", "", nil).Group != "" {
-			t.Fatalf("%q in a %s chat was taken", x[0], x[1])
-		}
+	e.update("/start@fake_bot WRONG", "group")
+	if !e.srv.findAlarmGroup(t.Context()) || e.call("GET", "", nil).Group != "" {
+		t.Fatal("another code was taken")
 	}
 	e.update("/start@fake_bot "+code, "group")
 	if e.srv.findAlarmGroup(t.Context()) {
@@ -164,7 +170,7 @@ func TestAlarmSetup(t *testing.T) {
 	}
 
 	st = e.call("POST", "/test", nil)
-	if st.Missing != "" || st.LastSentAt == nil || st.LastFailure != nil {
+	if st.Missing != "enable" || st.LastSentAt == nil || st.LastFailure != nil {
 		t.Fatalf("after the test: %+v", st)
 	}
 	if len(e.bodies) != 1 || !strings.Contains(e.bodies[0], "This is a test from AgentSmith") || !strings.Contains(e.bodies[0], `"disable_notification":false`) {
@@ -218,7 +224,7 @@ func TestAlarmTokenNotLogged(t *testing.T) {
 	e := newAlarmEnv(t, nil)
 	logs := e.captureLogs()
 	e.login()
-	put := func() { e.do("PUT", "/api/ui/alarms/token", api.SetTokenRequest{Token: alarmToken}) }
+	put := func() { e.do("PUT", "/api/ui/alarms/token", api.AlarmToken{Token: alarmToken, Password: testPassword}) }
 	e.cut = true
 	put()
 	e.cut = false
@@ -265,7 +271,7 @@ func TestAlarmTokenRefused(t *testing.T) {
 		if e.cut = c.cut; c.me != "" {
 			e.answers["getMe"] = c.me
 		}
-		out := e.mustStatus(c.status, "PUT", "/api/ui/alarms/token", api.SetTokenRequest{Token: c.token})
+		out := e.mustStatus(c.status, "PUT", "/api/ui/alarms/token", api.AlarmToken{Token: c.token, Password: testPassword})
 		if strings.Contains(string(out), c.token) || strings.Contains(string(out), "api.telegram.org") {
 			t.Errorf("%s: %s", c.name, out)
 		}
@@ -279,7 +285,7 @@ func TestAlarmTokenRefused(t *testing.T) {
 func TestAlarmCodeEnds(t *testing.T) {
 	e := newAlarmEnv(t, nil)
 	e.login()
-	e.call("PUT", "/token", api.SetTokenRequest{Token: alarmToken})
+	e.call("PUT", "/token", api.AlarmToken{Token: alarmToken, Password: testPassword})
 	old := e.code()
 	if e.code() == old {
 		t.Fatal("the same code twice")
@@ -291,8 +297,11 @@ func TestAlarmCodeEnds(t *testing.T) {
 	e.update("/start "+e.code(), "group")
 	e.advance(alarmSetupFor)
 	e.asked = nil
-	if e.srv.findAlarmGroup(t.Context()) || len(e.asked) > 0 || e.settings().Address != "" || e.call("GET", "", nil).Setup != nil {
+	if e.srv.findAlarmGroup(t.Context()) || len(e.asked) > 0 || e.settings().Address != "" {
 		t.Fatalf("an expired code still works: asked %v", e.asked)
+	}
+	if x := e.call("GET", "", nil).Setup; x == nil || x.Link != "" || x.Problem != "expired" {
+		t.Fatalf("the status doesn't say so: %+v", x)
 	}
 }
 
@@ -339,7 +348,7 @@ func TestAlarmTestMessage(t *testing.T) {
 		t.Fatalf("unclear: %+v", st)
 	}
 	delete(e.answers, "sendMessage")
-	if st := e.call("POST", "/test", nil); st.Missing != "" || st.LastFailure != nil {
+	if st := e.call("POST", "/test", nil); st.Missing != "enable" || st.LastFailure != nil {
 		t.Fatalf("confirmed: %+v", st)
 	}
 }
@@ -351,7 +360,7 @@ func TestAlarmBotRemovedFromGroup(t *testing.T) {
 		t.Run(by, func(t *testing.T) {
 			e := newAlarmEnv(t, nil)
 			e.connect()
-			if st := e.call("POST", "/test", nil); st.Missing != "" {
+			if st := e.call("POST", "/test", nil); st.Missing != "enable" {
 				t.Fatalf("before: %+v", st)
 			}
 			e.answers["getChatMember"] = `{"ok":true,"result":{"status":"kicked"}}`
@@ -405,7 +414,7 @@ func TestAlarmGroupMoved(t *testing.T) {
 		e.answers["sendMessage"] = `{"ok":true,"result":{"message_id":2,"chat":{"id":-200}}}`
 		e.advance(time.Minute)
 		st := e.call("POST", "/test", nil)
-		if e.settings().Address != "-200" || st.MovedAt == nil || st.Missing != "" || !st.LastSentAt.Equal(e.now()) || !st.LastCheck.At.Equal(e.now()) {
+		if e.settings().Address != "-200" || st.MovedAt == nil || st.Missing != "enable" || !st.LastSentAt.Equal(e.now()) || !st.LastCheck.At.Equal(e.now()) {
 			t.Fatalf("%q %+v", e.settings().Address, st)
 		}
 	})
@@ -424,16 +433,41 @@ func TestAlarmGroupPublicOrChannel(t *testing.T) {
 		t.Fatalf("public: %+v", st)
 	}
 
-	before := e.settings()
-	e.answers["getUpdates"] = `{"ok":true,"result":[{"update_id":9,"channel_post":{"text":"/start@fake_bot ` + e.code() + `","chat":{"id":-300,"type":"channel","title":"News"}}}]}`
-	for range 2 { // it stays until the page has seen it
-		if !e.srv.findAlarmGroup(t.Context()) {
-			t.Fatal("the search ended")
-		}
-		e.answers["getUpdates"] = `{"ok":true,"result":[]}`
-	}
-	if st := e.call("GET", "", nil); st.Setup == nil || st.Setup.Problem != "channel" || e.settings().Address != before.Address {
-		t.Fatalf("channel: %+v", st)
+}
+
+// The code seen anywhere but where the link puts it ends at once: whoever read
+// it there can't bring in a group any more.
+func TestAlarmCodeSeenElsewhere(t *testing.T) {
+	const post = `{"ok":true,"result":[{"update_id":9,"channel_post":{"%s":"%s","chat":{"id":-300,"type":"channel","title":"News"}}}]}`
+	for name, c := range map[string]struct{ kind, text, problem string }{
+		"channel":         {"", "/start@fake_bot CODE", "channel"},
+		"channel, quoted": {"", "use CODE please", "channel"},
+		"private chat":    {"private", "/start CODE", "seen"},
+		"another bot":     {"group", "/start@other_bot CODE", "seen"},
+		"without command": {"group", "CODE", "seen"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newAlarmEnv(t, nil)
+			e.connect()
+			before, code := e.settings(), e.code()
+			text := strings.Replace(c.text, "CODE", code, 1)
+			if e.update(text, c.kind); c.kind == "" {
+				e.answers["getUpdates"] = fmt.Sprintf(post, "text", text)
+			}
+			if e.srv.findAlarmGroup(t.Context()) {
+				t.Fatal("the search goes on")
+			}
+			if x := e.call("GET", "", nil).Setup; x == nil || x.Link != "" || x.Problem != c.problem {
+				t.Fatalf("status: %+v", x)
+			}
+			e.update("/start@fake_bot "+code, "group")
+			if e.asked = nil; e.srv.findAlarmGroup(t.Context()) || len(e.asked) > 0 || fmt.Sprint(e.settings()) != fmt.Sprint(before) {
+				t.Fatalf("the code still works: %+v", e.settings())
+			}
+			if e.code() == code {
+				t.Fatal("the same code again")
+			}
+		})
 	}
 }
 
@@ -446,23 +480,23 @@ func TestAlarmTokenChange(t *testing.T) {
 	e.advance(time.Minute)
 	// Until a check with the new token passed, neither group nor test counts.
 	e.answers["getChatMember"] = `{"ok":true,"result":{"status":"left"}}`
-	if st := e.call("PUT", "/token", api.SetTokenRequest{Token: alarmToken + "1"}); st.Missing != "check" || st.LastCheck == nil || st.LastCheck.Problem != "group" {
+	if st := e.call("PUT", "/token", api.AlarmToken{Token: alarmToken + "1", Password: testPassword}); st.Missing != "check" || st.LastCheck == nil || st.LastCheck.Problem != "group" {
 		t.Fatalf("same bot, check fails: %+v", st)
 	}
 	delete(e.answers, "getChatMember")
 	e.once = map[string]string{"getChatMember": `{"ok":false,"error_code":429,"parameters":{"retry_after":60}}`}
-	if st := e.call("PUT", "/token", api.SetTokenRequest{Token: alarmToken + "1"}); st.Missing != "check" {
+	if st := e.call("PUT", "/token", api.AlarmToken{Token: alarmToken + "1", Password: testPassword}); st.Missing != "check" {
 		t.Fatalf("same bot, Telegram wants to wait: %+v", st)
 	}
-	if st := e.call("PUT", "/token", api.SetTokenRequest{Token: alarmToken + "2"}); st.Missing != "check" || st.LastCheck != nil {
+	if st := e.call("PUT", "/token", api.AlarmToken{Token: alarmToken + "2", Password: testPassword}); st.Missing != "check" || st.LastCheck != nil {
 		t.Fatalf("same bot, no check possible yet: %+v", st)
 	}
 	e.round(time.Minute)
-	if st := e.call("GET", "", nil); st.Missing != "" || st.LastCheck == nil || !st.LastCheck.At.Equal(e.now()) {
+	if st := e.call("GET", "", nil); st.Missing != "enable" || st.LastCheck == nil || !st.LastCheck.At.Equal(e.now()) {
 		t.Fatalf("same bot, check passed: %+v", st)
 	}
 	e.answers["getMe"] = `{"ok":true,"result":{"id":6,"username":"other_bot","can_join_groups":true}}`
-	if st := e.call("PUT", "/token", api.SetTokenRequest{Token: alarmToken}); st.Missing != "group" || st.Group != "" || st.LastSentAt != nil {
+	if st := e.call("PUT", "/token", api.AlarmToken{Token: alarmToken, Password: testPassword}); st.Missing != "group" || st.Group != "" || st.LastSentAt != nil {
 		t.Fatalf("other bot: %+v", st)
 	}
 	e.mustStatus(http.StatusUnauthorized, "DELETE", "/api/ui/alarms/token", api.ClearTokenRequest{Password: "wrong"})
@@ -489,7 +523,7 @@ func TestAlarmsNeverFromDemoOrDev(t *testing.T) {
 				t.Error("it says that it can send")
 			}
 			for _, x := range [][2]string{{"PUT", "/token"}, {"DELETE", "/token"}, {"POST", "/group"}, {"POST", "/test"}} {
-				e.mustStatus(http.StatusForbidden, x[0], "/api/ui/alarms"+x[1], api.SetTokenRequest{Token: alarmToken})
+				e.mustStatus(http.StatusForbidden, x[0], "/api/ui/alarms"+x[1], api.AlarmToken{Token: alarmToken, Password: testPassword})
 			}
 			ctx, stop := context.WithCancel(t.Context())
 			e.srv.startAlarms(ctx)
@@ -500,4 +534,259 @@ func TestAlarmsNeverFromDemoOrDev(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The newest test counts: one that fails after a confirmed one is what is
+// missing, and the next look at the status still says so.
+func TestAlarmLaterTestFails(t *testing.T) {
+	e := newAlarmEnv(t, nil)
+	e.connect()
+	e.call("POST", "/test", nil)
+	e.answers["sendMessage"] = `{"ok":false,"error_code":400}`
+	e.call("POST", "/test", nil)
+	if st := e.call("GET", "", nil); st.Missing != "test" || st.LastFailure == nil || st.LastFailure.Problem != "refused" || st.LastCheck.Problem != "" {
+		t.Fatalf("%+v", st)
+	}
+}
+
+// A write that fails, or a request that ends, leaves the old token and group
+// with what was confirmed for them, never a part of the new ones.
+func TestAlarmChangeIsWhole(t *testing.T) {
+	stored := func(e *alarmEnv) string {
+		set, st, token, _, err := e.srv.alarmConfig(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf("%+v %v %v %s", set, st.SentAt, st.Check, token)
+	}
+	ready := func(t *testing.T) *alarmEnv {
+		e := newAlarmEnv(t, nil)
+		e.connect()
+		e.call("POST", "/test", nil)
+		e.answers["getMe"] = `{"ok":true,"result":{"id":6,"username":"other_bot","can_join_groups":true}}`
+		return e
+	}
+	other := api.AlarmToken{Token: alarmToken + "1", Password: testPassword}
+	for _, table := range []string{"secrets", "settings", "state"} {
+		t.Run("write to "+table+" fails", func(t *testing.T) {
+			e := ready(t)
+			before := stored(e)
+			e.code()
+			if _, err := e.st.DB.Exec(`CREATE TRIGGER no_write BEFORE UPDATE ON ` + table + ` BEGIN SELECT RAISE(ABORT, 'no'); END`); err != nil {
+				t.Fatal(err)
+			}
+			e.mustStatus(http.StatusInternalServerError, "PUT", "/api/ui/alarms/token", other)
+			if got := stored(e); got != before {
+				t.Errorf("after the token: %s, want %s", got, before)
+			}
+			link := e.srv.alarms.setup.Load()
+			if link == nil || link.ended {
+				t.Fatal("the link is gone, though nothing changed")
+			}
+			e.update("/start "+link.code, "group")
+			e.answers["getUpdates"] = strings.Replace(e.answers["getUpdates"], "-100", "-500", 1)
+			e.srv.findAlarmGroup(t.Context())
+			if got := stored(e); got != before {
+				t.Errorf("after the group: %s, want %s", got, before)
+			}
+			if x := e.call("GET", "", nil).Setup; x == nil || x.Problem == "" {
+				t.Errorf("the status says nothing of it: %+v", x)
+			}
+		})
+	}
+	t.Run("the browser leaves", func(t *testing.T) {
+		e := ready(t)
+		before := stored(e)
+		ctx, leave := context.WithCancel(t.Context())
+		e.during = func(r *http.Request, _ string) { leave(); <-r.Context().Done() }
+		e.leaving(ctx, "PUT", "/token", other)
+		e.srv.alarms.mu.Lock() // the handler is through with it
+		defer e.srv.alarms.mu.Unlock()
+		if got := stored(e); got != before {
+			t.Errorf("%s, want %s", got, before)
+		}
+	})
+}
+
+// leaving sends a request whose browser goes away before the answer.
+func (e *alarmEnv) leaving(ctx context.Context, method, path string, body any) {
+	e.t.Helper()
+	var raw io.Reader // none for nil: a server sees that the browser left only once a body is read
+	if body != nil {
+		b, _ := json.Marshal(body)
+		raw = strings.NewReader(string(b))
+	}
+	req, err := http.NewRequestWithContext(ctx, method, e.ts.URL+"/api/ui/alarms"+path, raw)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", e.ts.URL)
+	if resp, err := e.client.Do(req); err == nil {
+		resp.Body.Close()
+		e.t.Fatal("it was answered")
+	}
+}
+
+// The browser leaves while a test message is under way: how it ended is kept.
+func TestAlarmTestOutlivesTheBrowser(t *testing.T) {
+	for name, answer := range map[string]string{"": "", "refused": `{"ok":false,"error_code":400}`} {
+		t.Run(name, func(t *testing.T) {
+			e := newAlarmEnv(t, nil)
+			e.connect()
+			e.call("POST", "/test", nil)
+			first := *e.call("GET", "", nil).LastSentAt
+			e.advance(time.Minute)
+			if answer != "" {
+				e.answers["sendMessage"] = answer
+			}
+			ctx, leave := context.WithCancel(t.Context())
+			e.during = func(_ *http.Request, method string) {
+				if method == "sendMessage" {
+					leave()
+					time.Sleep(100 * time.Millisecond)
+				}
+			}
+			e.leaving(ctx, "POST", "/test", nil)
+			var st api.AlarmStatus
+			for range 100 {
+				if st = e.call("GET", "", nil); st.LastFailure != nil || !st.LastSentAt.Equal(first) {
+					break
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			if name == "" && (st.LastFailure != nil || !st.LastSentAt.Equal(e.now())) || name != "" && (st.LastFailure == nil || st.LastFailure.Problem != name || st.Missing != "test") {
+				t.Fatalf("%+v", st)
+			}
+		})
+	}
+}
+
+// One that the server itself cuts off may have arrived: not confirmed.
+func TestAlarmMessageCutOff(t *testing.T) {
+	e := newAlarmEnv(t, nil)
+	e.connect()
+	set, st, token, _, err := e.srv.alarmConfig(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	e.during = func(r *http.Request, _ string) { stop(); <-r.Context().Done() }
+	e.cut = true
+	ch := e.srv.alarmChannel(token, set)
+	if e.srv.sendAlarm(ctx, ch, &set, &st, "x", false) {
+		t.Fatal("confirmed")
+	}
+	if got := e.call("GET", "", nil).LastFailure; got == nil || got.Problem != "unclear" {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// While Telegram takes its time the status answers, and a second request waits
+// its turn: never two at once.
+func TestAlarmRequestsAtOnce(t *testing.T) {
+	e := newAlarmEnv(t, nil)
+	e.connect()
+	under, most := 0, 0
+	var mu sync.Mutex
+	arrived, answer := make(chan struct{}, 8), make(chan struct{})
+	e.during = func(_ *http.Request, method string) {
+		mu.Lock()
+		under++
+		most = max(most, under)
+		mu.Unlock()
+		if method == "sendMessage" {
+			arrived <- struct{}{}
+			<-answer
+		}
+		mu.Lock()
+		under--
+		mu.Unlock()
+	}
+	var both sync.WaitGroup
+	for range 2 {
+		both.Go(func() { e.call("POST", "/test", nil) })
+	}
+	<-arrived
+	done := make(chan api.AlarmStatus, 1)
+	go func() { done <- e.call("GET", "", nil) }()
+	select {
+	case st := <-done:
+		if st.Missing != "test" {
+			t.Errorf("status: %+v", st)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("the status waits for Telegram")
+	}
+	close(answer)
+	both.Wait()
+	if most != 1 || len(e.bodies) != 2 {
+		t.Fatalf("%d at once, %d messages", most, len(e.bodies))
+	}
+}
+
+// A wait holds for the bot it was named for, its new token included, and the
+// one that a new token brings is kept too.
+func TestAlarmTokenRespectsTheWait(t *testing.T) {
+	const wait = `{"ok":false,"error_code":429,"parameters":{"retry_after":600}}`
+	same := api.AlarmToken{Token: "5" + strings.Repeat("0", 5) + ":OBVIOUSLY-FAKE-TEST-TOKEN-0000", Password: testPassword}
+	e := newAlarmEnv(t, nil)
+	e.answers["getMe"] = strings.Replace(`{"ok":true,"result":{"id":ID,"username":"fake_bot","can_join_groups":true}}`, "ID", "500000", 1)
+	e.connect()
+	e.once = map[string]string{"sendMessage": wait}
+	e.call("POST", "/test", nil)
+	e.asked = nil
+	e.mustStatus(http.StatusTooManyRequests, "PUT", "/api/ui/alarms/token", same)
+	if len(e.asked) > 0 {
+		t.Fatalf("asked %v during the wait", e.asked)
+	}
+	e.advance(10 * time.Minute)
+	e.once["getMe"] = wait
+	e.mustStatus(http.StatusTooManyRequests, "PUT", "/api/ui/alarms/token", same)
+	e.asked = nil
+	e.mustStatus(http.StatusTooManyRequests, "PUT", "/api/ui/alarms/token", same)
+	if got := e.round(9 * time.Minute); len(got) > 0 {
+		t.Fatalf("asked %v during the second wait", got)
+	}
+	e.advance(time.Minute)
+	e.call("PUT", "/token", same)
+
+	// A first token has no stored state; its wait is kept all the same.
+	e = newAlarmEnv(t, nil)
+	e.login()
+	e.once = map[string]string{"getMe": wait}
+	e.mustStatus(http.StatusTooManyRequests, "PUT", "/api/ui/alarms/token", same)
+	e.asked = nil
+	e.mustStatus(http.StatusTooManyRequests, "PUT", "/api/ui/alarms/token", same)
+	if len(e.asked) > 0 {
+		t.Fatalf("asked %v", e.asked)
+	}
+	e.call("PUT", "/token", api.AlarmToken{Token: alarmToken}) // another bot
+}
+
+// Once there is a group, turning the alarms away needs the admin password.
+func TestAlarmPassword(t *testing.T) {
+	e := newAlarmEnv(t, nil)
+	e.login()
+	e.call("PUT", "/token", api.AlarmToken{Token: alarmToken})
+	st := e.call("POST", "/group", api.AlarmConfirm{})
+	e.update("/start "+strings.TrimPrefix(st.Setup.Link, "https://t.me/fake_bot?startgroup="), "group")
+	e.srv.findAlarmGroup(t.Context())
+	before := e.settings()
+	e.asked = nil
+	for _, password := range []string{"", "wrong"} {
+		for path, x := range map[string]struct {
+			method string
+			body   any
+		}{"/token": {"PUT", api.AlarmToken{Token: alarmToken, Password: password}}, "/group": {"POST", api.AlarmConfirm{Password: password}}} {
+			if out := e.mustStatus(http.StatusUnauthorized, x.method, "/api/ui/alarms"+path, x.body); !strings.Contains(string(out), "wrong_password") {
+				t.Errorf("%s: %s", path, out)
+			}
+		}
+	}
+	if len(e.asked) > 0 || fmt.Sprint(e.settings()) != fmt.Sprint(before) || e.call("GET", "", nil).Setup != nil {
+		t.Fatalf("something changed: asked %v, %+v", e.asked, e.settings())
+	}
+	e.call("POST", "/group", api.AlarmConfirm{Password: testPassword})
+	e.call("PUT", "/token", api.AlarmToken{Token: alarmToken, Password: testPassword})
 }

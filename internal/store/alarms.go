@@ -124,10 +124,3 @@ func (s *Store) SaveAlarms(ctx context.Context, rows []*Alarm) error {
 	}
 	return nil
 }
-
-// ForgetAlarms drops every alarm that is open or not told: whoever is written
-// to from now on has heard of none of them.
-func (s *Store) ForgetAlarms(ctx context.Context) error {
-	_, err := s.DB.ExecContext(ctx, `DELETE FROM alarms WHERE over_at = 0 OR pending <> ''`)
-	return err
-}

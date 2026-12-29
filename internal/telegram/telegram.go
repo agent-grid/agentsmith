@@ -24,7 +24,9 @@ import (
 const (
 	base        = "https://api.telegram.org/bot"
 	timeout     = 10 * time.Second // of one request, with reading the answer
-	maxAnswer   = 1 << 20
+	maxAnswer   = 4 << 20
+	portion     = 10 // updates in one answer: the largest messages fit
+	portions    = 20 // in one search
 	maxText     = 4096
 	defaultWait = 30 * time.Second // a 429 that doesn't say how long
 )
@@ -35,7 +37,8 @@ type Problem string
 const (
 	Token       Problem = "token"       // the token is not valid
 	NotInGroup  Problem = "group"       // the bot is not in the group, or may not write there
-	Channel     Problem = "channel"     // the code came from a channel
+	Channel     Problem = "channel"     // the code was seen in a channel
+	Seen        Problem = "seen"        // the code was seen elsewhere, and not as it should come
 	NoWrite     Problem = "no_write"    // in the group, and members may not write
 	Busy        Problem = "busy"        // another program reads this bot's updates
 	Wait        Problem = "wait"        // too many requests: RetryAfter says how long
@@ -167,12 +170,15 @@ func GroupLink(username, code string) string {
 }
 
 // FindGroup looks through the updates from offset on for the message that
-// GroupLink makes, and for nothing else. address is "" while there is none. In
-// a channel, which is never taken, the code gives Channel.
+// GroupLink makes, and for nothing else. address is "" while there is none. The
+// code in any other place gives Channel or Seen: others may know it then. next
+// is past all that was read, also with an error, so that messages of strangers
+// can't hold the search up.
 func (c *Client) FindGroup(ctx context.Context, username, code string, offset int64) (address, title string, next int64, err error) {
 	type message struct {
-		Text string `json:"text"`
-		Chat struct {
+		Text    string `json:"text"`
+		Caption string `json:"caption"`
+		Chat    struct {
 			ID    int64  `json:"id"`
 			Type  string `json:"type"`
 			Title string `json:"title"`
@@ -183,25 +189,34 @@ func (c *Client) FindGroup(ctx context.Context, username, code string, offset in
 		Message message `json:"message"`
 		Post    message `json:"channel_post"`
 	}
-	in := map[string]any{"offset": offset, "allowed_updates": []string{"message", "channel_post"}}
-	if err := c.call(ctx, "getUpdates", in, &updates); err != nil {
-		return "", "", offset, err
-	}
-	is := func(text string) bool {
-		f := strings.Fields(text)
-		return len(f) == 2 && f[1] == code && (f[0] == "/start" || strings.EqualFold(f[0], "/start@"+username))
-	}
-	for _, u := range updates {
-		offset = max(offset, u.ID+1)
-		m := u.Message
-		if is(m.Text) && (m.Chat.Type == "group" || m.Chat.Type == "supergroup") && m.Chat.ID != 0 {
-			return strconv.FormatInt(m.Chat.ID, 10), m.Chat.Title, offset, nil
+	limit := portion
+	for range portions {
+		updates = nil
+		in := map[string]any{"offset": offset, "limit": limit, "allowed_updates": []string{"message", "channel_post"}}
+		if err := c.call(ctx, "getUpdates", in, &updates); ProblemOf(err) == Unclear && limit > 1 {
+			limit = 1 // too much for one answer after all
+			continue
+		} else if err != nil {
+			return "", "", offset, err
 		}
-		if is(u.Post.Text) {
-			err = &Error{Problem: Channel}
+		for _, u := range updates {
+			offset = max(offset, u.ID+1)
+			m, f := u.Message, strings.Fields(u.Message.Text)
+			switch {
+			case len(f) == 2 && f[1] == code && (f[0] == "/start" || strings.EqualFold(f[0], "/start@"+username)) &&
+				(m.Chat.Type == "group" || m.Chat.Type == "supergroup") && m.Chat.ID != 0:
+				return strconv.FormatInt(m.Chat.ID, 10), m.Chat.Title, offset, nil
+			case strings.Contains(u.Post.Text+" "+u.Post.Caption, code):
+				return "", "", offset, &Error{Problem: Channel}
+			case strings.Contains(m.Text+" "+m.Caption, code):
+				return "", "", offset, &Error{Problem: Seen}
+			}
+		}
+		if len(updates) < limit {
+			break
 		}
 	}
-	return "", "", offset, err
+	return "", "", offset, nil
 }
 
 // Group is one group that a bot writes to.
