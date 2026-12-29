@@ -336,6 +336,10 @@ func TestHoldsShareTheirReads(t *testing.T) {
 		if sent, counted := h.cost(h.follow); sent != whole || counted != 1 {
 			t.Errorf("%d holds: %d requests a minute, %d counted", n, sent, counted)
 		}
+		h.e.advance(holdTick) // the holds are looked at more often than GitHub is read
+		if sent, _ := h.cost(h.follow); sent != 0 {
+			t.Errorf("%d holds: %d requests more in the same minute", n, sent)
+		}
 		var sent, counted int
 		for range 8 {
 			if sent, counted = h.cost(h.minute); len(h.az.calls()) > 0 {
