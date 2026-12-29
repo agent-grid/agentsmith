@@ -372,6 +372,24 @@ for job in $ci_jobs; do
 	expect fail "shared-pool-$job" "jobs: {$job: {runs-on: {group: self-hosted-ci, labels: [self-hosted, linux, x64]}}}" ci.yml
 done
 
+# A runner has the label stop-hold only while its machine is held before a stop.
+# A job that asks for it would go to just that machine, and be lost with it.
+for target in ci.yml:policy ci.yml:race-server-first pages.yml:build bench-self-hosted.yml:benchmark \
+	deploy-build.yml:build release.yml:test release.yml:release; do
+	case "$target" in
+		deploy-build.yml:*) on=$main_only ;;
+		release.yml:*) on=$release_head ;;
+		*) on='on: workflow_dispatch' ;;
+	esac
+	for selector in stop-hold '[stop-hold]' '[Stop-Hold]' '{labels: stop-hold}' \
+		'{group: self-hosted-ci, labels: [stop-hold]}' '{group: self-hosted-ci, labels: STOP-HOLD}' \
+		'{group: self-hosted-ci, labels: [general-ci, stop-hold]}' '{group: self-hosted-ci, labels: [general-ci, linux, stop-hold]}' \
+		'{group: agentsmith-release, labels: [stop-hold]}' '{group: agentsmith-release, labels: [agentsmith-release-build, Stop-Hold]}'; do
+		expect fail "held-$target-$selector" "$on
+jobs: {${target#*:}: {runs-on: $selector}}" "${target%:*}"
+	done
+done
+
 # The removed workflow files get no exemption: their old jobs and selectors
 # fail there like in any other file.
 for removed in ordinary-ci.yml policy.yml; do

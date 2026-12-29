@@ -14,7 +14,8 @@
 # All ordinary jobs use the shared runners: group self-hosted-ci with exactly
 # the labels general-ci and linux. Only the jobs named below may. Every job names
 # its labels: a group alone could land on any runner in it, of another platform
-# or purpose. Labels match case-insensitively.
+# or purpose. Labels match case-insensitively. No job may ask for stop-hold: a
+# runner has it only while its machine is held before a stop (SPEC.md §3.10).
 # Reusable workflow calls (jobs with `uses:`) are refused because they route
 # through selectors in the called workflow.
 #
