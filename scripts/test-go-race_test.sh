@@ -19,7 +19,7 @@ clean() {
 }
 trap clean EXIT
 cd "$tmp"
-mkdir -p internal/server/child scripts
+mkdir -p internal/server/child internal/store internal/burst scripts
 cp "$here/test-go-race.sh" "$here/server-race-shards.go" "$here/race-test-timings.go" scripts/
 # The fixture has allowances and weights of its own, so correcting the real ones
 # never moves a test here. The sixteen big tests fill one process each, in lane
@@ -93,6 +93,15 @@ package child
 import "testing"
 func TestChild(t *testing.T) {}
 EOF
+for package in store burst; do
+	cat >"internal/$package/${package}_test.go" <<EOF
+package $package
+
+import "testing"
+
+func Test_$package(t *testing.T) {}
+EOF
+done
 
 check() {
 	lane=$1
@@ -125,6 +134,7 @@ check seventh TestMain TestMain TestSeventh TestSeventhToo
 check eighth TestMain TestMain TestEighth TestEighthToo Example
 check_coverage
 check other TestChild
+check store-and-burst Test_store Test_burst
 
 cat >internal/server/added_test.go <<'EOF'
 package server
@@ -282,7 +292,7 @@ rm internal/server/TestFailure*_test.go
 # The lanes must still report a data race in our own packages, in the first
 # process (TestPlantedRace, in the eighth lane) as in the second (TestPlantedToo,
 # in the lane "rest"). Only the third-party SQLite packages may be left out of race instrumentation.
-for planted in server:TestPlantedRace server:TestPlantedToo server/child:TestPlantedRace; do
+for planted in server:TestPlantedRace server:TestPlantedToo server/child:TestPlantedRace store:TestPlantedRace; do
 	package=${planted%:*} name=${planted#*:}
 	cat >"internal/$package/${name}_test.go" <<EOF
 package ${package##*/}
@@ -308,10 +318,43 @@ done
 	fail "planted data races failed the wrong processes"
 [ "$(cat raced-*-log | grep -c 'WARNING: DATA RACE')" = 2 ] ||
 	fail "the server race lanes did not report each planted data race exactly once"
-if GOFLAGS=-count=1 sh scripts/test-go-race.sh other >other-race-log 2>&1 ||
-	! grep -q 'WARNING: DATA RACE' other-race-log; then
-	fail "the other race lane did not report a planted data race"
-fi
+for word in other store-and-burst; do
+	if GOFLAGS=-count=1 sh scripts/test-go-race.sh "$word" >"$word-race-log" 2>&1 ||
+		! grep -q 'WARNING: DATA RACE' "$word-race-log"; then
+		fail "$word did not report a planted data race"
+	fi
+done
+
+# In this repository, "other", "store-and-burst" and the server lanes together
+# cover every package exactly once. Real Go lists the packages here, but the
+# tests are only recorded. The server lanes all test ./internal/server alone
+# (checked below).
+mkdir record
+cat >record/go <<'EOF'
+#!/bin/sh
+[ "$1" = test ] || exec "$REAL_GO" "$@"
+for word do
+	case $word in
+	./* | github.com/*) echo "$word" >>"$RECORD" ;;
+	esac
+done
+EOF
+chmod +x record/go
+real_go=$(command -v go)
+: >recorded
+for word in other store-and-burst; do
+	(cd "$here/.." && PATH="$tmp/record:$PATH" REAL_GO=$real_go RECORD="$tmp/recorded" \
+		sh scripts/test-go-race.sh "$word")
+done
+echo ./internal/server >>recorded
+(cd "$here/.." && go list -race ./...) >listed-packages
+sort listed-packages >all-packages
+while read -r package; do
+	(cd "$here/.." && go list -race "$package")
+done <recorded >covered-unsorted
+sort covered-unsorted >covered-packages
+diff -u all-packages covered-packages || fail "a package is not race-tested exactly once"
+
 # Check every go test call's exact arguments with a stub, so no other flag can
 # leave our packages out. The daily run must race-test SQLite as well.
 mkdir stub
@@ -319,8 +362,8 @@ cat >stub/go <<'EOF'
 #!/bin/sh
 case "$*" in
 "env GOFLAGS") echo "${GOFLAGS:-}" ;;
-"list -race ./internal/server") echo server ;;
-list*) printf 'server\nstore\nx/web\n' ;;
+"list -race ./internal/server ./internal/store ./internal/burst") printf 'server\nstore\nburst\n' ;;
+list*) printf 'server\nstore\napi\nburst\nx/web\n' | grep -vx "${STUB_MISSING:-none}" ;;
 */race-test-timings.go*) cat >/dev/null; echo report >"$3"; echo "timings ${5##*/}" >>"$STUB_LOG" ;;
 run*) cat >/dev/null; printf '^(TestX)$\n^(TestY)$\n' ;;
 *) echo "$*" >>"$STUB_LOG" ;;
@@ -330,12 +373,13 @@ chmod +x stub/go
 # check_arguments DAILY SCOPE TIMINGS JSON: JSON is what a server lane adds.
 check_arguments() {
 	: >"$tmp/arguments"
-	for lane in other first rest third fourth fifth sixth seventh eighth compile; do
+	for lane in other store-and-burst first rest third fourth fifth sixth seventh eighth compile; do
 		PATH="$tmp/stub:$PATH" STUB_LOG="$tmp/arguments" GOFLAGS='' AGENTSMITH_RACE_SQLITE=$1 \
 			AGENTSMITH_RACE_TIMINGS=$3 sh scripts/test-go-race.sh "$lane"
 	done
 	{
-		echo "test -race $2 -timeout 25m x/web store"
+		echo "test -race $2 -timeout 25m x/web api"
+		echo "test -race $2 -timeout 25m ./internal/store ./internal/burst"
 		for lane in first rest third fourth fifth sixth seventh eighth; do
 			echo "test -race $2 -list ^(Test|Fuzz|Example) ./internal/server"
 			echo "test $4-race $2 -timeout 25m -run ^(TestX)\$ ./internal/server"
@@ -367,6 +411,17 @@ if [ -e "$tmp/stub-timings.json" ] || [ -e "$tmp/stub-timings-1.json" ] || [ -e 
 	echo "the daily run kept its timings" >&2
 	exit 1
 fi
+# "other" runs nothing if a package that it leaves to another step is not in the
+# package list.
+for package in server store burst; do
+	: >arguments
+	if PATH="$tmp/stub:$PATH" STUB_LOG="$tmp/arguments" STUB_MISSING=$package GOFLAGS='' \
+		sh scripts/test-go-race.sh other >missing-log 2>&1; then
+		fail "other accepted a package list without $package"
+	fi
+	grep -qx "$package is not in the package list" missing-log || fail "other did not name the missing $package"
+	[ ! -s arguments ] || fail "other ran tests although $package is missing"
+done
 if GOFLAGS='-gcflags=./internal/server=-race=false' sh scripts/test-go-race.sh first >/dev/null 2>&1; then
 	echo "the race lanes accepted gcflags from GOFLAGS" >&2
 	exit 1

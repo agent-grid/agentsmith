@@ -32,24 +32,40 @@ if [ "${AGENTSMITH_RACE_SQLITE:-}" = true ]; then
 	AGENTSMITH_RACE_TIMINGS=${AGENTSMITH_RACE_TIMINGS:+/dev/null}
 fi
 
+# Two of the longest packages outside internal/server. race-server-eighth runs
+# them side by side, so the second one costs it little.
+store_and_burst="./internal/store ./internal/burst"
+
 case ${1:-} in
 other)
-	server=$(go list -race ./internal/server)
+	# What other steps run. A package that they name but that is not in the list
+	# is an error here, so that none is lost or run twice unnoticed.
+	# shellcheck disable=SC2086 # The packages are separate words.
+	elsewhere=$(go list -race ./internal/server $store_and_burst)
 	packages=$(go list -race ./...)
 	# Go starts packages in this order. web takes longest by far, so it goes first
 	# and the others run beside it.
-	others=$(printf '%s\n' "$packages" | awk -v server="$server" '
-		$0 == server {next}
+	others=$(printf '%s\n' "$packages" | ELSEWHERE=$elsewhere awk '
+		BEGIN {n = split(ENVIRON["ELSEWHERE"], names, "\n"); for (i = 1; i <= n; i++) missing[names[i]] = skip[names[i]] = 1}
+		$0 in skip {delete missing[$0]; next}
 		/\/web$/ {print; next}
 		{rest = rest $0 "\n"}
-		END {printf "%s", rest}')
+		END {
+			printf "%s", rest
+			for (name in missing) {print name " is not in the package list" | "cat >&2"; failed = 1}
+			exit failed
+		}')
 	if [ -z "$others" ]; then
-		echo "no packages outside internal/server found" >&2
+		echo "no packages found besides those of the other steps" >&2
 		exit 1
 	fi
 	# Go import paths and the race flags have no whitespace. Globbing is disabled above.
 	# shellcheck disable=SC2086
 	exec go test -race $race_scope -timeout 25m $others
+	;;
+store-and-burst)
+	# shellcheck disable=SC2086 # The race flags and packages are separate words.
+	exec go test -race $race_scope -timeout 25m $store_and_burst
 	;;
 compile)
 	# For scripts/ci-warm-cache.sh: build every lane's test binaries with the
@@ -59,7 +75,7 @@ compile)
 	;;
 first|rest|third|fourth|fifth|sixth|seventh|eighth) lane=$1 ;;
 *)
-	echo "usage: $0 other|first|rest|third|fourth|fifth|sixth|seventh|eighth|compile" >&2
+	echo "usage: $0 other|store-and-burst|first|rest|third|fourth|fifth|sixth|seventh|eighth|compile" >&2
 	exit 2
 	;;
 esac
