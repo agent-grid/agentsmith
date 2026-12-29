@@ -30,6 +30,8 @@ func TestReleasedAt(t *testing.T) {
 		{"pending", "pending", nil, 0, 0}, // held again
 		// Let go and started between two reads: no later than its start.
 		{"in_progress", "in_progress", &started, 5 * time.Minute, 170 * time.Second},
+		{"requested", "requested", nil, 0, 0}, // held once more, before GitHub took it up
+		{"queued", "queued", nil, 7 * time.Minute, 7 * time.Minute},
 	} {
 		now := t0.Add(time.Duration(i) * time.Minute)
 		st.Clock = func() time.Time { return now }

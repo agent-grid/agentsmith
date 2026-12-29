@@ -594,8 +594,15 @@ func (f freshness) known(j string) string {
 		return "0"
 	}
 	return `(` + j + `.status<>'completed' AND COALESCE(` + j + `.synced_at>=` + strconv.FormatInt(Unix(f.confirmedFrom), 10) +
-		` AND ` + j + `.synced_at>=COALESCE((SELECT r.jobs_read_at FROM runs r WHERE r.id=` + j + `.run_id),0),0)
+		` AND ` + readWithRun(j) + `,0)
 		AND NOT ` + endedUnread(j) + `)`
+}
+
+// readWithRun in SQL: the last read of the jobs of j's run had j too, or j was
+// confirmed since. An open job that such a read leaves out keeps its row and its
+// status, but GitHub no longer lists it.
+func readWithRun(j string) string {
+	return j + `.synced_at>=COALESCE((SELECT r.jobs_read_at FROM runs r WHERE r.id=` + j + `.run_id),0)`
 }
 
 // endedUnread in SQL: the run of job j has finished, and its jobs were not read

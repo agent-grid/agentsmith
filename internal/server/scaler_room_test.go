@@ -4,6 +4,7 @@ package server
 
 import (
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -30,6 +31,33 @@ func roomFixture(t *testing.T) *liveFixture {
 	l.stopJobs(map[string]any{"id": 1, "status": "queued", "labels": []string{"self-hosted", "linux", "size-s"}})
 	l.az.set(func() { l.az.quiet = true })
 	return l
+}
+
+// roomTriggers are the two kinds of job that a machine makes room for: an ordinary
+// one, and the queued job of a run that GitHub lists as held because of another job.
+// Every rule for such a stop holds for both.
+var roomTriggers = map[string]func(*testing.T) *liveFixture{
+	"an ordinary job":            roomFixture,
+	"a queued job of a held run": heldRoomFixture,
+}
+
+func heldRoomFixture(t *testing.T) *liveFixture {
+	t.Helper()
+	l := roomFixture(t)
+	l.job("pending", "", time.Hour)
+	l.hub(func() { l.gh.runs = "pending" })
+	return l
+}
+
+// triedForHeldRun: GitHub lists the run of job 1 as held, and the job counted as
+// ready all the same. Such a job keeps ordinary stops from being tried at all, so
+// the one that was tried was to make room for it.
+func (l *liveFixture) triedForHeldRun() {
+	l.t.Helper()
+	said := l.e.srv.jobsSaid()[1]
+	if said.state != jobReady || said.held.why != siblingHeld || said.held.status != "pending" {
+		l.t.Errorf("job 1 is not the ready job of a held run: %+v", said)
+	}
 }
 
 func TestScalerRoomForWait(t *testing.T) {
@@ -72,6 +100,49 @@ func TestScalerRoomHeldRun(t *testing.T) {
 			if rows := l.auto(); len(rows) != 1 || !slices.Equal(rows[0].Demand, []string{"1"}) {
 				t.Fatalf("expected only ready job 1 behind the stop, got %+v", rows)
 			}
+		})
+	}
+}
+
+// The queued job of a held run is the only one that waits, and the machine that is
+// on can't serve it. When another job of the run is held or had a runner, the
+// machine makes room for it like for any other, and the one that fits starts. While
+// the run waits as a whole its job is behind no stop and no start: the machine goes
+// only because it is idle.
+func TestScalerRoomForAHeldRun(t *testing.T) {
+	for name, c := range map[string]struct {
+		beside, runner string // the other job; "": none
+		room           bool
+	}{
+		"held as a whole":   {},
+		"another is queued": {beside: "queued"},
+		"another is held":   {beside: "pending", room: true},
+		"another had one":   {beside: "completed", runner: "build-9-a", room: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := roomFixture(t)
+			if c.beside != "" {
+				l.job(c.beside, c.runner, time.Hour)
+			}
+			l.hub(func() { l.gh.runs = "pending" })
+			l.minute()
+			l.wantSent("deallocate 1")
+			rows := l.auto()
+			if len(rows) != 1 {
+				t.Fatalf("rows %+v", rows)
+			}
+			var demand []string
+			detail, sent := "", []string{"deallocate 1"}
+			if c.room {
+				demand, detail, sent = []string{"1"}, scaler.MaxOn, append(sent, "start 2")
+			}
+			if !slices.Equal(rows[0].Demand, demand) || rows[0].Detail != detail {
+				t.Errorf("the stop is for %q, %q; want %q, %q", rows[0].Demand, rows[0].Detail, demand, detail)
+			}
+			l.off(0)
+			l.look()
+			l.minute()
+			l.wantSent(sent...)
 		})
 	}
 }
@@ -245,6 +316,55 @@ func TestScalerRoomRecheck(t *testing.T) {
 			}
 		},
 		"missing hold": func(l *liveFixture) { l.e.srv.scaler.holdOf = l.e.srv.openHold },
+		"stops switched off": func(l *liveFixture) {
+			l.az.set(func() {
+				l.az.during = func(string) {
+					l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.MaxOn, s.StopEnabled = 1, false })
+				}
+			})
+		},
+		"starts switched off": func(l *liveFixture) {
+			l.az.set(func() {
+				l.az.during = func(string) {
+					l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.MaxOn, s.StartEnabled = 1, false })
+				}
+			})
+		},
+		"no tag on its VM": func(l *liveFixture) {
+			l.az.set(func() { l.az.vm[testVM(0)] = azureVM{Power: vmRunning} })
+		},
+		"runner busy at GitHub": func(l *liveFixture) {
+			l.az.set(func() { l.az.during = func(string) { l.hub(func() { l.gh.busy[101] = true }) } })
+		},
+		"runner busy by its agent just before the write": func(l *liveFixture) {
+			l.e.srv.scaler.checking = func(inside bool) {
+				if inside {
+					l.exec(`UPDATE runners SET busy = 1 WHERE machine_id = ?`, l.id[0])
+				}
+			}
+		},
+		"held by its owner": func(l *liveFixture) {
+			l.az.set(func() {
+				l.az.during = func(string) {
+					l.hub(func() { l.gh.labels[101] = []string{"self-hosted", "linux", "docs", "keep-off"} })
+				}
+			})
+		},
+		"the lists before a stop can't be read": func(l *liveFixture) {
+			l.hub(func() {
+				l.gh.stopRead = func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) }
+			})
+		},
+		"the queue was read too long ago": func(l *liveFixture) {
+			l.az.set(func() { l.az.during = func(string) { l.queueRead(l.e.now().Add(-2 * time.Minute)) } })
+		},
+		"a run whose jobs are not known": func(l *liveFixture) {
+			l.az.set(func() {
+				l.az.during = func(string) {
+					l.exec(`INSERT OR IGNORE INTO runs (id, repo, workflow_name, status, run_attempt, created_at, updated_at) VALUES (901, 'acme/web', 'CI', 'queued', 1, ?1, ?1)`, l.e.now().Unix())
+				}
+			})
+		},
 		"job picked up": func(l *liveFixture) {
 			l.az.set(func() { l.az.during = func(string) { l.hub(func() { l.gh.job[1] = "in_progress" }) } })
 		},
@@ -284,19 +404,35 @@ func TestScalerRoomRecheck(t *testing.T) {
 			}
 		},
 	} {
-		t.Run(name, func(t *testing.T) {
-			l := roomFixture(t)
-			change(l)
-			l.minute()
-			l.wantSent()
-			if len(l.auto()) != 0 {
-				t.Fatal(l.auto())
-			}
-			if _, ok := l.e.srv.scaler.refused[refusedKey{l.id[0], true}]; !ok {
-				t.Fatal("never tried the final check")
-			}
-		})
+		for trigger, fixture := range roomTriggers {
+			t.Run(trigger+"/"+name, func(t *testing.T) {
+				l := fixture(t)
+				change(l)
+				l.minute()
+				l.wantSent()
+				if _, ok := l.e.srv.scaler.refused[refusedKey{l.id[0], true}]; !ok {
+					t.Fatal("never tried the final check")
+				}
+				if l.gh.runs == "pending" {
+					l.triedForHeldRun()
+				}
+				if len(l.auto()) != 0 {
+					t.Fatal(l.auto())
+				}
+			})
+		}
 	}
+	// What made the job count as ready is asked again right before the stop.
+	t.Run("the other job is gone", func(t *testing.T) {
+		l := heldRoomFixture(t)
+		l.az.set(func() { l.az.during = func(string) { l.exec(`DELETE FROM jobs WHERE id = 2`) } })
+		l.minute()
+		l.wantSent()
+		l.triedForHeldRun()
+		if got := l.e.srv.scaler.refused[refusedKey{l.id[0], true}].why.Reason; got != scaler.WorkWaits {
+			t.Errorf("refused with %q", got)
+		}
+	})
 	t.Run("compatible job just before write", func(t *testing.T) {
 		l := roomFixture(t)
 		l.e.srv.scaler.checking = func(inside bool) {
@@ -321,6 +457,47 @@ func TestScalerRoomRecheck(t *testing.T) {
 			t.Fatalf("want one unused permit retired by sender, got %d, %v", n, err)
 		}
 	})
+}
+
+// With the real hold: the machine makes room for the queued job of a held run only
+// after its labels were off for the whole wait, and only if the last look finds
+// nothing against it.
+func TestScalerRoomForAHeldRunNeedsItsHold(t *testing.T) {
+	docs := []string{"linux", "docs"}
+	for name, against := range map[string]func(h *heldFixture){
+		"nothing":         nil,
+		"a label is back": func(h *heldFixture) { h.relabels(docs) },
+		"a job that fits, in another held run": func(h *heldFixture) {
+			hr := h.q.add("acme/web", 50, h.e.now(), "pending", []string{"release"}, "pending", "queued")
+			h.q.edit(func() { hr.jobs[1].Labels = docs })
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHeldFixture(t)
+			h.hub(func() { h.labels[0], h.labels[1], h.gh.runs = docs, sizeS, "pending" })
+			h.off(1)
+			h.set(func(s *api.ScalerSettings) { h.liveSet(s); s.MaxHeld, s.MaxOn = 1, 1 })
+			h.job("queued", "", time.Hour)
+			h.job("pending", "", time.Hour)
+			h.due() // nothing is sent before that
+			if against != nil {
+				h.atLook(func() { against(h) })
+			}
+			h.minute()
+			h.triedForHeldRun()
+			if against == nil {
+				h.wantSent("deallocate 1")
+				if rows := h.auto(); len(rows) != 1 || !slices.Equal(rows[0].Demand, []string{"1"}) {
+					t.Errorf("rows %+v, want one stop for job 1", rows)
+				}
+				return
+			}
+			h.wantSent()
+			if got := h.e.srv.scaler.refused[refusedKey{h.id[0], true}].why.Reason; got != refusedNoHold {
+				t.Errorf("refused with %q, want %q", got, refusedNoHold)
+			}
+		})
+	}
 }
 
 // Exercise the write boundary independently of the planner. The machine
