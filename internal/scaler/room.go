@@ -17,7 +17,7 @@ func (d *decider) makeRoom() {
 	if len(d.blocked) == 0 || len(d.out.Actions) != 0 || len(d.stopped) != 0 || d.out.On > set.MaxOn {
 		return
 	}
-	for _, m := range stopOrder(d.in.Machines) {
+	for _, m := range stopTurns(d.in.Machines) {
 		if !m.Listed || m.WakeLabels != nil || m.RoomUnknown || m.USDPerHour == nil || m.CantStop != "" || d.started[m.ID].Machine != "" {
 			continue
 		}

@@ -32,6 +32,7 @@ type ScalerSettings struct {
 	MinOn        []ScalerMinOn   `json:"min_on"`          // at most 50
 	AssumedStart int             `json:"assumed_start_s"` // 0–3600; 0: not known
 	GuardLeadS   int             `json:"guard_lead_s"`    // 0 or 2700–72000: what must be left until Azure's own shutdown before a start; 0: not checked
+	MaxHeld      int             `json:"max_held"`        // 1–20 machines held at once before a stop
 }
 
 // ScalerMachine is one machine that may be started and stopped.
@@ -62,7 +63,7 @@ type ScalerMinOn struct {
 
 // DefaultScalerSettings is what applies until an admin changes it.
 func DefaultScalerSettings() ScalerSettings {
-	return ScalerSettings{Mode: ScalerOff, Machines: []ScalerMachine{}, WaitS: 120, IdleS: 600, Step: 2, HoldLabels: []string{}, MinOn: []ScalerMinOn{}}
+	return ScalerSettings{Mode: ScalerOff, Machines: []ScalerMachine{}, WaitS: 120, IdleS: 600, Step: 2, MaxHeld: 1, HoldLabels: []string{}, MinOn: []ScalerMinOn{}}
 }
 
 // ScalerStatus is GET /api/ui/scaler: the last decision and the latest rows.
@@ -106,7 +107,7 @@ type ScalerStatus struct {
 // (making_room, in ScalerStatus only). Alert codes are job_lost, job_not_taken, no_effect,
 // listeners_short, vm_gone, start_slow, stop_slow, stop_late, stop_check_slow, limit_reached, last_on_budget, azure_sign_in,
 // certificate, cant_read, jobs_stale, queue_not_read, runners_stale,
-// starts_held, hands_off, hands_off_new, hands_off_wait, start_unresolved, labels_not_back,
+// starts_held, hands_off, hands_off_new, hands_off_wait, start_unresolved, labels_not_back, hold_not_set,
 // guard_ends, guard_silent, guard_unread, guard_missing or guard_watch
 // (ScalerStatus only).
 type ScalerAlert struct {

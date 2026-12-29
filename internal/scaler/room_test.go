@@ -133,3 +133,27 @@ func TestRoomGuards(t *testing.T) {
 		})
 	}
 }
+
+// The dearest makes room, but not in place of one whose hold is under way, nor
+// when it can't be held.
+func TestRoomGoesOnWithAHold(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(a, c *Machine)
+		want   string
+	}{
+		"the dearest":           {func(_, _ *Machine) {}, "c"},
+		"the other one is held": {func(a, _ *Machine) { a.Leaving, a.HoldOpen = true, true }, "a"},
+		"it can't be held":      {func(_, c *Machine) { c.CantStop = "no_hold" }, "a"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := roomInput()
+			dear := in.Machines[0]
+			dear.ID, dear.USDPerHour = "c", usd(3)
+			in.Machines, in.Settings.MaxOn = append(in.Machines, dear), 2
+			c.change(&in.Machines[0], &in.Machines[2])
+			if d := Decide(in); len(d.Actions) != 1 || !d.Actions[0].Stop || d.Actions[0].Machine != c.want {
+				t.Fatalf("%+v", d)
+			}
+		})
+	}
+}

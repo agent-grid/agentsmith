@@ -46,7 +46,10 @@ type scalerState struct {
 	written   func()                                          // for tests: the row is written, and Azure is asked next
 	confirmed func()                                          // for tests: the password for a change of the costs was right
 	holdOf    func(context.Context, string) (stopHold, error) // openHold, but for tests
-	sendMu    sync.Mutex                                      // from the last check to the row, one at a time
+	// noHold are the machines that no hold can be asked for now: holdsPaused, but
+	// for tests that replace holdOf.
+	noHold    func(ctx context.Context, now time.Time, held, open map[string]bool) (map[string]bool, error)
+	sendMu    sync.Mutex // from the last check to the row, one at a time
 	listsMu   sync.Mutex
 	lists     map[string]*sharedList // the last fresh read, by scope
 	listMax   time.Duration          // scalerSendAge, but for tests
@@ -67,12 +70,13 @@ type scalerState struct {
 func (s *Server) initScaler() {
 	s.scaler.newPower, s.scaler.base = newMachinePower, context.Background()
 	s.scaler.acting, s.scaler.refused = map[string]bool{}, map[refusedKey]refusedTry{}
-	s.scaler.missing, s.scaler.holdOf = map[int64]missingVM{}, s.openHold
+	s.scaler.missing, s.scaler.holdOf, s.scaler.noHold = map[int64]missingVM{}, s.openHold, s.holdsPaused
 	s.scaler.lists, s.scaler.stops = map[string]*sharedList{}, make(chan struct{}, scalerStops)
 	s.scaler.jobReads = make(chan struct{}, 4)
 	s.scaler.listMax, s.scaler.every, s.scaler.readTime = scalerSendAge, scalerEvery, scalerReadTime
 	s.scaler.said, s.scaler.wake = map[int64]jobSaid{}, make(chan struct{}, 1)
-	s.scaler.holds.watch, s.scaler.holds.want, s.scaler.holds.refused = map[int64]*holdWatch{}, map[string]time.Time{}, map[string]holdRefused{}
+	s.scaler.holds.watch, s.scaler.holds.want, s.scaler.holds.refused = map[int64]*holdWatch{}, map[string]holdWanted{}, map[string]holdRefused{}
+	s.scaler.holds.tried, s.scaler.holds.due = map[string]holdTried{}, map[string]int{}
 	s.mux.HandleFunc("GET /api/ui/scaler", s.requireSession(s.handleScaler))
 }
 
@@ -287,9 +291,11 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 	}
 	if in.StopsHeld == "" && !in.Incomplete { // stops are held while the jobs are stale too
 		s.scaler.decided.Store(now.Unix())
-		if err := s.dropHolds(ctx, now, d); err != nil {
+		if err := s.dropHolds(ctx, d); err != nil {
 			s.Log.Warn("holds that no stop needs could not be ended", "err", err)
 		}
+	} else {
+		s.stopsDue(d, false)
 	}
 	if d.Stale != last.Stale {
 		s.Log.Info("scaler", "stale", d.Stale)
@@ -423,7 +429,13 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 		in.Returned = map[int64]bool{}
 	}
 	maps.Copy(in.Returned, last.Returned)
-	held, err := s.heldLabels(ctx, p)
+	// Before the holds: one that is written in between is then in both, never in neither.
+	asksHold, triedStop := s.holdTurns()
+	held, open, err := s.heldLabels(ctx, p)
+	if err != nil {
+		return in, err
+	}
+	paused, err := s.scaler.noHold(ctx, now, held, open)
 	if err != nil {
 		return in, err
 	}
@@ -563,6 +575,10 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 	for _, rm := range p.machines {
 		m, pending := f.machine(rm, listed[rm.row.ID]).After(in.Known[rm.row.ID])
 		m.WakeLabels, m.Leaving = wake[m.ID], held[m.ID]
+		m.HoldOpen, m.Asked, m.Tried = open[m.ID], asksHold[m.ID], s.triedFor(m, triedStop[m.ID])
+		if in.Settings.Stops && paused[m.ID] {
+			m.CantStop = refusedNoHold // so that another one is chosen
+		}
 		if m.Listed && in.Settings.Starts && len(in.Demand) > 0 {
 			m.RoomUnknown = roomUncertain || !roomRoutes(now, rm, in.Demand, needs, ambiguous)
 			m.RoomServes = roomServes(now, rm, in.Demand, needs, ambiguous)

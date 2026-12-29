@@ -22,7 +22,7 @@ func stopFixture(t *testing.T) (s *Store, hold int64, now time.Time) {
 	if err := s.PutSetting(t.Context(), SettingScaler, set); err != nil {
 		t.Fatal(err)
 	}
-	h, err := s.AskHold(t.Context(), "m1", []scaler.Listener{{Scope: "acme", ID: 1, Name: "build-1-a", Labels: []string{"docs"}}}, now)
+	h, err := s.AskHold(t.Context(), "m1", []scaler.Listener{{Scope: "acme", ID: 1, Name: "build-1-a", Labels: []string{"docs"}}}, now, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,6 +51,30 @@ func wantState(t *testing.T, s *Store, id, state, reason, by string) StopRequest
 		t.Fatalf("%+v, %v, want %s, reason %q, by %q", r, err, state, reason, by)
 	}
 	return r
+}
+
+// A start needs the hold of its machine closed, whatever the machine looks like.
+func TestStartNeedsClosedHold(t *testing.T) {
+	s, hold, now := stopFixture(t)
+	start := func() error {
+		a := api.ScalerAction{At: now, MachineID: "m1", AzureID: "vm-1", Action: "start", Takes: []string{"1"}}
+		return s.SendScalerAction(t.Context(), now, &a, ScalerCheck{})
+	}
+	if err := start(); !errors.Is(err, ErrHoldOpen) {
+		t.Fatalf("while it is wanted: %v", err)
+	}
+	if err := s.ReleaseHold(t.Context(), hold, now, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := start(); !errors.Is(err, ErrHoldOpen) {
+		t.Fatalf("after its end: %v", err)
+	}
+	if err := s.CloseHold(t.Context(), hold, now, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := start(); err != nil {
+		t.Errorf("once it is closed: %v", err)
+	}
 }
 
 // The abort and the send take the same permit: one of them gets it.

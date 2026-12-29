@@ -164,17 +164,21 @@ Before the dashboard stops a machine, its runners must not be able to get a new 
 
 Such a program reads the tool `scaler_holds` over [MCP](connect-an-agent.md). It gives the runners of a machine in phase `hold` the single label `stop-hold`, and those in phase `release` their old labels. For the dashboard to accept it:
 
-- **No runner of the machine may have GitHub's own labels** (`self-hosted`, its system, its architecture), because they can't be taken off. Register such a runner again without them:
+- **Every runner of the machine has to belong to an organization.** Those of a repository aren't held, so also none added with `agentsmith runner add`.
+- **No runner of the machine may have GitHub's own labels** (`self-hosted`, its system, its architecture), because they can't be taken off. Register such a runner again without them, for the organization:
   1. Change the `runs-on` of its jobs to its own labels alone, such as `runs-on: size-s`. A job that asks for `self-hosted` won't reach the new runner.
-  2. Get a removal token on a computer where you are signed in to GitHub: `gh api -X POST repos/acme/web/actions/runners/remove-token --jq .token`.
-  3. On the machine, pipe it to `agentsmith runner remove NAME --token -`. That takes the runner off GitHub too. Without a token only the machine forgets it: the old one stays registered at GitHub with its old labels until you delete it there.
-  4. Get a registration token the same way, with `registration-token` for `remove-token`, and pipe it to `agentsmith runner add --repo acme/web --no-default-labels --labels size-s --token -` ([agents.md](agents.md)).
+  2. Take the old runner off GitHub. For one that AgentSmith added, get a removal token on a computer where you are signed in to GitHub, `gh api -X POST repos/acme/web/actions/runners/remove-token --jq .token`, and pipe it on the machine to `agentsmith runner remove NAME --token -`. Without a token only the machine forgets it: the old one stays registered at GitHub with its old labels until you delete it there.
+  3. Add a runner to the organization as GitHub describes it in the organization's settings (Actions, Runners, New runner), with `--no-default-labels --labels size-s` added to `config.sh` and `--runnergroup` for its group.
 
   If the new runner gets the name of the old one, the dashboard goes by what the agent reports until it has read GitHub's runner list again. With an agent too old to report such runners it still counts the default labels for waiting jobs, and suggests no `runs-on` line for that runner. That corrects itself, normally within a few minutes.
 - **A runner of an organization** has to be in a group that is limited to selected repositories, and the dashboard has to watch all of them.
 - **No workflow may ask for the label `stop-hold`.**
 - **The waiting jobs** have to be read at least every 90 seconds (`queue_interval_s`; with a GitHub App it is 60 unless you change it).
 - **The program must not act on an answer that is over a minute old.** The dashboard closes a hold 2 minutes after its end at the earliest. A `stop-hold` that is set later belongs to no hold: the runner gets no jobs, and the dashboard doesn't warn.
+
+One machine is held at a time. `max_held` in the scaler's settings allows more; set the same number in the program. With `guard_lead_s` set, no new hold is asked for in the last hour before the machine's shutdown time in Azure. A machine isn't started again before the dashboard has seen its old labels back.
+
+The warning `hold_not_set` means that 2 minutes after the dashboard asked for a hold GitHub still doesn't show `stop-hold` as the only label of its runners: the program isn't running, doesn't know the machine, or allows fewer machines at once than `max_held`.
 
 A job that waits and could run on the machine ends the hold, so with one pool of equal runners machines are stopped only when nothing waits. See SPEC.md §3.10 "The hold before a stop".
 

@@ -220,6 +220,15 @@ func TestScalerRoomReserve(t *testing.T) {
 	}
 }
 
+// Another machine whose stop is over, but whose labels are not back, is no
+// competing stop. That can last.
+func TestScalerRoomBesideARelease(t *testing.T) {
+	l := roomFixture(t)
+	l.exec(`INSERT INTO scaler_holds (machine_id, phase, roster, since, release_at) VALUES ('m_other', 'release', '[]', ?, ?)`, l.e.now().Unix()-600, l.e.now().Unix()-300)
+	l.minute()
+	l.wantSent("deallocate 1")
+}
+
 func TestScalerRoomRecheck(t *testing.T) {
 	for name, change := range map[string]func(*liveFixture){
 		"new compatible request at GitHub": func(l *liveFixture) {
@@ -227,6 +236,13 @@ func TestScalerRoomRecheck(t *testing.T) {
 		},
 		"job assigned elsewhere on run list": func(l *liveFixture) {
 			l.stopJobs(map[string]any{"id": 1, "status": "queued", "runner_id": 102, "labels": []string{"self-hosted", "linux", "size-s"}})
+		},
+		"another machine is held before the commit": func(l *liveFixture) {
+			l.e.srv.scaler.checking = func(inside bool) {
+				if inside {
+					l.exec(`INSERT INTO scaler_holds (machine_id, phase, roster, since) VALUES ('m_other', 'hold', '[]', ?)`, l.e.now().Unix())
+				}
+			}
 		},
 		"missing hold": func(l *liveFixture) { l.e.srv.scaler.holdOf = l.e.srv.openHold },
 		"job picked up": func(l *liveFixture) {

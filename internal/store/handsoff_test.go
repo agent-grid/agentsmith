@@ -96,7 +96,7 @@ func TestHandsoffTransfer(t *testing.T) {
 	if err := s.PutSetting(ctx, SettingScaler, set); err != nil {
 		t.Fatal(err)
 	}
-	h, err := s.AskHold(ctx, "m1", []scaler.Listener{{ID: 1, Labels: []string{"docs"}}}, now)
+	h, err := s.AskHold(ctx, "m1", []scaler.Listener{{ID: 1, Labels: []string{"docs"}}}, now, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestHandsoffRoster(t *testing.T) {
 	}
 	p = afterRosterChange(t, s, p)
 	for _, m := range set.Machines {
-		_, err := s.AskHold(ctx, m.MachineID, []scaler.Listener{{ID: 2, Labels: []string{"docs"}}}, now)
+		_, err := s.AskHold(ctx, m.MachineID, []scaler.Listener{{ID: 2, Labels: []string{"docs"}}}, now, nil)
 		if m.MachineID == "m2" && err != nil || m.MachineID != "m2" && !errors.Is(err, ErrHandsOff) {
 			t.Errorf("%s: %v", m.MachineID, err)
 		}
@@ -199,7 +199,7 @@ func TestHandsoffUnreadable(t *testing.T) {
 		if _, err := s.DB.Exec(q, handsOffKey); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.AskHold(t.Context(), "m2", []scaler.Listener{{ID: 1, Labels: []string{"docs"}}}, now); !errors.Is(err, ErrHandsOffRead) {
+		if _, err := s.AskHold(t.Context(), "m2", []scaler.Listener{{ID: 1, Labels: []string{"docs"}}}, now, nil); !errors.Is(err, ErrHandsOffRead) {
 			t.Fatal(err)
 		}
 	}
@@ -218,7 +218,7 @@ func TestHandsoffLegacy(t *testing.T) {
 func TestHandsoffIdleAtWrite(t *testing.T) {
 	s, p, now := controlled(t)
 	ctx := t.Context()
-	h, err := s.AskHold(ctx, "m1", []scaler.Listener{{ID: 1, Labels: []string{"docs"}}}, now)
+	h, err := s.AskHold(ctx, "m1", []scaler.Listener{{ID: 1, Labels: []string{"docs"}}}, now, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +279,7 @@ func TestHandsoffHold(t *testing.T) {
 			if at == "hold" {
 				exclude()
 			}
-			h, err := s.AskHold(ctx, "m1", []scaler.Listener{{ID: 1, Labels: []string{"docs"}}}, now)
+			h, err := s.AskHold(ctx, "m1", []scaler.Listener{{ID: 1, Labels: []string{"docs"}}}, now, nil)
 			if at == "hold" {
 				if !errors.Is(err, ErrHandsOff) {
 					t.Fatal("new hold", err)
@@ -460,7 +460,7 @@ func TestHandsoffRepair(t *testing.T) {
 func TestHandsoffRetained(t *testing.T) {
 	s, p, now := controlled(t)
 	ctx := t.Context()
-	h, err := s.AskHold(ctx, "m1", []scaler.Listener{{ID: 1, Labels: []string{"docs"}}}, now)
+	h, err := s.AskHold(ctx, "m1", []scaler.Listener{{ID: 1, Labels: []string{"docs"}}}, now, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -245,7 +245,7 @@ func TestExclusionRepeatWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	previouslyVerified(t, st, "build-1", testVM(0))
-	h, err := st.AskHold(ctx, "build-1", []scaler.Listener{{ID: 1, Labels: []string{"docs"}}}, time.Now())
+	h, err := st.AskHold(ctx, "build-1", []scaler.Listener{{ID: 1, Labels: []string{"docs"}}}, time.Now(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -38,6 +38,7 @@ const (
 	Reserved       = "reserved"       // kept for one kind of work
 	WakeLabels     = "wake_labels"    // not a requirement that may start this machine
 	RouteCovered   = "route_covered"  // a matching listener is free or on its way
+	HoldOpen       = "hold_open"      // the hold before a stop of it is not closed: its labels may be missing
 	Draining       = "draining"       // someone is taking it out of service
 	BusyUnknown    = "busy_unknown"   // nobody can say that it is idle
 	PowerUnknown   = "power_unknown"  // nobody can say that it is off
@@ -147,7 +148,15 @@ type Machine struct {
 	Draining  bool
 	// Leaving: its runners are held for a stop, or that stop was sent. It is no
 	// capacity for anyone else, but what needs it still holds its own stop.
-	Leaving  bool
+	Leaving bool
+	// HoldOpen: a hold before a stop is not closed, also when it is over and the
+	// labels are on their way back.
+	HoldOpen bool
+	// Asked: a hold for a stop is being asked for. Tried is when a stop of it last
+	// failed for a reason of its own, zero when that doesn't count any more. Both
+	// only say whose turn it is (stopTurns).
+	Asked    bool
+	Tried    time.Time
 	Hold     string // what holds it, "" for nothing
 	Reserved bool
 	// CantStart and CantStop: why the last try was refused, until it is tried
@@ -1337,6 +1346,8 @@ func (d *decider) cantStart(m Machine, req string) string {
 		return HandsOff
 	case m.Power != Off:
 		return PowerUnknown
+	case m.HoldOpen:
+		return HoldOpen
 	case m.Draining:
 		return Draining
 	case m.OffersUnknown || !m.serves(req):
@@ -1390,7 +1401,7 @@ func (m Machine) stopDetail(reason string) string {
 }
 
 func (d *decider) stop() {
-	for _, m := range stopOrder(d.in.Machines) {
+	for _, m := range stopTurns(d.in.Machines) {
 		if !m.Listed || d.stopped[m.ID] || d.started[m.ID].Machine != "" {
 			continue
 		}
@@ -1421,8 +1432,34 @@ func (d *decider) stop() {
 	}
 }
 
-// stopOrder is the machines in the order they are stopped: the cheapest last,
-// those without a price first.
+// stopTurns is the machines in the order in which a stop is tried. One whose hold
+// is under way goes on, and then one for which a hold is asked for: another choice
+// would end that, and none would get through its wait. Of the others, and of those
+// asked for, first come those that did not fail, and then the one that waited
+// longest: several that can't be stopped must not take turns among themselves for
+// ever.
+func stopTurns(machines []Machine) []Machine {
+	order := stopOrder(machines)
+	rank := func(m Machine) int {
+		switch {
+		case m.Leaving:
+			return 0
+		case m.Asked:
+			return 1
+		}
+		return 2
+	}
+	slices.SortStableFunc(order, func(a, b Machine) int {
+		if c := cmp.Compare(rank(a), rank(b)); c != 0 || a.Leaving {
+			return c
+		}
+		return a.Tried.Compare(b.Tried) // zero is the earliest
+	})
+	return order
+}
+
+// stopOrder is the machines by what a stop saves: the cheapest last, those without
+// a price first.
 func stopOrder(machines []Machine) []Machine {
 	order := slices.Clone(machines)
 	slices.SortStableFunc(order, func(a, b Machine) int {
@@ -1448,7 +1485,7 @@ func (d *decider) hold() {
 		work    int // index into d.in.Demand, -1 for none
 	}
 	var places []place
-	order := stopOrder(d.in.Machines)
+	order := stopTurns(d.in.Machines)
 	slices.Reverse(order)
 	rank := func(m Machine) int {
 		if m.Leaving {
@@ -1546,7 +1583,7 @@ func (d *decider) stopGuard(m Machine) (why, req, detail string) {
 func (d *decider) needed(m Machine) (why, req, detail string) {
 	on := func(req string) (n int) {
 		for _, o := range d.in.Machines {
-			if o.ID != m.ID && !o.Leaving && !d.stopped[o.ID] && o.serving(req) {
+			if o.ID != m.ID && !o.Leaving && !o.HoldOpen && !d.stopped[o.ID] && o.serving(req) {
 				n++
 			}
 		}
@@ -1597,6 +1634,9 @@ func (d *decider) startable(m Machine, req string) (ok bool, detail string) {
 		}
 		if o.ID == m.ID || d.stopped[o.ID] {
 			o.Power = Off
+		}
+		if o.ID == m.ID {
+			o.HoldOpen = false // its own ends after this stop, unlike one that got stuck
 		}
 		if d.cantStart(o, req) != "" {
 			continue

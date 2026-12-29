@@ -1076,7 +1076,7 @@ func TestRemovedMachine(t *testing.T) {
 		"job_lost": sounds, jobNotTaken: sounds, "no_effect": sounds, "listeners_short": sounds, "hands_off": sounds,
 		// It can still cost money, or cut off work.
 		"stop_slow": sounds, "start_unresolved": sounds, "guard_ends": sounds, "guard_silent": sounds, "guard_unread": sounds, "guard_missing": sounds,
-		"hands_off_wait": sounds, "start_slow": sounds, "stop_late": sounds, "stop_check_slow": sounds, "labels_not_back": sounds, lastOnBudget: sounds, "vm_gone": sounds, "cant_read": sounds, "runners_stale": sounds,
+		"hands_off_wait": sounds, "start_slow": sounds, "stop_late": sounds, "stop_check_slow": sounds, "labels_not_back": sounds, "hold_not_set": sounds, lastOnBudget: sounds, "vm_gone": sounds, "cant_read": sounds, "runners_stale": sounds,
 		// It is about no machine.
 		mcp.KindReleaseJobWaiting: sounds, mcp.KindReleaseJobRefused: sounds,
 		mcp.KindQueueRising: sounds, mcp.KindLoadHigh: sounds, mcp.KindRepoExposed: sounds, mcp.KindGitHubTokenSource: sounds, mcp.KindCostLimit: sounds,

@@ -428,6 +428,10 @@ func TestGuardGate(t *testing.T) {
 	patch(401, `{"guard_lead_s":3600}`, "")
 	patch(401, `{"guard_lead_s":0}`, "")
 	patch(200, `{"guard_lead_s":0}`, testPassword)
+	// So does holding more machines at once, and fewer does not.
+	patch(401, `{"max_held":2}`, "")
+	patch(200, `{"max_held":2}`, testPassword)
+	patch(200, `{"max_held":1}`, "")
 }
 
 // What is said of a machine that is on: 1 is busy, 2 is off.

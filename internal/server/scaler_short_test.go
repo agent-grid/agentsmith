@@ -293,7 +293,7 @@ func TestStartWhoseRunnerWasBack(t *testing.T) {
 				t.Fatalf("over before the deadline: %+v", a)
 			}
 			l.e.srv = l.restart() // the new server goes on
-			l.e.srv.scaler.holdOf = l.held
+			l.holdsAtOnce()
 			l.e.srv.renewAppToken(t.Context())
 			if name == "mode off and on again" {
 				mode(api.ScalerDryRun)

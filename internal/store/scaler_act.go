@@ -81,7 +81,8 @@ var ErrScalerClaimed = errors.New("another start already covers the job")
 // SendScalerAction writes, right before Azure is asked, that a starts or stops
 // its machine at now: a new row, or one more try of a start. The settings must
 // still allow it in the same transaction. A stop is sent once: there it needs its
-// hold (ErrNoHold) and uses up the permit of a.RequestID (ErrNoPermit).
+// hold (ErrNoHold) and uses up the permit of a.RequestID (ErrNoPermit). A start
+// needs every hold of its machine closed (ErrHoldOpen).
 func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.ScalerAction, check ScalerCheck) error {
 	if a.Action == "stop" && a.ID != 0 {
 		return ErrNoPermit
@@ -165,6 +166,15 @@ func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.Scal
 	}
 	if others > 0 {
 		return ErrScalerSwitchedOff
+	}
+	if a.Action == "start" {
+		var held bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM scaler_holds WHERE machine_id = ? AND phase <> 'closed')`, a.MachineID).Scan(&held); err != nil {
+			return err
+		}
+		if held {
+			return ErrHoldOpen
+		}
 	}
 	row := *a
 	row.Kind, row.Stage, row.TriedAt, row.Tries, row.Error = api.ScalerAuto, ScalerSent, &now, a.Tries+1, ""
