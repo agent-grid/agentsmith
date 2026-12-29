@@ -763,8 +763,8 @@ func TestScalerLostJobOfARemovedMachine(t *testing.T) {
 		id      int64
 		want    string
 	}{
-		{"still there", false, "build-1-a", 101, "job_lost 1"},
-		{"removed", true, "build-1-a", 101, "job_lost 1"},
+		{"still there", false, "build-1-a", 101, "acme/web#700"},
+		{"removed", true, "build-1-a", 101, "acme/web#700"},
 		{"another runner with its name", true, "build-1-a", 999, ""},
 		{"another runner with its id", true, "other", 101, ""},
 	} {
@@ -794,11 +794,9 @@ func TestScalerLostJobOfARemovedMachine(t *testing.T) {
 			l.fastRead()
 			l.minute()
 			l.minute()
-			want := []string{}
-			if c.want != "" {
-				want = append(want, c.want)
+			if a := l.auto()[0]; a.LostJob != c.want {
+				t.Errorf("lost job %q, want %q", a.LostJob, c.want)
 			}
-			l.wantAlerts(want...)
 		})
 	}
 }

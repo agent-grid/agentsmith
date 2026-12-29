@@ -347,9 +347,20 @@ func (s *Store) SetScalerActionError(ctx context.Context, id int64, code string)
 // GitHub gave the machine as it went off: a poll can bring it late.
 const ScalerLostWindow = 6 * time.Hour
 
+// jobsRunner is that a runner r has the name of job j's and is registered to its
+// repository or that one's owner. Ids of the two are separate numbers.
+const jobsRunner = `r.name = j.runner_name COLLATE NOCASE
+				AND LOWER(r.scope) IN (LOWER(j.repo), LOWER(SUBSTR(j.repo, 1, INSTR(j.repo, '/') - 1)))`
+
 // MarkScalerLostJobs finds the jobs that began on a machine between the last
 // look at GitHub before its stop and its end, and did not succeed before that.
 // The 30 s are for GitHub's clock.
+//
+// A machine that was removed has no runners, and a job that comes in later has no
+// machine. Such a job is the stop's when the machine dropped its runner after the
+// stop was decided (both by the server's clock), however long after: by GitHub's
+// id and the name together, and only when no other machine has or had one that
+// could be the same.
 func (s *Store) MarkScalerLostJobs(ctx context.Context, now time.Time) (found int64, err error) {
 	res, err := s.DB.ExecContext(ctx, `UPDATE scaler_actions SET lost_job = found.job FROM (
 		SELECT a.id AS row, MIN(j.repo || '#' || j.id) AS job FROM scaler_actions a
@@ -357,7 +368,14 @@ func (s *Store) MarkScalerLostJobs(ctx context.Context, now time.Time) (found in
 		WHERE a.ended_at >= ? AND a.kind = 'auto' AND a.action = 'stop' AND a.ended = 'off' AND a.lost_job = ''
 		AND NOT (j.status = 'completed' AND j.conclusion IN ('success', 'skipped') AND j.completed_at <= a.ended_at)
 		AND (j.machine_id = a.machine_id OR j.runner_name <> '' AND EXISTS (
-			SELECT 1 FROM runners r WHERE r.machine_id = a.machine_id AND r.name = j.runner_name COLLATE NOCASE))
+			SELECT 1 FROM runners r WHERE r.machine_id = a.machine_id AND r.name = j.runner_name COLLATE NOCASE)
+			OR j.machine_id IS NULL AND j.runner_id > 0 AND j.runner_name <> '' AND EXISTS (
+				SELECT 1 FROM dropped_runners r WHERE r.machine_id = a.machine_id AND r.dropped_at >= a.at
+				AND r.github_runner_id = j.runner_id AND `+jobsRunner+`)
+			AND NOT EXISTS (SELECT 1 FROM dropped_runners r WHERE r.machine_id <> a.machine_id
+				AND r.github_runner_id IN (0, j.runner_id) AND `+jobsRunner+`)
+			AND NOT EXISTS (SELECT 1 FROM runners r WHERE r.machine_id <> a.machine_id
+				AND COALESCE(r.github_runner_id, 0) IN (0, j.runner_id) AND `+jobsRunner+`))
 		GROUP BY a.id) AS found
 		WHERE scaler_actions.id = found.row`, Unix(now.Add(-ScalerLostWindow)))
 	if err != nil {
