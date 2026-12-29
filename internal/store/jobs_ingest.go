@@ -327,8 +327,8 @@ const upsertPollJobSQL = `INSERT INTO jobs(id,run_id,run_attempt,repo,workflow_n
 	html_url=excluded.html_url,synced_at=excluded.synced_at,
 	first_waiting_at=COALESCE(jobs.first_waiting_at,excluded.first_waiting_at),
 	first_started_seen_at=COALESCE(jobs.first_started_seen_at,excluded.first_started_seen_at),
-	released_at=CASE WHEN excluded.status IN ('waiting','pending') THEN NULL
-	  WHEN jobs.status IN ('waiting','pending') AND excluded.status IN ('queued','in_progress','completed') THEN ? ELSE jobs.released_at END`
+	released_at=CASE WHEN excluded.status IN ('waiting','pending','requested') THEN NULL
+	  WHEN jobs.status IN ('waiting','pending','requested') AND excluded.status IN ('queued','in_progress','completed') THEN ? ELSE jobs.released_at END`
 
 func upsertPollJob(ctx context.Context, stmt *sql.Stmt, repo string, run github.Run, job github.Job, attempt int, now time.Time) error {
 	if JobNotStarted(job.Status) {

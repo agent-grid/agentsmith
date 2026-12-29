@@ -119,7 +119,7 @@ func heldRun(t *testing.T, age time.Duration, held string) (*queueEnv, *hubRun) 
 // GitHub keeps its created_at, and here it does not move the run's updated_at.
 func TestAJobLetGoAfterDaysCounts(t *testing.T) {
 	for _, age := range []time.Duration{time.Hour, 5 * 24 * time.Hour} {
-		for _, held := range []string{"waiting", "pending"} {
+		for _, held := range heldStatuses {
 			for _, status := range []string{"queued", "in_progress"} {
 				e, hr := heldRun(t, age, held)
 				e.hub.edit(func() { hr.run.Status, hr.jobs[0].Status = status, "queued" })

@@ -1930,7 +1930,7 @@ type Job struct {
 	Branch      string     `json:"branch,omitempty"`
 	Event       string     `json:"event,omitempty"`
 	HeadSHA     string     `json:"head_sha,omitempty"`
-	Status      string     `json:"status"`               // queued | in_progress | completed | waiting | pending
+	Status      string     `json:"status"`               // queued | in_progress | completed | waiting | pending | requested
 	Conclusion  string     `json:"conclusion,omitempty"` // success | failure | cancelled | skipped | timed_out | …
 	CreatedAt   time.Time  `json:"created_at"`
 	StartedAt   *time.Time `json:"started_at"`
