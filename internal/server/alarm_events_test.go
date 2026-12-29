@@ -671,7 +671,7 @@ func TestAlarmWords(t *testing.T) {
 			for _, pending := range []string{store.AlarmNew, store.AlarmRepeat, store.AlarmDue, store.AlarmOver} {
 				a := &store.Alarm{ID: 12, Event: key.code, MachineID: "m_1", Act: r.level == alarmAct, Pending: pending, FirstSeen: time.Unix(0, 0), OverAt: time.Unix(60, 0), DueAt: time.Unix(60, 0), Flapping: true}
 				for n, note := range []string{"", alarmNoteLeft, alarmNoteUnseen} {
-					text := alarmText(a, key.code, alarmWho{machines, n == 1}, n+1, note)
+					text := alarmText(a, key.code, alarmWho{names: machines, removed: n == 1}, n+1, note)
 					if bad.MatchString(text) || strings.ContainsAny(text, "{}") || len(text) > 700 || !strings.Contains(text, "No. 12\n") {
 						t.Errorf("%v, %s: %q", key, pending, text)
 					}
@@ -810,10 +810,24 @@ func TestAffectedMachines(t *testing.T) {
 		}
 		for i, count := range []bool{false, true} {
 			who := f.affected(items, count)
-			if got := alarmNamesText(who.names); got != want[i] || who.removed != strings.Contains(got, "removed") {
+			if got := who.text(); got != want[i] || who.removed != strings.Contains(got, "removed") {
 				t.Errorf("%s, counted %v: %q %v, want %q", ids, count, got, who.removed, want[i])
 			}
 		}
+	}
+	// What doesn't fit is told by the number of machines, not of names.
+	f.names = map[string]api.AlarmMachine{}
+	var many []store.AlarmItem
+	for i := range 14 {
+		id, short := fmt.Sprintf("m_%d", i), "web"
+		if i < 9 {
+			short = fmt.Sprintf("a-%d", i)
+		}
+		f.names[id] = api.AlarmMachine{Short: short}
+		many = append(many, store.AlarmItem{ID: id, Machine: id})
+	}
+	if got, want := f.affected(many, false).text(), "a-0, a-1, a-2, a-3, a-4, a-5, a-6, a-7 and 6 more"; got != want {
+		t.Errorf("%q, want %q", got, want)
 	}
 	guard := func(who alarmWho) string {
 		return alarmText(&store.Alarm{ID: 1, Act: true, Pending: store.AlarmNew}, "guard_missing", who, 1, "")
@@ -826,7 +840,7 @@ func TestAffectedMachines(t *testing.T) {
 		}
 		for _, pending := range []string{store.AlarmNew, store.AlarmRepeat, store.AlarmDue, store.AlarmOver} {
 			for _, removed := range []bool{false, true} {
-				text := alarmText(&store.Alarm{ID: 1, Act: true, Pending: pending}, code.code, alarmWho{[]string{"build-1"}, removed}, 1, "")
+				text := alarmText(&store.Alarm{ID: 1, Act: true, Pending: pending}, code.code, alarmWho{names: []string{"build-1"}, removed: removed}, 1, "")
 				if said := strings.HasSuffix(text, leave); said != (removed && pending != store.AlarmOver) {
 					t.Errorf("%s, removed %v: %q", pending, removed, text)
 				}

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -201,5 +202,26 @@ func TestExclusionNoticeUnavailable(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatal("missing notice read failure")
+	}
+}
+
+// When only the removed machines can't be read, the others keep their names.
+func TestExclusionNoticeNamesUnread(t *testing.T) {
+	l, _ := noticeFixture(t)
+	l.exec(`CREATE TABLE copied AS SELECT * FROM scaler_exclusions`)
+	l.exec(`UPDATE copied SET id = 'copy', digest = NULL, machine_id = ?`, l.id[1])
+	l.exec(`INSERT INTO scaler_exclusions SELECT * FROM copied`)
+	if err := l.e.st.RevokeMachine(t.Context(), l.id[1], l.e.now()); err != nil {
+		t.Fatal(err)
+	}
+	l.exec(`UPDATE machines SET revoked_at = 'unreadable' WHERE id = ?`, l.id[1])
+	var got []string
+	for _, a := range l.e.srv.exclusionAlerts(t.Context(), l.e.now(), false) {
+		got = append(got, a.Machine)
+	}
+	slices.Sort(got)
+	want := []string{buildN(0), l.id[1]}
+	if slices.Sort(want); !slices.Equal(got, want) {
+		t.Errorf("%q, want %q", got, want)
 	}
 }

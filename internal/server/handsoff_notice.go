@@ -64,10 +64,11 @@ func (s *Server) exclusionAlerts(ctx context.Context, now time.Time, private boo
 	out := make([]api.ScalerAlert, 0, len(rows))
 	for _, n := range rows {
 		at := store.Time(n.Recorded)
-		name := cmp.Or(names[n.MachineID], removed[n.MachineID], "Removed machine")
-		if err != nil {
-			name = n.MachineID
+		name := cmp.Or(names[n.MachineID], removed[n.MachineID])
+		if name == "" && err != nil {
+			name = n.MachineID // it isn't known that it has none
 		}
+		name = cmp.Or(name, "Removed machine")
 		text := "A hands-off exclusion was added. Check Settings for details."
 		if private {
 			text = noticeText(n, at)

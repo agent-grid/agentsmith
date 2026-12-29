@@ -872,6 +872,46 @@ func TestRemovedMachineKeepsItsShortName(t *testing.T) {
 	}
 }
 
+// Since when the names of removed machines are kept is stored at the first look, and
+// stays when the token is removed or replaced: a real name is said only after it.
+func TestNamesSinceIsKept(t *testing.T) {
+	for name, change := range map[string]func(x *soundEnv){
+		"nothing changed": func(x *soundEnv) {},
+		"the token is removed": func(x *soundEnv) {
+			x.mustStatus(http.StatusOK, "DELETE", "/api/ui/alarms/token", api.ClearTokenRequest{Password: testPassword})
+		},
+		"another bot": func(x *soundEnv) {
+			x.mustStatus(http.StatusOK, "PUT", "/api/ui/alarms/token", api.AlarmToken{Token: alarmToken, Password: testPassword})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := waiting(t)
+			l.minute()
+			x := listen(l.e)
+			set := func(change func(*alarmSettings)) {
+				var set alarmSettings
+				_, err := x.st.GetSetting(t.Context(), store.SettingAlarms, &set)
+				x.ok(err)
+				change(&set)
+				x.ok(x.st.PutSetting(t.Context(), store.SettingAlarms, set))
+			}
+			set(func(s *alarmSettings) { s.NamesSince, s.BotID = time.Time{}, 4 }) // as before this was stored; the token's bot is 5
+			l.e.login()
+			x.hear("start ended") // the first look
+			l.e.advance(time.Minute)
+			x.ok(l.e.st.RevokeMachine(t.Context(), l.id[0], l.e.now()))
+			l.e.advance(time.Minute)
+			change(x)
+			set(func(s *alarmSettings) {
+				s.Enabled, s.BotID, s.Bot, s.Address, s.Group = true, 5, "fake_bot", "-100", "CI"
+			})
+			x.ok(x.st.PutSecret(t.Context(), store.SecretTelegram, alarmToken))
+			l.exec(`UPDATE scaler_actions SET start_power = 'stopped', start_power_since = ?`, l.e.now().Unix())
+			x.want("told", x.hear("start ended"), "sound|build-1 (removed): ")
+		})
+	}
+}
+
 // Without the names of removed machines the messages go out all the same.
 func TestAlarmNamesUnread(t *testing.T) {
 	l := waiting(t)

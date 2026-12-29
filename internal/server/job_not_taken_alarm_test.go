@@ -29,6 +29,22 @@ func TestJobNotTakenAlarm(t *testing.T) {
 	x.want("no end", x.hear(word, "ENDED", "lost"))
 }
 
+// It is about no machine, so it outlives every one: also when they are removed
+// before its message arrived.
+func TestJobNotTakenOutlivesMachines(t *testing.T) {
+	e := newNotTakenEnv(t)
+	er := e.mustEnroll()
+	e.job(1, time.Minute, notes(gaveUp))
+	e.sync()
+	x := listen(e.testEnv)
+	x.down = 100
+	x.want("Telegram is down", x.hear("GitHub gave up"))
+	x.ok(e.st.RevokeMachine(t.Context(), er.MachineID, e.now()))
+	x.down = 0
+	e.advance(10 * time.Minute)
+	x.want("told", x.hear("GitHub gave up", "ENDED", "removed"), "sound|ACT NOW · No. 1\nGitHub gave up on a job because no runner took it. Run it again.")
+}
+
 // A job that is found over an hour after it ended is listed, and never sounds.
 // The age is the job's, not that of the find.
 func TestJobNotTakenLateIsSilent(t *testing.T) {

@@ -218,6 +218,8 @@ const (
 type alarmWho struct {
 	names   []string
 	removed bool // one of them was removed
+	// several is how many machines a name stands for, where it is more than one.
+	several map[string]int
 }
 
 // affected are the machines of items, sorted, those of one name together. count:
@@ -269,6 +271,12 @@ func (f alarmFleet) affected(items []store.AlarmItem, count bool) (who alarmWho)
 			s += " (" + more + ")"
 		}
 		who.names = append(who.names, s)
+		if machines > 1 {
+			if who.several == nil {
+				who.several = map[string]int{}
+			}
+			who.several[s] = machines
+		}
 	}
 	slices.Sort(who.names)
 	return who
@@ -278,7 +286,7 @@ func (f alarmFleet) affected(items []store.AlarmItem, count bool) (who alarmWho)
 // who are the affected machines, n is how many things it is about, and
 // note is "" or an alarmNote.
 func alarmText(a *store.Alarm, code string, who alarmWho, n int, note string) string {
-	r, affected := toldAs(code, a.Act), alarmNamesText(who.names)
+	r, affected := toldAs(code, a.Act), who.text()
 	head, text, tail := "ACT NOW", r.text, ""
 	if n > 1 && !r.once && !r.fleet {
 		if text = strings.Replace(r.several, "{n}", fmt.Sprint(n), 1); text == "" {
@@ -333,18 +341,22 @@ func alarmSeveral(rows []*store.Alarm, code string, who alarmWho) string {
 	for _, a := range rows {
 		ids = append(ids, fmt.Sprint(a.ID))
 	}
-	text := strings.NewReplacer("{n}", fmt.Sprint(len(rows)), "{affected}", alarmNamesText(who.names)).Replace(r.several)
+	text := strings.NewReplacer("{n}", fmt.Sprint(len(rows)), "{affected}", who.text()).Replace(r.several)
 	return fmt.Sprintf("%s · No. %s\n%s", head, strings.Join(ids, ", "), text)
 }
 
-// alarmNamesText lists names, as many as fit.
-func alarmNamesText(names []string) string {
-	if len(names) == 0 {
+// text lists the names, as many as fit, and how many machines the rest are.
+func (who alarmWho) text() string {
+	if len(who.names) == 0 {
 		return "several machines"
 	}
-	out := strings.Join(names[:min(len(names), alarmAffected)], ", ")
-	if n := len(names) - alarmAffected; n > 0 {
-		out += fmt.Sprintf(" and %d more", n)
+	fit := min(len(who.names), alarmAffected)
+	out, more := strings.Join(who.names[:fit], ", "), 0
+	for _, s := range who.names[fit:] {
+		more += max(1, who.several[s])
+	}
+	if more > 0 {
+		out += fmt.Sprintf(" and %d more", more)
 	}
 	return out
 }
