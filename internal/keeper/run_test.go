@@ -1,10 +1,12 @@
 package keeper
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -44,7 +46,7 @@ func TestCalls(t *testing.T) {
 	}
 }
 
-// Requests are built in four places: GitHub, the vault, the dashboard, Azure.
+// Requests are built in five places: GitHub, the vault, the dashboard, Azure, the alarm.
 func TestSourceSendsOnlyTheCalls(t *testing.T) {
 	names, err := filepath.Glob("*.go")
 	if err != nil {
@@ -84,7 +86,7 @@ func TestSourceSendsOnlyTheCalls(t *testing.T) {
 			return true
 		})
 	}
-	if want := map[string]int{"github.go": 1, "vault.go": 1, "server.go": 1, "shutdown.go": 1}; !reflect.DeepEqual(built, want) {
+	if want := map[string]int{"github.go": 1, "vault.go": 1, "server.go": 1, "shutdown.go": 1, "alarm.go": 1}; !reflect.DeepEqual(built, want) {
 		t.Fatalf("requests are built in %v, want %v", built, want)
 	}
 	if want := map[string]int{"vault.go": 1}; !reflect.DeepEqual(sent, want) {
@@ -419,24 +421,24 @@ func TestChangedListWhileRunning(t *testing.T) {
 		t.Fatalf("%v", w.k.said)
 	}
 	w.k.first = short
-	if problems, err := w.k.online(t.Context()); err != nil || len(problems) != 3 {
-		t.Fatalf("check: %v %v", problems, err)
+	if seen, err := w.online(); err != nil || len(seen.problems) != 3 {
+		t.Fatalf("check: %v %v", seen.problems, err)
 	}
 }
 
 func TestOnlineCheck(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, false)
-	if problems, err := w.k.online(t.Context()); err != nil || len(problems) != 0 {
-		t.Fatalf("%v %v", problems, err)
+	if seen, err := w.online(); err != nil || len(seen.problems) != 0 {
+		t.Fatalf("%v %v", seen.problems, err)
 	}
 	w.runners[0].Labels[0].Type = "read-only"
 	w.put(21, "my-hold")
-	if problems, err := w.k.online(t.Context()); err != nil || len(problems) != 2 {
-		t.Fatalf("%v %v", problems, err)
+	if seen, err := w.online(); err != nil || len(seen.problems) != 2 {
+		t.Fatalf("%v %v", seen.problems, err)
 	}
 	w.holds = nil
-	if _, err := w.k.online(t.Context()); err == nil {
+	if _, err := w.online(); err == nil {
 		t.Fatal("no answer, no problem")
 	}
 	if len(w.puts()) != 0 {
@@ -944,14 +946,14 @@ func TestOnlineCheckComparesTheHolds(t *testing.T) {
 		w.put(12, "stop-hold")
 		h := holdOf(w.f.Machines[0], 1, PhaseRelease)
 		w.setHolds(h)
-		if problems, err := w.k.online(t.Context()); err != nil || len(problems) != 0 {
-			t.Fatalf("%v %v", problems, err)
+		if seen, err := w.online(); err != nil || len(seen.problems) != 0 {
+			t.Fatalf("%v %v", seen.problems, err)
 		}
 		h.Runners = slices.Clone(h.Runners)
 		change(&h)
 		w.setHolds(h)
-		if problems, err := w.k.online(t.Context()); err != nil || len(problems) == 0 {
-			t.Errorf("%s: %v %v", name, problems, err)
+		if seen, err := w.online(); err != nil || len(seen.problems) == 0 {
+			t.Errorf("%s: %v %v", name, seen.problems, err)
 		}
 	}
 	// Our runners under a machine that is not in the list: two problems.
@@ -959,8 +961,8 @@ func TestOnlineCheckComparesTheHolds(t *testing.T) {
 	h := holdOf(w.f.Machines[0], 1, PhaseHold)
 	h.MachineID = "m9"
 	w.setHolds(h)
-	if problems, err := w.k.online(t.Context()); err != nil || len(problems) != 2 {
-		t.Errorf("%v %v", problems, err)
+	if seen, err := w.online(); err != nil || len(seen.problems) != 2 {
+		t.Errorf("%v %v", seen.problems, err)
 	}
 }
 
@@ -974,10 +976,10 @@ func TestServerWordsAreNotRepeated(t *testing.T) {
 		h.MachineID, h.Runners = id, []Runner{{GitHubID: 99, Name: "x", Scope: "acme", Labels: []string{"linux"}}}
 		w.setHolds(h)
 		w.round()
-		problems, err := w.k.online(t.Context())
+		seen, err := w.online()
 		w.setHolds()
 		w.round()
-		if said := fmt.Sprint(problems, err, w.log.String()); strings.Contains(said, fakeDashboard) || !strings.Contains(said, "over") {
+		if said := fmt.Sprint(seen.problems, err, w.log.String()); strings.Contains(said, fakeDashboard) || !strings.Contains(said, "over") {
 			t.Errorf("%s", said)
 		}
 	}
@@ -994,6 +996,55 @@ func TestDetailsAreLoggedOnce(t *testing.T) {
 	// Once for the labels and once for the shutdown times.
 	if n := strings.Count(w.log.String(), "holds not read"); n != 2 {
 		t.Fatalf("%d lines\n%s", n, w.log.String())
+	}
+}
+
+// What is held and what the server still asks for are two things: only without
+// both can the keeper be taken away. Not asked is not "none".
+func TestOnlineCheckNamesWhatIsHeld(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		change                func(*world)
+		text, json, exception string
+	}{
+		"nothing": {func(*world) {}, "Held now: none. Holds open for: none.", `"held":[],"open_holds":[],"deciding":true`, ""},
+		"held":    {func(w *world) { w.put(21, "stop-hold") }, "Held now: m2. Holds open for: none.", `"held":["m2"],"open_holds":[],"deciding":true`, ""},
+		"asked for": {func(w *world) { w.setHolds(holdOf(w.f.Machines[0], 1, PhaseHold)) }, "Held now: none. Holds open for: m1.",
+			`"held":[],"open_holds":["m1"],"deciding":true`, ""},
+		"being stopped": {func(w *world) { w.setHolds(holdOf(w.f.Machines[0], 1, PhaseStopSent)) }, "Held now: none. Holds open for: m1.",
+			`"held":[],"open_holds":["m1"],"deciding":true`, ""},
+		"no decision": {func(w *world) { w.holds.(*Holds).LastDecisionAt = time.Time{} }, "The dashboard has decided nothing",
+			`"held":[],"open_holds":[],"deciding":false`, ""},
+		"held outside the list": {func(w *world) { w.put(900, "stop-hold") }, "", "", "runner 900 is held"},
+	} {
+		w := newWorld(t, false)
+		c.change(w)
+		seen, err := w.online()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.exception != "" {
+			if said := problem(seen); !strings.Contains(said, c.exception) || strings.Contains(said, "none") {
+				t.Errorf("%s: %s", name, said)
+			}
+			continue
+		}
+		var text, asJSON bytes.Buffer
+		if err := errors.Join(result(&text, w.f, false, &seen), result(&asJSON, w.f, true, &seen)); err != nil || len(seen.problems) != 0 {
+			t.Fatal(err, seen.problems)
+		}
+		var flat bytes.Buffer
+		if err := json.Compact(&flat, asJSON.Bytes()); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(text.String(), c.text) || !strings.Contains(flat.String(), c.json) {
+			t.Errorf("%s: %s%s", name, text.String(), flat.String())
+		}
+	}
+	var out bytes.Buffer
+	if err := errors.Join(result(&out, testFile(t), false, nil), result(&out, testFile(t), true, nil)); err != nil || strings.Contains(out.String(), `"held"`) ||
+		strings.Contains(out.String(), "Held now") || strings.Contains(out.String(), "deciding") {
+		t.Errorf("%v %s", err, out.String())
 	}
 }
 
@@ -1351,5 +1402,51 @@ func TestShutdownTimesHaveTheirOwnSignIn(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatalf("the sign-in for %s waits for the other one", name)
 		}
+	}
+}
+
+// The check asks Azure for the power state too: that right is needed only when
+// something went wrong, and then it is too late to find out. It looks at GitHub
+// last, and says what an address of the alarm is worth.
+func TestOnlineCheckTriesEverything(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, false)
+	w.slow[w.f.Machines[1].AzureID] = true
+	w.k.limits.cloud = 10 * time.Millisecond
+	w.power[w.f.Machines[0].AzureID] = "running"
+	if _, err := w.k.online(t.Context()); err == nil || !strings.Contains(err.Error(), "m2") {
+		t.Errorf("no power state: %v", err)
+	}
+	w = newWorld(t, false)
+	w.power[w.f.Machines[1].AzureID] = "unknown"
+	if seen, err := w.online(); err != nil || len(seen.problems) != 1 || !strings.Contains(seen.problems[0], "m2") {
+		t.Errorf("Azure doesn't know: %v %v", seen.problems, err)
+	}
+	w = newWorld(t, false)
+	if err := os.WriteFile(w.k.alarm.file, []byte("http://alarm.example.com/FAKE-ID"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if seen, err := w.online(); err != nil || len(seen.problems) != 1 || strings.Contains(seen.problems[0], "FAKE-ID") {
+		t.Errorf("address of the alarm: %v %v", seen.problems, err)
+	}
+	w = newWorld(t, false)
+	var order []string
+	w.before = func(what string) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		order = append(order, what)
+		if what == "GET /orgs/acme/actions/runners" { // the decision gets too old while GitHub answers
+			w.now = w.now.Add(20 * time.Second)
+		}
+	}
+	w.holds.(*Holds).LastDecisionAt = t0.Add(10*time.Second - maxDecisionAge)
+	power := w.k.power
+	w.k.power = func(ctx context.Context, id string) (string, error) {
+		w.before("power")
+		return power(ctx, id)
+	}
+	seen, err := w.online()
+	if err != nil || seen.deciding || order[len(order)-1] != "GET /orgs/acme/actions/runners" || slices.Index(order, "POST /mcp") != 4 || slices.Contains(order[4:], "power") {
+		t.Errorf("%+v %v %v", seen, err, order)
 	}
 }

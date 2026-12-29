@@ -160,7 +160,7 @@ The alarm comes 40 to 50 minutes after the last renewal, so keep the loop's lead
 
 ## What a stop needs besides
 
-Before the dashboard stops a machine, its runners must not be able to get a new job for 5 minutes. Otherwise GitHub could hand one a job in the last second, and that job would be lost. For that, another program has to take the job labels off the machine's runners at GitHub and put them back afterwards. The dashboard only asks for it and checks. **Until you run such a program no machine is stopped,** and the settings card says "Waits until its job labels are off". `agentsmith keeper` will be that program (SPEC.md §3.12); it can't be switched on yet.
+Before the dashboard stops a machine, its runners must not be able to get a new job for 5 minutes. Otherwise GitHub could hand one a job in the last second, and that job would be lost. For that, another program has to take the job labels off the machine's runners at GitHub and put them back afterwards. The dashboard only asks for it and checks. **Until you run such a program no machine is stopped,** and the settings card says "Waits until its job labels are off". `agentsmith keeper` is one: [keeper.md](keeper.md) says how to set it up.
 
 Such a program reads the tool `scaler_holds` over [MCP](connect-an-agent.md). It gives the runners of a machine in phase `hold` the single label `stop-hold`, and those in phase `release` their old labels. For the dashboard to accept it:
 

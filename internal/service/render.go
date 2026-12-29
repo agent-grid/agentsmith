@@ -17,10 +17,14 @@ type unit struct {
 	home        string
 	dataDir     string
 	system      bool
+	accounts    func(serviceControl) error // looks at those of the services before a keeper or a watch starts
 }
 
 func (u unit) args() []string {
 	args := []string{u.binary, u.role, "run"}
+	if u.role == "watch" {
+		args = []string{u.binary, "keeper", "watch"}
+	}
 	if u.role == "server" {
 		args = append(args, "--data-dir", u.dataDir)
 	}
@@ -59,7 +63,7 @@ func renderPlist(u unit) []byte {
 		writeXMLString(&b, "    ", u.home)
 	}
 	b.WriteString("  </dict>\n")
-	if u.role == "server" {
+	if u.role != "agent" {
 		b.WriteString("  <key>Umask</key>\n  <integer>63</integer>\n")
 	}
 	b.WriteString("  <key>KeepAlive</key>\n  <true/>\n")
@@ -109,7 +113,7 @@ func renderSystemd(u unit) []byte {
 		b.WriteByte('\n')
 	}
 	b.WriteString("Restart=always\nRestartSec=5s\nKillMode=process\n")
-	if u.role == "server" {
+	if u.role != "agent" {
 		b.WriteString("UMask=0077\n")
 	}
 	b.WriteString("\n[Install]\n")

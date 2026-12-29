@@ -274,6 +274,10 @@ func TestHoldDuringTheWait(t *testing.T) {
 	job := func(runStatus string, labels []string, status string) func(h *heldFixture) {
 		return func(h *heldFixture) { h.q.add(web, 50, h.e.now(), runStatus, labels, status) }
 	}
+	gaveUp := func(h *heldFixture, at time.Time) { // a job that fits, by GitHub's clock
+		hr := h.q.add(web, 50, at, "completed", customS, "completed")
+		hr.jobs[0].Conclusion, hr.jobs[0].Completed = "cancelled", &at
+	}
 	gh := func(f func(h *heldFixture)) func(h *heldFixture) {
 		return func(h *heldFixture) { h.hub(func() { f(h) }) }
 	}
@@ -286,10 +290,13 @@ func TestHoldDuringTheWait(t *testing.T) {
 		"a job for stop-hold":      {job("queued", stopHeld, "queued"), holdWhy{holdJobWaits, web}},
 		"waits for an approval":    {job("waiting", customS, "waiting"), holdWhy{holdApproval, web}},
 		"in the second repository": {func(h *heldFixture) { h.q.add(api2, 50, h.e.now(), "queued", customS, "queued") }, holdWhy{holdJobWaits, api2}},
-		"given up by GitHub": {func(h *heldFixture) {
-			now := h.e.now()
-			hr := h.q.add(web, 50, now, "completed", customS, "completed")
-			hr.jobs[0].Conclusion, hr.jobs[0].Completed = "cancelled", &now
+		"given up by GitHub":       {func(h *heldFixture) { gaveUp(h, h.e.now()) }, holdWhy{holdJobEnded, web}},
+		"given up, and GitHub's clock is a minute behind": {func(h *heldFixture) {
+			holds, err := h.e.st.ScalerHolds(h.t.Context())
+			if err != nil {
+				h.t.Fatal(err)
+			}
+			gaveUp(h, holds[0].Since.Add(-60*time.Second))
 		}, holdWhy{holdJobEnded, web}},
 		"busy at GitHub":                            {gh(func(h *heldFixture) { h.gh.busy[101] = true }), holdWhy{holdRunnerBusy, "build-1-a"}},
 		"gone from GitHub":                          {gh(func(h *heldFixture) { h.gh.gone[101] = true }), holdWhy{holdRunnerNew, "build-1-a"}},
