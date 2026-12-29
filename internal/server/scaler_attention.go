@@ -122,8 +122,9 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 		names[m.ID] = m.DisplayName
 	}
 	var out []api.ScalerAlert
+	var action int64 // that the alerts are about now
 	add := func(code, severity, machine string, since *time.Time, format string, args ...any) {
-		out = append(out, api.ScalerAlert{Code: code, Severity: severity, MachineID: machine, Machine: names[machine], Since: since, Text: fmt.Sprintf(format, args...)})
+		out = append(out, api.ScalerAlert{ActionID: action, Code: code, Severity: severity, MachineID: machine, Machine: names[machine], Since: since, Text: fmt.Sprintf(format, args...)})
 	}
 	name := func(id string) string {
 		if n := names[id]; n != "" {
@@ -138,6 +139,7 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 		if a.Kind != api.ScalerAuto || a.Stage == "" {
 			continue
 		}
+		action = a.ID
 		ended := a.EndedAt != nil && now.Sub(*a.EndedAt) < scalerAlertKept
 		if ended && a.LostJob != "" {
 			add("job_lost", mcp.SeverityCritical, a.MachineID, a.EndedAt, "A job was lost at a stop: GitHub gave %s job %s as it was being stopped. Run it again.", name(a.MachineID), a.LostJob)
@@ -153,12 +155,18 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 			code = *a.StartReadError
 		}
 		signIn = signIn || a.EndedAt == nil && code == azureCredential
+		// Azure has not said how it ended, whatever the alert calls it meanwhile.
+		if a.EndedAt == nil && (a.Action == "stop" || a.Stage != store.ScalerConfirmed || startPowerBlocked(a)) {
+			unjudged(ctx, "start_unresolved", a.MachineID)
+			unjudged(ctx, "stop_slow", a.MachineID)
+		}
 		if roomStop(&a) && (a.EndedAt == nil || ended && a.Ended == scaler.EndOff && recent(now, *a.EndedAt)) {
 			limit := "the machine limit"
 			if a.Detail == scaler.MaxUSD {
 				limit = "the cost of reserving one more hour"
 				if a.EndedAt == nil {
 					roomReserve[a.Requires] = true
+					unjudged(ctx, "limit_reached", "") // the job still waits
 				}
 			}
 			progress := "It still counts until Azure confirms it is off."
@@ -250,11 +258,15 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 			}
 		}
 	}
+	action = 0
 	guard, err := s.guardAlerts(ctx, set, now, name)
 	if err != nil {
 		return nil, err
 	}
 	signIn = signIn || guard.signIn
+	if (live || set.GuardLeadS > 0) && !s.scaler.azureAnswered() {
+		unjudged(ctx, "azure_sign_in", "")
+	}
 	// Before starts are on too: without a sign-in the shutdown times are not watched.
 	azure := func() {
 		stops := []string{}
@@ -548,6 +560,7 @@ func (s *Server) attentionScaler(ctx context.Context, now time.Time, fresh func(
 			return err
 		}
 		s.Log.Warn("could not read what the scaler needs", "err", err)
+		unjudged(ctx, mcp.KindScaler, "")
 		return nil // not checked, and so it says
 	}
 	fresh(mcp.KindScaler, &now)
@@ -557,7 +570,8 @@ func (s *Server) attentionScaler(ctx context.Context, now time.Time, fresh func(
 			continue
 		}
 		it := mcp.AttentionItem{ID: strings.TrimSuffix(mcp.KindScaler+":"+a.Code+":"+a.MachineID, ":"), Kind: mcp.KindScaler, Severity: a.Severity, Since: mcp.TimePtr(a.Since),
-			Summary: mcp.Clean(a.Text), Evidence: mcp.Evidence{ScalerCode: a.Code}, Next: mcp.Next{Tool: "fleet_summary", Args: map[string]string{}}}
+			Summary: mcp.Clean(a.Text), Evidence: mcp.Evidence{ScalerCode: a.Code}, Next: mcp.Next{Tool: "fleet_summary", Args: map[string]string{}},
+			Machines: alertMachines(a), DueAt: alertDue(a), Occurrence: alertOccurrence(a)}
 		if a.MachineID != "" {
 			it.Subject.Machine = &mcp.MachineRef{ID: a.MachineID, Name: mcp.Clean(a.Machine)}
 		}

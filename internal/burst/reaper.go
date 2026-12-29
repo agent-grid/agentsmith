@@ -53,8 +53,11 @@ type Reaped struct {
 	// that only repeats that of a deleting row is not in it. The memory for
 	// this is in the process, so a restart can lose or repeat one.
 	Deleted []Removed
-	// Attention is what has failed for attentionAfter and still does.
+	// Attention is what has failed for attentionAfter and still does. Young is
+	// what failed too, for less: the times are in the process, so after a restart
+	// that is all.
 	Attention []Attention
+	Young     []Trouble
 }
 
 // Removed is one VM or runner that the reaper deleted.
@@ -154,6 +157,8 @@ func (e *Engine) Reap(ctx context.Context, orgs []string) (_ Reaped, err error) 
 	for t, since := range e.failing {
 		if !e.Now().Before(since.Add(attentionAfter)) {
 			out.Attention = append(out.Attention, Attention{t, since, e.refused[t]})
+		} else {
+			out.Young = append(out.Young, t)
 		}
 	}
 	slices.SortFunc(out.Attention, func(a, b Attention) int {

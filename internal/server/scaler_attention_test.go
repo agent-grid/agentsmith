@@ -311,6 +311,10 @@ func TestScalerAlertsOfAStop(t *testing.T) {
 	l.minute()
 	l.minute()
 	l.wantAlerts("job_lost 1")
+	look, err := l.e.srv.attention(t.Context())
+	if err != nil || !slices.ContainsFunc(look.Items, func(it mcp.AttentionItem) bool { return it.Evidence.ScalerCode == "job_lost" && it.Occurrence != "" }) {
+		t.Errorf("the alarms can't tell which stop lost it: %+v %v", look.Items, err)
+	}
 	l.set(func(s *api.ScalerSettings) { l.setUp(s); s.Mode = api.ScalerOff })
 	l.wantAlerts("job_lost 1")
 	l.e.advance(25 * time.Hour)

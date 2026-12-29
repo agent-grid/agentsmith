@@ -168,8 +168,9 @@ func (s *Store) DeleteSecret(ctx context.Context, key string) error {
 
 // PutAlarmChannel writes the bot's token ("" removes it), the settings and the
 // state of the channel for alarms in one transaction: what was confirmed for one
-// token or group never stands beside another.
-func (s *Store) PutAlarmChannel(ctx context.Context, token string, set, state any) error {
+// token or group never stands beside another. forget drops every alarm that is
+// open or not told: whoever is written to from now on has heard of none of them.
+func (s *Store) PutAlarmChannel(ctx context.Context, token string, set, state any, forget bool) error {
 	rawSet, err := json.Marshal(set)
 	if err != nil {
 		return err
@@ -195,6 +196,11 @@ func (s *Store) PutAlarmChannel(ctx context.Context, token string, set, state an
 	}
 	if err := putSettingTx(ctx, tx, SettingAlarms, rawSet); err != nil {
 		return err
+	}
+	if forget {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM alarms WHERE over_at = 0 OR pending <> ''`); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO state (key, value_json, updated_at) VALUES (?, ?, ?)
 		ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`, StateAlarms, string(rawState), now); err != nil {

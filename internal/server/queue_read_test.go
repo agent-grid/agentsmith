@@ -306,7 +306,7 @@ func (e *queueEnv) queue() queueNow {
 func (e *queueEnv) warned() []string {
 	e.Helper()
 	var out []string
-	if err := e.s.attentionQueue(e.Context(), e.now, e.status(), func(it mcp.AttentionItem) {
+	if err := e.s.attentionQueue(e.Context(), e.now, e.status(), nil, func(it mcp.AttentionItem) {
 		out = append(out, strings.Join(it.Subject.Labels, ","))
 	}); err != nil {
 		e.Fatal(err)

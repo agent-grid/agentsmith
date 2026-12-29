@@ -123,6 +123,7 @@ type ScalerAlert struct {
 	// The guard_ alerts: every machine that one names, also a single one. In
 	// guard_ends those that are on come first.
 	Machines []ScalerAlertMachine `json:"machines,omitempty"`
+	ActionID int64                `json:"-"`                // the start or stop that it is about, for the alarms (SPEC.md §3.11)
 	DueAt    *time.Time           `json:"due_at,omitempty"` // guard_ends: when Azure turns off the first, or was due to
 }
 

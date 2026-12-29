@@ -3,6 +3,7 @@ package mcp
 import (
 	"math"
 	"strconv"
+	"time"
 )
 
 // View types and schemas for the job, analytics, drift and attention tools.
@@ -502,6 +503,15 @@ type AttentionItem struct {
 	Summary  string   `json:"summary"`
 	Evidence Evidence `json:"evidence"`
 	Next     Next     `json:"next"`
+	// For the alarms (SPEC.md §3.11), not part of the answer: the ids of all
+	// affected machines, when the alert says that something will happen, and which
+	// start, stop or release it is about.
+	Machines   []string  `json:"-"`
+	DueAt      time.Time `json:"-"`
+	Occurrence string    `json:"-"`
+	// Ended: it is listed from old data that nobody is meant to renew, as GitHub
+	// was disconnected or no repository is watched any more.
+	Ended bool `json:"-"`
 }
 
 // Checked is one kind evaluated, with its data's freshness.
@@ -520,6 +530,22 @@ type Attention struct {
 	Checked         []Checked       `json:"checked"`
 	OpenJobs        OpenJobs        `json:"open_jobs"`
 	Truncated       bool            `json:"truncated,omitempty"` // cut to fit 64 KiB: lower limit or narrow the filters
+
+	// For the alarms (SPEC.md §3.11), not part of the answer: what this look could
+	// not judge, the machines that there are, true for one that was shut down on
+	// purpose, and those that nothing was heard of for a day.
+	Unjudged []Unjudged      `json:"-"`
+	Machines map[string]bool `json:"-"`
+	Silent   map[string]bool `json:"-"`
+}
+
+// Unjudged says that the absence of an alert proves nothing this time: nobody
+// could tell whether it holds. Code is the alert's kind, or the scaler's code.
+// Subject is the machine or the alert's id, "" for every one of that code.
+// Still: what was read shows the problem, but not yet for long enough for an alert.
+type Unjudged struct {
+	Code, Subject string
+	Still         bool
 }
 
 // Cut implements Pager.

@@ -41,7 +41,8 @@ export function errorText(err) {
   if (err && err.status === 401 && err.code === 'wrong_password') {
     return 'Wrong admin password. Forgot it? Run `agentsmith server passwd` on the dashboard host. That signs everyone out and revokes every API token.';
   }
-  if (err && err.status === 429) return 'Too many attempts. Wait a few minutes and try again.';
+  // A pause that Telegram asked for says so itself, and for how long.
+  if (err && err.status === 429 && err.code !== 'telegram_wait') return 'Too many attempts. Wait a few minutes and try again.';
   return (err && err.message) || 'Something went wrong. Try again.';
 }
 

@@ -1,11 +1,14 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -31,6 +34,7 @@ func (s *Server) initAlarmsAPI() {
 		})
 	}
 	s.mux.HandleFunc("GET /api/ui/alarms", s.requireSession(s.handleAlarms))
+	s.mux.HandleFunc("PATCH /api/ui/alarms", write(s.patchAlarms))
 	s.mux.HandleFunc("PUT /api/ui/alarms/token", write(s.putAlarmToken))
 	s.mux.HandleFunc("DELETE /api/ui/alarms/token", write(s.deleteAlarmToken))
 	s.mux.HandleFunc("POST /api/ui/alarms/group", write(s.openAlarmSetup))
@@ -48,21 +52,23 @@ func (s *Server) handleAlarms(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) alarmStatus(ctx context.Context) (api.AlarmStatus, error) {
-	// Without the lock, which is held while Telegram is asked.
-	set, st, token, _, err := s.alarmConfig(ctx)
+	// Without mu, which is held while Telegram is asked.
+	s.alarms.shown.RLock()
+	x := s.alarms.setup.Load()
+	set, st, token, ready, err := s.alarmConfig(ctx)
+	s.alarms.shown.RUnlock()
 	if err != nil {
 		return api.AlarmStatus{}, err
 	}
-	out := api.AlarmStatus{Available: !s.alarmsOff(), Bot: set.Bot, Group: set.Group, Public: st.Public, LastCheck: st.Check, LastFailure: st.Failure}
-	switch {
-	case token == "":
-		out.Missing = "token"
-	case set.Address == "":
-		out.Missing = "group"
-	case st.Check == nil || st.Check.Problem != "":
-		out.Missing = "check"
-	case st.SentAt.IsZero() || st.Failure != nil: // the newest message counts
-		out.Missing = "test"
+	out := api.AlarmStatus{Available: !s.alarmsOff(), Enabled: set.Enabled, Missing: alarmMissing(set, st, token), Machines: []api.AlarmMachine{}, Bot: set.Bot, Group: set.Group, Public: st.Public, LastCheck: st.Check, LastFailure: st.Failure}
+	if l := s.alarms.looked.Load(); l != nil && !l.at.IsZero() {
+		out.LastLookAt = &l.at
+	}
+	if out.Available && ready && set.Enabled {
+		out.LookProblem = s.alarmLate()
+	}
+	if !st.GroupAt.IsZero() {
+		out.GroupAt = &st.GroupAt
 	}
 	if !st.MovedAt.IsZero() {
 		out.MovedAt = &st.MovedAt
@@ -70,7 +76,7 @@ func (s *Server) alarmStatus(ctx context.Context) (api.AlarmStatus, error) {
 	if !st.SentAt.IsZero() {
 		out.LastSentAt = &st.SentAt
 	}
-	if x := s.alarms.setup.Load(); x != nil {
+	if x != nil {
 		out.Setup = &api.AlarmSetup{ExpiresAt: x.expires, Problem: x.problem}
 		if !x.ended && s.Now().Before(x.expires) {
 			out.Setup.Link = telegram.GroupLink(set.Bot, x.code)
@@ -78,26 +84,133 @@ func (s *Server) alarmStatus(ctx context.Context) (api.AlarmStatus, error) {
 			out.Setup.Problem = alarmExpired
 		}
 	}
+	rows, err := s.Store.Alarms(ctx, s.Now())
+	if err != nil {
+		return out, err
+	}
+	for _, a := range rows {
+		if a.OverAt.IsZero() {
+			out.Open++
+		}
+		if a.Pending != "" {
+			out.Waiting++
+		}
+	}
+	names, err := s.alarmNames(ctx, set)
+	if err != nil {
+		return out, err
+	}
+	for _, m := range names {
+		out.Machines = append(out.Machines, m)
+	}
+	slices.SortFunc(out.Machines, func(a, b api.AlarmMachine) int { return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID)) })
 	return out, nil
 }
 
-const alarmExpired = "expired"
+func alarmMissing(set alarmSettings, st alarmChannelState, token string) string {
+	switch {
+	case token == "":
+		return "token"
+	case set.Address == "":
+		return "group"
+	case st.Check == nil || st.Check.Problem != "":
+		return "check"
+	case st.SentAt.IsZero() || st.Failure != nil: // the newest message counts
+		return "test"
+	case !set.Enabled:
+		return "enable"
+	}
+	return ""
+}
+
+// alarmNames are the machines by id with the names that messages use.
+func (s *Server) alarmNames(ctx context.Context, set alarmSettings) (map[string]api.AlarmMachine, error) {
+	machines, err := s.Store.ListMachines(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]api.AlarmMachine{}
+	for _, m := range machines {
+		own, usual := set.Names[m.ID], alarmName(m.ID, m.DisplayName)
+		out[m.ID] = api.AlarmMachine{ID: m.ID, Name: m.DisplayName, Short: cmp.Or(own, usual), Default: usual, Custom: own != ""}
+	}
+	return out, nil
+}
+
+// patchAlarms switches the alarms on or off and sets short names.
+func (s *Server) patchAlarms(w http.ResponseWriter, r *http.Request) bool {
+	var req api.AlarmPatch
+	if !readObject(w, r, &req, maxJSONBody) {
+		return false
+	}
+	if req.Enabled != nil && !*req.Enabled && !s.checkPassword(w, r, nil, func() string { return req.Password }, "alarms off") {
+		return false
+	}
+	return s.changeAlarms(w, r, func(set *alarmSettings, st *alarmChannelState, token *string) error {
+		known, err := s.alarmNames(r.Context(), *set)
+		if err != nil {
+			return err
+		}
+		names := map[string]string{}
+		for id, name := range set.Names {
+			if _, ok := known[id]; ok {
+				names[id] = name
+			}
+		}
+		for id, name := range req.Names {
+			name = strings.TrimSpace(name)
+			if _, ok := known[id]; !ok {
+				continue // removed meanwhile, which must not stop the others
+			}
+			if delete(names, id); name == "" {
+				continue
+			}
+			if !alarmNameRE.MatchString(name) || addressRE.MatchString(name) {
+				return inputErrorf("a name has 1 to %d letters, digits, spaces, - or _, and is no address", alarmNameMax)
+			}
+			names[id] = name
+		}
+		set.Names = names
+		if req.Enabled == nil || *req.Enabled == set.Enabled {
+			return nil
+		}
+		if missing := alarmMissing(*set, *st, *token); *req.Enabled && missing != "enable" {
+			return inputErrorf("alarms can't be switched on yet: %s is missing", missing)
+		}
+		set.Enabled, st.Summary = *req.Enabled, *req.Enabled
+		s.Log.Info("alarms switched", "enabled", set.Enabled)
+		return nil
+	})
+}
+
+const (
+	alarmExpired = "expired"
+	alarmUnsaved = "unsaved" // the server's own write failed
+)
 
 // changeAlarms reads the settings, lets f change them and stores them, all or
 // nothing. It answers the request itself when that fails.
 func (s *Server) changeAlarms(w http.ResponseWriter, r *http.Request, f func(set *alarmSettings, st *alarmChannelState, token *string) error) bool {
 	s.alarms.mu.Lock()
 	defer s.alarms.mu.Unlock()
-	link := s.alarms.setup.Load()
-	set, st, token, _, err := s.alarmConfig(r.Context())
-	if err == nil {
-		err = f(&set, &st, &token)
-	}
-	if err == nil {
-		err = s.Store.PutAlarmChannel(r.Context(), token, set, st)
-	}
+	err := func() error {
+		s.alarms.shown.Lock()
+		defer s.alarms.shown.Unlock()
+		link := s.alarms.setup.Load()
+		set, st, token, _, err := s.alarmConfig(r.Context())
+		was := set.Enabled
+		if err == nil {
+			err = f(&set, &st, &token)
+		}
+		if err == nil {
+			err = s.Store.PutAlarmChannel(r.Context(), token, set, st, set.Enabled != was)
+		}
+		if err != nil {
+			s.alarms.setup.Store(link)
+		}
+		return err
+	}()
 	if err != nil {
-		s.alarms.setup.Store(link)
 		s.writeInputOrInternal(w, r, err)
 	}
 	return err == nil
@@ -168,7 +281,8 @@ func (s *Server) putAlarmToken(w http.ResponseWriter, r *http.Request) bool {
 		s.alarms.setup.Store(nil)
 		*stored = token
 		if set.BotID != bot.ID {
-			*set, *st = alarmSettings{BotID: bot.ID}, alarmChannelState{}
+			// They stay on: the next group hears all that is open.
+			*set, *st = alarmSettings{BotID: bot.ID, Enabled: set.Enabled, Names: set.Names}, alarmChannelState{}
 		}
 		set.Bot, st.Check = bot.Username, nil // the group counts again once a check passed
 		return nil
@@ -217,7 +331,7 @@ func (s *Server) deleteAlarmToken(w http.ResponseWriter, r *http.Request) bool {
 	}
 	if !s.changeAlarms(w, r, func(set *alarmSettings, st *alarmChannelState, token *string) error {
 		s.alarms.setup.Store(nil)
-		*token, *set, *st = "", alarmSettings{}, alarmChannelState{}
+		*token, *set, *st = "", alarmSettings{Names: set.Names}, alarmChannelState{}
 		return nil
 	}) {
 		return false
@@ -283,13 +397,19 @@ func (s *Server) findAlarmGroup(ctx context.Context) bool {
 	}
 	var address, title string
 	c := telegram.New(token, a.rt)
-	address, title, x.offset, err = c.FindGroup(ctx, set.Bot, x.code, x.offset)
+	find, stop := context.WithTimeout(ctx, x.expires.Sub(s.Now()))
+	address, title, x.offset, err = c.FindGroup(find, set.Bot, x.code, x.offset)
+	stop()
 	p := telegram.ProblemOf(err)
 	x.problem = string(p)
 	var e *telegram.Error
 	if errors.As(err, &e) && e.RetryAfter > 0 {
 		st.Until = s.Now().UTC().Add(e.RetryAfter)
 		s.logAlarms(ctx, "store the state", s.Store.PutState(ctx, store.StateAlarms, st))
+	}
+	if !s.Now().Before(x.expires) { // also with a group: the answer came too late
+		x.ended, x.problem = true, alarmExpired
+		return false
 	}
 	if p == telegram.Channel || p == telegram.Seen {
 		x.ended = true // others may know the code now
@@ -299,12 +419,16 @@ func (s *Server) findAlarmGroup(ctx context.Context) bool {
 		return true
 	}
 	set.Address, set.Group = address, clipRunes(mcp.Clean(title), 60)
-	st = alarmChannelState{}
-	err = s.Store.PutAlarmChannel(ctx, token, set, st)
-	a.setup.Store(nil) // the code is used up
+	st = alarmChannelState{Summary: true, GroupAt: s.Now().UTC()}
+	var after *alarmSetup // none: the code is used up
+	a.shown.Lock()
+	if err = s.Store.PutAlarmChannel(ctx, token, set, st, true); err != nil {
+		after = &alarmSetup{expires: x.expires, ended: true, problem: alarmUnsaved}
+	}
+	a.setup.Store(after)
+	a.shown.Unlock()
 	if err != nil {
 		s.logAlarms(ctx, "store the group", err)
-		a.setup.Store(&alarmSetup{expires: x.expires, ended: true, problem: string(telegram.Unclear)})
 		return false
 	}
 	s.Log.Info("alarm group set")
@@ -320,6 +444,11 @@ func clipRunes(s string, n int) string {
 }
 
 func (s *Server) testAlarms(w http.ResponseWriter, r *http.Request) bool {
+	// Only once the body is read does the server notice that the browser left.
+	if _, err := io.Copy(io.Discard, http.MaxBytesReader(w, r.Body, maxJSONBody)); err != nil {
+		badRequest(w, "The request could not be read.")
+		return false
+	}
 	s.alarms.mu.Lock()
 	defer s.alarms.mu.Unlock()
 	if r.Context().Err() != nil {
@@ -342,7 +471,7 @@ func (s *Server) testAlarms(w http.ResponseWriter, r *http.Request) bool {
 	}
 	ch := s.alarmChannel(token, set)
 	// How it ended is in the status: last_sent_at or last_failure.
-	s.sendAlarm(ctx, ch, &set, &st, "TEST\nThis is a test from AgentSmith. It sends no alarms yet. Nothing to do.", false)
+	s.sendAlarm(ctx, ch, &set, &st, "TEST\nThis is a test from AgentSmith. Alarms arrive here. Nothing to do.", false)
 	s.checkAlarms(ctx, ch, &set, &st)
 	return true
 }
