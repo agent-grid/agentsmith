@@ -356,7 +356,8 @@ const jobsRunner = `r.name = j.runner_name COLLATE NOCASE
 // known: an agent that can't read a registration reports no scope, no name or no
 // id, and a service's scope can be a flattened owner-repo (agentRunner.is).
 const maybeJobsRunner = `LOWER(r.scope) IN ('', LOWER(j.repo), LOWER(SUBSTR(j.repo, 1, INSTR(j.repo, '/') - 1)), LOWER(REPLACE(j.repo, '/', '-')))
-				AND (r.name = j.runner_name COLLATE NOCASE AND COALESCE(r.github_runner_id, 0) IN (0, j.runner_id)
+				AND r.name COLLATE NOCASE IN (j.runner_name, '') -- for the index: the OR alone uses none
+				AND (r.name = j.runner_name COLLATE NOCASE AND (COALESCE(j.runner_id, 0) = 0 OR COALESCE(r.github_runner_id, 0) IN (0, j.runner_id))
 					OR r.name = '' AND r.github_runner_id = j.runner_id)`
 
 // MarkScalerLostJobs finds the jobs that began on a machine between the last
@@ -364,12 +365,13 @@ const maybeJobsRunner = `LOWER(r.scope) IN ('', LOWER(j.repo), LOWER(SUBSTR(j.re
 // The 30 s are for GitHub's clock.
 //
 // A job without a machine is the stop's when the machine has its runner: by the
-// name, the scope and, where both are known, GitHub's id.
+// name, the scope and, where both are known, GitHub's id. No other machine, there
+// or removed, may have or have had a runner that could be the same: two machines
+// can fit equally well, and then the job is left without one.
 //
 // A machine that was removed has no runners. Then it must have dropped the job's
 // runner after the stop was decided, however long after: by the id and the name
-// together, and only when no other machine has or had one that could be the same.
-// Both times are the server's: a clock set back can hide a job, or very rarely
+// together. Both times are the server's: a clock set back can hide a job, or very rarely
 // take a runner dropped before the stop for one dropped after it.
 //
 // A stop that ended as "gone" isn't searched: Azure may only have the machine
@@ -383,13 +385,13 @@ func (s *Store) MarkScalerLostJobs(ctx context.Context, now time.Time) (found in
 		AND (j.machine_id = a.machine_id OR j.machine_id IS NULL AND j.runner_name <> '' AND (EXISTS (
 				SELECT 1 FROM runners r WHERE r.machine_id = a.machine_id AND `+jobsRunner+`
 				AND (COALESCE(r.github_runner_id, 0) = 0 OR COALESCE(j.runner_id, 0) IN (0, r.github_runner_id)))
-			OR j.runner_id > 0 AND EXISTS (
+				OR j.runner_id > 0 AND EXISTS (
 				SELECT 1 FROM dropped_runners r WHERE r.machine_id = a.machine_id AND r.dropped_at >= a.at
-				AND r.github_runner_id = j.runner_id AND `+jobsRunner+`)
+				AND r.github_runner_id = j.runner_id AND `+jobsRunner+`))
 			AND NOT EXISTS (SELECT 1 FROM dropped_runners r WHERE r.machine_id <> a.machine_id
 				AND `+maybeJobsRunner+`)
 			AND NOT EXISTS (SELECT 1 FROM runners r WHERE r.machine_id <> a.machine_id
-				AND `+maybeJobsRunner+`)))
+				AND `+maybeJobsRunner+`))
 		GROUP BY a.id) AS found
 		WHERE scaler_actions.id = found.row`, Unix(now.Add(-ScalerLostWindow)))
 	if err != nil {

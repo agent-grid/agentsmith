@@ -90,6 +90,15 @@ func TestLostJobOfADroppedRunner(t *testing.T) {
 		{"still there, the job has no id", "m_1 a#101 acme/web; job #0", "acme/web#7"},
 		{"still there, another id", "m_1 a#102 acme/web", ""},
 		{"still there, another repository's", "m_1 a#0 acme/api", ""},
+		{"still there, another machine reports the same id", "m_1 a#101 acme/web; m_2 a#101 acme/web", ""},
+		{"still there, no ids, another machine's is its owner's", "m_1 a#0 acme/web; m_2 a#0 acme", ""},
+		{"still there, no ids, another machine's is the repository's", "m_1 a#0 acme; m_2 a#0 acme/web", ""},
+		{"still there, another machine has one, scope unknown", "m_1 a#101 acme/web; m_2 a#101 ?", ""},
+		{"still there, another machine has one, name unknown", "m_1 a#101 acme/web; m_2 #101 acme/web", ""},
+		{"still there, another machine with the same id was removed", "m_1 a#101 acme/web; m_2 a#101 acme/web; @130 m_2 removed", ""},
+		{"still there, the job has no id, another machine has one of its name", "m_1 a#101 acme; m_2 a#105 acme/web; job #0", ""},
+		{"still there, another machine has another id", "m_1 a#101 acme/web; m_2 a#105 acme/web", "acme/web#7"},
+		{"still there, tied to the job, another machine reports the same id", "m_1 a#101 acme/web; m_2 a#101 acme/web; job m_1", "acme/web#7"},
 		{"still there, the job is another machine's", "m_1 a#101 acme/web; @70 m_2 a#205 acme/web; job m_2", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
