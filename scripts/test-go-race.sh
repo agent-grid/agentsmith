@@ -70,7 +70,7 @@ listed=$(go test -race $race_scope -list '^(Test|Fuzz|Example)' ./internal/serve
 patterns=$(printf '%s\n' "$listed" |
 	go run "$here/server-race-shards.go" "$here/server-race-weights.json" "$lane")
 # One filter per process below: a filter without a process would skip its tests.
-filters=$(printf '%s\n' "$patterns" | wc -l)
+filters=$(printf '%s\n' "$patterns" | grep -c . || :)
 if [ "$filters" -ne 2 ]; then
 	echo "the planner gave $((filters)) test filters for the 2 processes of lane $lane" >&2
 	exit 1
