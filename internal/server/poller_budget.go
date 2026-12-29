@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -611,9 +612,38 @@ func (b githubBudget) fastUsed(now time.Time) (used int) {
 }
 
 // queuePerRead is how many counted requests one fast read may make, so that
-// reads at intervalS stay within limit an hour. Runs with waiting jobs are
-// read first (queueCycle.run).
-func queuePerRead(limit, intervalS int) int { return max(8, limit*intervalS/3600) }
+// reads at the interval of set stay within limit an hour, less what is left for
+// the scaler (scalerReserve). Runs with waiting jobs are read first
+// (queueCycle.run).
+func (c pollCredential) queuePerRead(set api.Settings, limit int) int {
+	return max(8, (limit-scalerReserve(c, set.Scaler, limit))*c.queueIntervalS(set.QueueIntervalS)/3600)
+}
+
+// fastSpare is how many requests the reads of a hold may make now so that neither
+// the fast read nor a start has to wait for them: what stays of limit, the fast
+// read's own cap, and of what GitHub has left above floor, if from now on each
+// read, one every interval, makes perRead requests, and starts take half of what is
+// reserved for the scaler.
+func (b githubBudget) fastSpare(now time.Time, limit, floor, perRead int, interval time.Duration) int {
+	need := func(until time.Time) int {
+		return perRead*(int(until.Sub(now)/interval)+1) + limit/scalerAskPart/2
+	}
+	// A request counts for budgetWindow from its minute on. So the cap is nearest
+	// right before the requests of a minute expire, those of now or older ones.
+	spare, used := limit-need(now.Truncate(time.Minute).Add(budgetWindow)), 0
+	for _, minute := range slices.Backward(slices.Sorted(maps.Keys(b.FastMinutes))) {
+		until := time.Unix(minute, 0).Add(budgetWindow)
+		if !until.After(now) {
+			break
+		}
+		used += b.FastMinutes[minute]
+		spare = min(spare, limit-used-need(until))
+	}
+	if b.Remaining != nil && b.Reset.After(now) {
+		spare = min(spare, *b.Remaining-floor-need(b.Reset))
+	}
+	return spare
+}
 
 // fastPause is a pause of the fast queue read: GitHub asked to wait, its
 // remaining count is at floor or under, or the fast read's own cap, limit

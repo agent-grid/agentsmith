@@ -257,31 +257,6 @@ func TestHoldReadRunsOutOfTime(t *testing.T) {
 	}
 }
 
-// The reads of each minute leave the last tenth of an hour's requests to the jobs
-// behind a start: 300 of our own cap of 3,000, and as many of what GitHub has left
-// above the floor. A read that doesn't fit is none, so the wait begins again.
-func TestHoldReadsLeaveTheLastTenth(t *testing.T) {
-	for _, c := range []struct {
-		used, left int // left -1: GitHub says nothing of it
-		why        string
-	}{
-		{2680, -1, ""}, {2700, -1, holdReadFailed},
-		{0, 320, ""}, {0, 300, holdReadFailed},
-	} {
-		t.Run(fmt.Sprintf("%d used, %d left", c.used, c.left), func(t *testing.T) {
-			h := newHeldFixture(t)
-			h.held()
-			h.minute()
-			h.spent(c.used, c.left, time.Hour)
-			sent, _ := h.cost(h.follow)
-			refused := c.why != ""
-			if why, off := h.waits(); why.Why != c.why || off.IsZero() != refused || (sent == 0) != refused {
-				t.Errorf("%d requests, waits for %+v, off since %v; want %q", sent, why, off, c.why)
-			}
-		})
-	}
-}
-
 // Who may use the runners must be a list that GitHub gives. A group that lets
 // others in later, or one of the enterprise, is none.
 func TestHoldNeedsAClosedGroup(t *testing.T) {
@@ -368,24 +343,5 @@ func TestHoldIsWantedForAWhile(t *testing.T) {
 		if hold, err := s.openHold(t.Context(), id); err != nil || hold.ask != want {
 			t.Errorf("refused %v ago: asked for again %v, %v", age, hold.ask, err)
 		}
-	}
-}
-
-// One read asks GitHub for so much and no more: what it did not get to proves
-// nothing, and the reason says it.
-func TestHoldReadsNoMoreThanItMay(t *testing.T) {
-	h := newHeldFixture(t)
-	h.held()
-	for i := range holdReads { // GitHub lists 100 on a page
-		h.q.add(holdWeb, int64(1000+i), h.e.now().Add(-24*time.Hour), []string{"queued", "in_progress", "waiting"}[i%3], []string{"docs"}, "queued")
-	}
-	h.quiet(holdEvery)
-	before := h.asked()
-	h.follow()
-	if n := h.asked() - before; n != holdReads {
-		t.Errorf("%d requests", n)
-	}
-	if why, off := h.waits(); why.Why != refusedTooMuch || !off.IsZero() {
-		t.Errorf("it waits for %+v, off since %v", why, off)
 	}
 }

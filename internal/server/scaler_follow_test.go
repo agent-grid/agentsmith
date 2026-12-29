@@ -619,7 +619,7 @@ func TestScalerSettingsUnderAnAction(t *testing.T) {
 // Reproduce the server's renewal, including access to the watched repo.
 func (l *liveFixture) renewTestToken() {
 	l.t.Helper()
-	l.hub(func() { l.runs = &queueHub{runs: map[string][]*hubRun{}, remaining: 4200} })
+	l.hub(func() { l.runs = &queueHub{runs: map[string][]*hubRun{}, remaining: 5000} })
 	l.e.srv.renewAppToken(l.t.Context())
 	if _, ok, err := l.e.srv.scalerCredential(l.t.Context()); !ok || err != nil {
 		l.t.Fatalf("no App token: %v", err)
@@ -914,14 +914,15 @@ func (l *liveFixture) fastRead() {
 	}
 }
 
-// The queue read leaves requests for starts only while a start can be real.
+// The queue read leaves requests for starts and for the holds before stops only
+// while one of them can be real.
 func TestScalerReserve(t *testing.T) {
 	for _, c := range []struct {
-		starts bool
-		want   int
-	}{{true, 45}, {false, 50}} {
+		stops, starts bool
+		want          int
+	}{{true, true, 45}, {false, true, 45}, {true, false, 45}, {false, false, 50}} {
 		l := newLiveFixture(t)
-		l.live(true, c.starts)
+		l.live(c.stops, c.starts)
 		hub := l.polled()
 		for i := range 80 {
 			hub.add("acme/web", int64(1000+i), l.e.now(), "queued", selfHosted, "queued")
@@ -931,7 +932,7 @@ func TestScalerReserve(t *testing.T) {
 		before, _, _ := hub.counts()
 		l.fastRead()
 		if after, _, _ := hub.counts(); after-before != c.want {
-			t.Errorf("starts %v: the read made %d requests, want %d", c.starts, after-before, c.want)
+			t.Errorf("stops %v, starts %v: the read made %d requests, want %d", c.stops, c.starts, after-before, c.want)
 		}
 	}
 	login := pollCredential{Source: api.SourcePollToken}
@@ -1301,7 +1302,7 @@ func TestScalerHourlyJobReads(t *testing.T) {
 		}
 	}
 	for _, c := range []struct {
-		starts     bool
+		real       bool // starts and stops
 		used, left int
 		reset      time.Duration
 		want       int
@@ -1313,7 +1314,7 @@ func TestScalerHourlyJobReads(t *testing.T) {
 	} {
 		l.e.advance(2 * time.Hour)
 		srv.renewAppToken(t.Context()) // the last one is over
-		l.live(true, c.starts)
+		l.live(c.real, c.real)
 		l.spent(c.used, c.left, c.reset)
 		if n := ask(1); n != c.want {
 			t.Errorf("%+v: %d", c, n)
