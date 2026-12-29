@@ -191,7 +191,7 @@ func (s *Server) githubStatus(ctx context.Context) (api.GitHubStatus, error) {
 	}
 	watched := store.CanonicalJobRepos(settings.WatchedRepos)
 	status.WatchedRepos = len(watched)
-	if status.ChecksRefused, err = s.checksRefused(ctx, cred.BudgetKey, watched); err != nil {
+	if status.ChecksRefused, status.ChecksUnread, err = s.checksRefused(ctx, cred.BudgetKey, watched); err != nil {
 		return status, err
 	}
 	status.ConfirmPending = !s.Cfg.Demo && s.confirmPending()

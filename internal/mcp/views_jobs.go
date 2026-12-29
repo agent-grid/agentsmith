@@ -512,6 +512,8 @@ type AttentionItem struct {
 	// Ended: it is listed from old data that nobody is meant to renew, as GitHub
 	// was disconnected or no repository is watched any more.
 	Ended bool `json:"-"`
+	// Silent: it is only listed, as it is over for long or was dealt with.
+	Silent bool `json:"-"`
 }
 
 // Checked is one kind evaluated, with its data's freshness.

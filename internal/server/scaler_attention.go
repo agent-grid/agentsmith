@@ -586,6 +586,7 @@ func (s *Server) attentionScaler(ctx context.Context, now time.Time, fresh func(
 		if a.Code == jobNotTaken {
 			it.Subject.Repo = mcp.Clean(a.Repo)
 			it.Next = mcp.Next{Tool: "get_job", Args: map[string]string{"job_id": a.EventID}}
+			it.Silent = a.Severity != mcp.SeverityCritical || now.Sub(*a.Since) > notTakenLoud
 		}
 		if a.Code == "hands_off_wait" {
 			repo, labels, _ := strings.Cut(a.Requires, ": ")

@@ -2706,6 +2706,11 @@ export async function handle(method, path, body, mode) {
     if (SCENARIO === 'scalerbudget' || SCENARIO === 'scalerrecovered') {
       d.scaler_alerts = scalerStatus(state.cur.scaler, SCENARIO, state.cur.vm_limit, now).alerts;
     }
+    if (SCENARIO === 'nottaken') {
+      const gaveUp = (id, min, more) => ({ code: 'job_not_taken', severity: 'critical', event_id: String(id), job_id: id, repo: 'acme/web', since: iso(now - min * MIN), text: 'GitHub gave up on a job because no runner took it. Run it again.', ...more });
+      d.scaler_alerts = [gaveUp(41, 5), gaveUp(42, 90, { severity: 'warning', text: 'GitHub gave up on a job because no runner took it. Its run was started again since.' })];
+      Object.assign(d.github, { source: 'app', checks_refused: true, checks_unread: 3 });
+    }
     d.live_runners = liveRunners(q, mode, false);
     return withBurst(d, () => waitingPicture(scenarioData(mode), now).waiting);
   }

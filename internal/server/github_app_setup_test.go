@@ -2,12 +2,17 @@ package server
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/github"
 	"github.com/agent-grid/agentsmith/internal/store"
 	"github.com/agent-grid/agentsmith/internal/testutil"
 )
@@ -260,5 +265,43 @@ func TestPollTokenKeepsPollingUntilAppConfirmed(t *testing.T) {
 	e.mustStatus(http.StatusOK, "POST", "/api/ui/github/device/confirm", api.GitHubDeviceConfirm{FlowID: st.FlowID})
 	if got := source(); got != api.SourceApp {
 		t.Fatalf("after confirm: %s", got)
+	}
+}
+
+// What we ask an owner for is never what we warn about: the docs' table, the
+// link that is prefilled on the dashboard and the Overview's warning about jobs
+// that no runner took, against the permissions that are allowed.
+func TestAskedPermissionsAreAllowed(t *testing.T) {
+	read := func(path, pattern string) map[string]bool {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join("..", "..", filepath.FromSlash(path)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]bool{}
+		for _, m := range regexp.MustCompile(pattern).FindAllStringSubmatch(string(raw), -1) {
+			out[strings.ToLower(strings.ReplaceAll(m[1], " ", "_"))] = true
+		}
+		return out
+	}
+	docs := read("docs/github-app.md", `(?m)^\| ([A-Z][a-z ]+) \| [a-z]`)
+	docs["organization_self_hosted_runners"] = len(read("docs/github-app.md", `(Self-hosted runners): Read-only`)) == 1
+	if !maps.Equal(docs, readPermissions) {
+		t.Errorf("the docs ask for %v, allowed are %v", docs, readPermissions)
+	}
+	link := read("web/static/js/ghstate.js", `([a-z_]+): 'read'`)
+	warning := read("web/static/js/pages/overview.js", `needs ([A-Z][a-z]+): read`)
+	if len(link) < 3 || !warning["checks"] {
+		t.Fatalf("not found in the source: %v, %v", link, warning)
+	}
+	asked := map[string]string{}
+	for name := range link {
+		asked[name] = "read"
+	}
+	for name := range warning {
+		asked[name] = "read"
+	}
+	if extra := extraPermissions([]github.Installation{{Permissions: asked}}); extra != nil {
+		t.Errorf("asked for and warned about: %v", extra)
 	}
 }

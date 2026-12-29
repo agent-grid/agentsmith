@@ -129,7 +129,7 @@ var alarmRules = func() map[alarmCode]alarmRule {
 	// These warnings stay on the dashboard.
 	for _, code := range []string{mcp.KindMachineOffline, mcp.KindRunnerFailing, mcp.KindQueueRising, mcp.KindLoadHigh, mcp.KindAgentBehind, mcp.KindDiskFull,
 		mcp.KindGitHubSyncStale, mcp.KindQueueReadStale, mcp.KindRunUnread, mcp.KindQueueIncomplete, mcp.KindRepoExposed, mcp.KindMemoryPressure, mcp.KindJobsSlow,
-		mcp.KindObservedRunnerExposed, mcp.KindGitHubTokenSource, mcp.KindBurstCleanup, mcp.KindBurstClock, mcp.KindBurstBlind, newExclusion} {
+		mcp.KindObservedRunnerExposed, mcp.KindGitHubTokenSource, mcp.KindBurstCleanup, mcp.KindBurstClock, mcp.KindBurstBlind, newExclusion, jobNotTaken} {
 		t[alarmCode{code, warn}] = alarmRule{}
 	}
 	return t

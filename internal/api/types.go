@@ -1447,6 +1447,9 @@ type GitHubStatus struct {
 	// that no runner took"). Never for a passing error; false again after the
 	// first read that works. Computed on every read, for the dashboard.
 	ChecksRefused bool `json:"checks_refused,omitempty"`
+	// ChecksUnread, with ChecksRefused: the jobs of the last 24 hours that were
+	// cancelled while they waited and couldn't be checked for that.
+	ChecksUnread int `json:"checks_unread,omitempty"`
 }
 
 // GitHubRequests counts the server's own GitHub requests of the last 61 minutes

@@ -103,17 +103,17 @@ func TestJobNotTakenRefusedWarning(t *testing.T) {
 	got := runJS(t, cardHarness+`
 const ctx = { query: new URLSearchParams("window=24h"), params: {}, reload() {}, repaint() {}, setQuery() {} };
 const d = await ov.load(ctx);
-for (const g of [{}, { checks_refused: true, source: "app" }, { checks_refused: true, source: "app_token" }, { checks_refused: true, source: "poll_token" }]) {
+for (const g of [{}, { checks_refused: true, source: "app", checks_unread: 1 }, { checks_refused: true, source: "app_token" }, { checks_refused: true, source: "poll_token" }]) {
   const old = d.ov.github;
   d.ov.github = { ...old, configured: true, ...g };
   ctx.main = new Node("main");
   ov.view(ctx, d);
   d.ov.github = old;
-  console.log(ctx.main.textContent.match(/Can't tell when GitHub gives up on a job: (the GitHub App needs Checks: read|GitHub doesn't let the stored token read checks)/)?.[0] || "none");
+  console.log(ctx.main.textContent.match(/Can't tell when GitHub gives up on a job: (the GitHub App needs Checks: read|GitHub doesn't let the stored token read checks)/)?.[0] || "none", ctx.main.textContent.includes("1 job not checked"));
 }
 process.exit(0);`)
 	const text = "Can't tell when GitHub gives up on a job: "
-	if got != "none\n"+text+"the GitHub App needs Checks: read\n"+text+"the GitHub App needs Checks: read\n"+text+"GitHub doesn't let the stored token read checks" {
+	if got != "none false\n"+text+"the GitHub App needs Checks: read true\n"+text+"the GitHub App needs Checks: read false\n"+text+"GitHub doesn't let the stored token read checks false" {
 		t.Errorf("%q", got)
 	}
 }

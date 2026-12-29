@@ -1,7 +1,9 @@
 package server
 
 import (
+	"bytes"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -40,44 +42,60 @@ func notes(messages ...string) string {
 	return "[" + strings.Join(out, ",") + "]"
 }
 
-// notTakenEnv is a server beside a GitHub with one run, whose jobs were
-// cancelled while they waited.
+// notTakenEnv is a server beside a GitHub with one run in each repository, whose
+// jobs were cancelled while they waited.
 type notTakenEnv struct {
 	*testEnv
 	jobs      []github.Job
 	answer    map[int64]func(http.ResponseWriter) // what GitHub says of a job
 	requests  []string                            // the paths of the last cycle
 	remaining string
-	ended     string // the run's conclusion
-	recorded  string // GitHub's list of jobs, instead of jobs
-	hidden    bool   // the runs answer 404
+	attempt   int            // of the run; 0: the first
+	ended     string         // the run's conclusion
+	recorded  string         // GitHub's list of jobs, instead of jobs
+	other     map[int64]bool // the jobs of acme/api instead of acme/web
+	down      map[string]int // a repository of which everything answers with this
+	asking    func()         // called when a job's messages are asked for
 }
 
 func newNotTakenEnv(t *testing.T) *notTakenEnv {
-	e := &notTakenEnv{testEnv: newTestEnv(t), answer: map[int64]func(http.ResponseWriter){}, remaining: "4200", ended: "cancelled"}
+	e := &notTakenEnv{testEnv: newTestEnv(t), answer: map[int64]func(http.ResponseWriter){}, remaining: "4200", ended: "cancelled", other: map[int64]bool{}, down: map[string]int{}}
 	e.freeze()
 	e.watch("acme/web")
 	connectGitHub(t, e.st)
 	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-RateLimit-Remaining", e.remaining)
-		path := strings.TrimPrefix(r.URL.Path, "/repos/acme/web")
+		repo, run := "acme/web", int64(7)
+		if strings.HasPrefix(r.URL.Path, "/repos/acme/api") {
+			repo, run = "acme/api", 8
+		}
+		path := strings.TrimPrefix(r.URL.Path, "/repos/"+repo)
 		e.requests = append(e.requests, path)
+		if status := e.down[repo]; status != 0 {
+			w.WriteHeader(status)
+			return
+		}
 		switch path {
 		case "":
 			testJSON(t, w, github.Repo{DefaultBranch: "main"})
 		case "/actions/runs":
-			if e.hidden {
-				http.NotFound(w, r)
-				return
+			run := github.Run{ID: run, Name: "CI", Event: "push", Branch: "main", Created: e.now().Add(-time.Hour), Updated: e.now(), Status: "completed", Conclusion: e.ended, Attempt: max(e.attempt, 1)}
+			if e.attempt > 1 {
+				run.Status, run.Conclusion = "queued", ""
 			}
-			run := github.Run{ID: 7, Name: "CI", Event: "push", Branch: "main", Created: e.now().Add(-time.Hour), Updated: e.now(), Status: "completed", Conclusion: e.ended, Attempt: 1}
 			testJSON(t, w, map[string]any{"workflow_runs": []github.Run{run}, "total_count": 1})
-		case "/actions/runs/7/jobs":
+		case fmt.Sprintf("/actions/runs/%d/jobs", run):
 			if e.recorded != "" {
 				fmt.Fprint(w, e.recorded)
 				return
 			}
-			testJSON(t, w, map[string]any{"jobs": e.jobs, "total_count": len(e.jobs)})
+			jobs := []github.Job{}
+			for _, j := range e.jobs {
+				if e.other[j.ID] == (repo == "acme/api") {
+					jobs = append(jobs, j)
+				}
+			}
+			testJSON(t, w, map[string]any{"jobs": jobs, "total_count": len(jobs)})
 		case "/actions/runners":
 			testJSON(t, w, map[string]any{"runners": []any{}, "total_count": 0})
 		default:
@@ -86,6 +104,9 @@ func newNotTakenEnv(t *testing.T) *notTakenEnv {
 				t.Errorf("unexpected GitHub endpoint %q", r.URL.Path)
 				http.NotFound(w, r)
 				return
+			}
+			if e.asking != nil {
+				e.asking()
 			}
 			e.answer[id](w)
 		}
@@ -132,7 +153,7 @@ func (e *notTakenEnv) sync() []int64 {
 			asked = append(asked, id)
 		}
 	}
-	return asked
+	return slices.Compact(asked) // Go sends a request again when a kept connection breaks
 }
 
 func (e *notTakenEnv) wantAsked(when string, want ...int64) {
@@ -181,6 +202,7 @@ func TestJobNotTakenRecorded(t *testing.T) {
 // server that starts and stops no machines.
 func TestJobNotTaken(t *testing.T) {
 	e := newNotTakenEnv(t)
+	e.watch("acme/web", "acme/api")
 	e.job(1, time.Minute, notes(gaveUp))
 	e.job(2, 2*time.Minute, notes(replaced, "The operation was canceled."))
 	e.job(3, 3*time.Minute, notes(byHand))
@@ -194,6 +216,7 @@ func TestJobNotTaken(t *testing.T) {
 		e.job(int64(10+i), time.Minute, notes(gaveUp))
 		change(&e.jobs[len(e.jobs)-1])
 	}
+	e.other[12] = true // of another run, or job 1's would have been started again
 	e.wantTold("not read yet")
 	e.wantAsked("first sync", 1, 2, 3, 4)
 	e.wantTold("read", 1)
@@ -228,20 +251,16 @@ func TestJobNotTaken(t *testing.T) {
 	e.wantTold("a day after it ended")
 }
 
-// A failed read says nothing. It is tried again a few times, further and
-// further apart.
+// What can't be read says nothing. When that is the job's own fault it is tried
+// a few times, further and further apart.
 func TestJobNotTakenUnread(t *testing.T) {
 	e := newNotTakenEnv(t)
-	e.job(1, time.Minute, "")
-	e.fails(1, http.StatusBadGateway)
+	e.job(1, time.Minute, "null") // no list
 	e.wantAsked("first", 1)
-	for i, wait := range []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, time.Hour} {
+	for i, wait := range []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, 30 * time.Minute} {
 		e.advance(wait - time.Second)
 		e.wantAsked(fmt.Sprint("too early for ", i+2))
 		e.advance(time.Second)
-		if i == 1 {
-			e.says(1, "null") // no list: not read either
-		}
 		e.wantAsked(fmt.Sprint("try ", i+2), 1)
 	}
 	e.says(1, notes(gaveUp))
@@ -250,13 +269,80 @@ func TestJobNotTakenUnread(t *testing.T) {
 	e.wantTold("never read")
 
 	e.advance(time.Minute) // or GitHub's run would look unchanged
-	e.job(2, 0, "")
-	e.fails(2, http.StatusBadGateway)
+	e.job(2, 0, "null")
 	e.wantAsked("another job", 2)
 	e.says(2, notes(gaveUp))
 	e.advance(time.Minute)
 	e.wantAsked("its second try", 2)
 	e.wantTold("read at last", 2)
+}
+
+// A read that fails for another reason uses up no try, however long that lasts.
+// The pauses grow to half an hour, and the job is asked about until it is a day old.
+func TestJobNotTakenOutage(t *testing.T) {
+	cut := func(w http.ResponseWriter) {
+		if c, _, err := http.NewResponseController(w).Hijack(); err == nil {
+			c.Close()
+		}
+	}
+	for name, fail := range map[string]func(http.ResponseWriter){
+		"401": func(w http.ResponseWriter) { w.WriteHeader(http.StatusUnauthorized) }, "502": func(w http.ResponseWriter) { w.WriteHeader(http.StatusBadGateway) }, "network": cut,
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newNotTakenEnv(t)
+			e.job(1, 0, "")
+			e.answer[1] = fail
+			e.wantAsked("first", 1)
+			for i, wait := range []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, 30 * time.Minute, 30 * time.Minute, 30 * time.Minute, 30 * time.Minute} {
+				e.advance(wait - time.Second)
+				e.wantAsked(fmt.Sprint("too early for ", i+2))
+				e.advance(time.Second)
+				e.wantAsked(fmt.Sprint("try ", i+2), 1)
+				e.wantRefused("no lack of the permission", false)
+			}
+			e.advance(22 * time.Hour)
+			e.wantAsked("a day old")
+		})
+	}
+}
+
+// Many jobs behind a long sign-in failure: one request at a time for the
+// repository while it lasts, then at most five in a sync, until all are found.
+func TestJobNotTakenBacklog(t *testing.T) {
+	e := newNotTakenEnv(t)
+	for id := range int64(23) {
+		e.job(id+1, time.Duration(id+1)*time.Minute, "")
+		e.fails(id+1, http.StatusUnauthorized)
+	}
+	asked := 0
+	for minute := range 180 {
+		got := e.sync()
+		if asked += len(got); len(got) > 1 {
+			t.Fatalf("minute %d: asked for %v", minute, got)
+		}
+		if minute == 59 && asked != 5 {
+			t.Errorf("%d requests in the first hour, want 5", asked)
+		}
+		e.advance(time.Minute)
+	}
+	if asked != 9 { // and two in each hour after it
+		t.Errorf("%d requests in three hours, want 9", asked)
+	}
+	for id := range int64(23) {
+		e.says(id+1, notes(gaveUp))
+	}
+	if err := e.st.PutSecret(t.Context(), store.SecretGitHubToken, "asa_TESTOTHER"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []int{5, 5, 5, 5, 3, 0} {
+		if got := e.sync(); len(got) != want {
+			t.Errorf("asked for %v, want %d", got, want)
+		}
+		e.advance(time.Minute)
+	}
+	if got := e.told(); len(got) != 23 {
+		t.Errorf("told of %v", got)
+	}
 }
 
 // A credential that may not read the messages costs one request an hour, not
@@ -301,9 +387,9 @@ func TestJobNotTakenRefused(t *testing.T) {
 			t.Fatal(err)
 		}
 		e.wantRefused("not known of this one", false)
+		e.says(1, notes(gaveUp))
 		e.advance(2 * time.Minute)
-		e.job(2, 0, notes(gaveUp))
-		e.wantAsked("asked at once", 2)
+		e.wantAsked("asked at once", 1)
 		e.wantRefused("it may", false)
 	})
 }
@@ -340,17 +426,222 @@ func TestJobNotTakenNotRefused(t *testing.T) {
 		e.wantAsked("both", 1, 2)
 		e.wantRefused("others can be read", false)
 	})
-	t.Run("the repository can't be read either", func(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound} {
+		t.Run(fmt.Sprint("nothing of the repository can be read, ", status), func(t *testing.T) {
+			e := newNotTakenEnv(t)
+			e.job(1, time.Minute, "")
+			e.fails(1, http.StatusBadGateway)
+			e.wantAsked("first", 1)
+			e.down["acme/web"] = status
+			for range 8 {
+				e.advance(time.Hour)
+				e.wantAsked("it would say nothing about checks")
+				e.wantRefused("nor does it blame them", false)
+			}
+			delete(e.down, "acme/web")
+			e.says(1, notes(gaveUp))
+			e.advance(10 * time.Minute)
+			e.wantAsked("access is back", 1)
+			e.wantTold("found", 1)
+		})
+	}
+	t.Run("refused, then all of it, then back", func(t *testing.T) {
 		e := newNotTakenEnv(t)
-		e.job(1, time.Minute, "")
-		e.fails(1, http.StatusBadGateway)
-		e.wantAsked("first", 1)
-		e.fails(1, http.StatusNotFound)
-		e.hidden = true
+		e.job(1, 2*time.Minute, "")
+		e.job(2, time.Minute, "")
+		e.fails(2, http.StatusForbidden)
+		e.wantAsked("refused", 2)
+		e.wantRefused("refused", true)
+		e.down["acme/web"] = http.StatusForbidden
 		e.advance(time.Minute)
-		e.sync()
-		e.wantRefused("it says nothing about checks", false)
+		e.wantAsked("all of it")
+		delete(e.down, "acme/web")
+		e.says(1, notes(gaveUp))
+		e.advance(time.Minute)
+		e.wantAsked("back, long before the hour is over", 1)
+		e.wantRefused("a read worked", false)
 	})
+}
+
+// One sign-in, two repositories, and only one owner accepted the permission.
+func TestJobNotTakenTwoInstallations(t *testing.T) {
+	for _, status := range []int{http.StatusForbidden, http.StatusNotFound} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			e := newNotTakenEnv(t)
+			e.watch("acme/web", "acme/api")
+			e.job(2, 0, "")
+			e.other[2] = true
+			e.fails(2, status)
+			for hour := range int64(8) {
+				e.job(10+hour, 0, notes(replaced)) // acme/web's can be read, each hour
+				if got := e.sync(); !slices.Contains(got, 2) || !slices.Contains(got, 10+hour) {
+					t.Errorf("hour %d: asked for %v", hour, got)
+				}
+				e.wantRefused(fmt.Sprint("hour ", hour), true)
+				e.advance(61 * time.Minute)
+			}
+			e.says(2, notes(gaveUp))
+			e.wantAsked("accepted there too", 2)
+			e.wantRefused("both can be read", false)
+			e.wantTold("found", 2)
+		})
+	}
+}
+
+// State that can't be understood is as good as none, for the pages and the next
+// sync, which writes it anew.
+func TestJobNotTakenBrokenState(t *testing.T) {
+	for _, raw := range []string{`{"jobs":[]}`, `{"jobs":`, `null`, `[]`, `{"jobs":{"1":{"read":"x"}}}`, `{"jobs":{"x":{}}}`,
+		`{"jobs":{"1":{"tries":-9,"fails":-9,"next_at":"2999-01-01T00:00:00Z"}},"repos":{"acme/web":{"fails":-9,"next_at":"2999-01-01T00:00:00Z"}}}`} {
+		t.Run(raw, func(t *testing.T) {
+			e := newNotTakenEnv(t)
+			e.job(1, time.Minute, notes(gaveUp))
+			e.sync()
+			e.login()
+			if _, err := e.st.DB.Exec(`UPDATE state SET value_json=? WHERE key=?`, raw, notTakenKey); err != nil {
+				t.Fatal(err)
+			}
+			pages := func() {
+				t.Helper()
+				for _, p := range []string{"/api/ui/overview", "/api/ui/jobs"} {
+					e.mustStatus(http.StatusOK, "GET", p, nil)
+				}
+			}
+			pages()
+			e.advance(time.Minute)
+			e.wantAsked("asked again", 1)
+			e.wantTold("found again", 1)
+			pages()
+			e.advance(time.Minute)
+			e.wantAsked("and kept")
+		})
+	}
+	var log bytes.Buffer
+	e := newNotTakenEnv(t)
+	e.srv.Log = slog.New(slog.NewTextHandler(&log, nil))
+	if err := e.st.PutState(t.Context(), notTakenKey, "asa_TESTTOKEN"); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		e.told()
+		e.sync()
+	}
+	if got := log.String(); strings.Count(got, "could not be read, so they are asked about again") != 1 || strings.Contains(got, "asa_TESTTOKEN") {
+		t.Errorf("log %q", got)
+	}
+}
+
+func TestJobNotTakenUnwatched(t *testing.T) {
+	e := newNotTakenEnv(t)
+	e.job(1, time.Minute, notes(gaveUp))
+	e.sync()
+	e.watch("acme/api")
+	e.wantTold("not watched")
+	e.watch("Acme/Web")
+	e.wantTold("watched again", 1)
+}
+
+// GitHub can leave out when a job ended. Its creation counts then.
+func TestJobNotTakenWithoutEnd(t *testing.T) {
+	e := newNotTakenEnv(t)
+	e.job(1, time.Minute, notes(gaveUp))
+	e.jobs[0].Completed = nil
+	e.wantAsked("first", 1)
+	alerts, err := e.srv.scalerAlerts(t.Context(), e.now())
+	if err != nil || len(alerts) != 1 || !alerts[0].Since.Equal(e.jobs[0].Created) {
+		t.Errorf("%+v, %v", alerts, err)
+	}
+}
+
+// The queue read that comes due while these requests are made runs between them.
+func TestJobNotTakenLetsTheQueueReadIn(t *testing.T) {
+	e := newNotTakenEnv(t)
+	for id := range int64(3) {
+		e.job(id+1, time.Duration(id+1)*time.Minute, notes(replaced))
+	}
+	due := false
+	e.asking = func() {
+		if !due {
+			due, e.srv.jobs.queueStart = true, time.Now().Add(-time.Hour)
+		}
+	}
+	e.wantAsked("all", 1, 2, 3)
+	first := slices.Index(e.requests, "/check-runs/1/annotations")
+	if second := slices.Index(e.requests, "/check-runs/2/annotations"); !slices.Contains(e.requests[first:second], "/actions/runs") {
+		t.Errorf("no queue read between them: %q", e.requests)
+	}
+}
+
+// One job that can't be read is no failure of the sync.
+func TestJobNotTakenOwnFaultIsNoSyncFailure(t *testing.T) {
+	for name, fail := range map[string]func(*notTakenEnv){
+		"404 after others were read": func(e *notTakenEnv) { e.fails(2, http.StatusNotFound) },
+		"410":                        func(e *notTakenEnv) { e.fails(2, http.StatusGone) },
+		"no list":                    func(e *notTakenEnv) { e.says(2, "{}") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newNotTakenEnv(t)
+			e.job(1, time.Minute, notes(replaced))
+			e.job(2, 2*time.Minute, "")
+			fail(e)
+			for range 7 {
+				e.sync()
+				if st, err := e.st.JobGitHubStatus(t.Context()); err != nil || st.LastError != "" {
+					t.Errorf("%q, %v", st.LastError, err)
+				}
+				e.wantRefused("nor a lack of the permission", false)
+				e.advance(31 * time.Minute)
+			}
+			e.wantAsked("after five tries")
+		})
+	}
+}
+
+// The warning says how many jobs couldn't be checked.
+func TestJobNotTakenUnreadCount(t *testing.T) {
+	e := newNotTakenEnv(t)
+	e.watch("acme/web", "acme/api")
+	for id := range int64(3) {
+		e.job(id+1, time.Duration(id+1)*time.Minute, "")
+		e.fails(id+1, http.StatusForbidden)
+	}
+	e.job(4, 0, notes(replaced)) // of the other repository, where nothing is refused
+	e.job(5, 0, "")
+	e.fails(5, http.StatusBadGateway)
+	e.other[4], e.other[5] = true, true
+	e.sync()
+	if st, err := e.srv.githubStatus(t.Context()); err != nil || !st.ChecksRefused || st.ChecksUnread != 3 {
+		t.Errorf("%v %d, %v", st.ChecksRefused, st.ChecksUnread, err)
+	}
+	e.advance(25 * time.Hour)
+	if st, err := e.srv.githubStatus(t.Context()); err != nil || !st.ChecksRefused || st.ChecksUnread != 0 {
+		t.Errorf("a day later: %v %d, %v", st.ChecksRefused, st.ChecksUnread, err)
+	}
+}
+
+// Fewer reads as the hourly budget fills, none once it is used up.
+func TestJobNotTakenHourlyBudget(t *testing.T) {
+	for used, want := range map[int]int{0: 5, 300: 2, 394: 0} {
+		t.Run(fmt.Sprint(used), func(t *testing.T) {
+			e := newNotTakenEnv(t)
+			e.srv.jobs.requestLimit = 400
+			for id := range int64(7) {
+				e.job(id+1, time.Duration(id+1)*time.Minute, notes(replaced))
+			}
+			if err := e.st.PutState(t.Context(), budgetKey("asa_TESTPOLL"), githubBudget{Minutes: map[int64]int{e.now().Truncate(time.Minute).Unix(): used}}); err != nil {
+				t.Fatal(err)
+			}
+			if got := e.sync(); len(got) != want {
+				t.Errorf("asked for %v, want %d", got, want)
+			}
+		})
+	}
+}
+
+// again starts the run again: a newer attempt that queues.
+func (e *notTakenEnv) again(id int64) {
+	e.attempt = 2
+	e.jobs = append(e.jobs, github.Job{ID: id, Attempt: 2, Name: "test", Status: "queued", Created: e.now(), Labels: []string{"linux"}})
 }
 
 func (e *notTakenEnv) wantRefused(when string, want bool) {
@@ -368,8 +659,8 @@ func TestJobNotTakenThrottled(t *testing.T) {
 	}
 	e.fails(1, http.StatusForbidden, "Retry-After", "60")
 	e.wantAsked("throttled", 1)
-	st, err := e.srv.notTaken(t.Context())
-	if err != nil || len(st.Jobs)+len(st.Refused) != 0 {
+	st, _, err := e.srv.notTaken(t.Context())
+	if err != nil || len(st.Jobs)+len(st.Repos) != 0 {
 		t.Errorf("%+v, %v", st, err)
 	}
 	e.says(1, notes(gaveUp))

@@ -375,7 +375,7 @@ function attentionItems(d, machines, details, ls) {
     });
   }
   if (g.configured && g.checks_refused) {
-    items.push({ kind: 'warn', key: 'github-checks',
+    items.push({ kind: 'warn', key: 'github-checks', meta: g.checks_unread ? `${g.checks_unread} job${g.checks_unread > 1 ? 's' : ''} not checked` : null,
       what: `Can't tell when GitHub gives up on a job: ${g.source === 'poll_token' ? "GitHub doesn't let the stored token read checks" : 'the GitHub App needs Checks: read'}` });
   }
   return items;
