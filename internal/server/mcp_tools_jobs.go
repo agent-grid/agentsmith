@@ -325,7 +325,7 @@ func (s *Server) toolListJobs(ctx context.Context, raw json.RawMessage) (any, in
 	q := store.JobQuery{Repo: a.Repo, Repos: repos, Workflow: a.Workflow, Name: a.Name, Branch: a.Branch, Status: a.Status,
 		Conclusion: a.Conclusion, RanOn: a.RanOn, To: now, LetGo: true}
 	at := s.mcpNow()
-	out := mcp.JobList{AsOf: mcp.Time(at), Items: []mcp.JobRow{}}
+	out := mcp.JobList{AsOf: mcp.Time(at), Items: []mcp.JobListRow{}}
 	if a.Since != "" {
 		since, err := parseISO("since", a.Since)
 		if err != nil {
@@ -376,6 +376,7 @@ func (s *Server) toolListJobs(ctx context.Context, raw json.RawMessage) (any, in
 	// Resume[i] continues at Items[i], so a page over 64 KiB can be cut
 	// short with the right next_cursor (JobList.Cut).
 	out.Resume = []string{""}
+	size := 0
 	for i, r := range records {
 		if i == limit {
 			out.NextCursor = jobCursor(records[i-1])
@@ -384,11 +385,42 @@ func (s *Server) toolListJobs(ctx context.Context, raw json.RawMessage) (any, in
 		if i > 0 {
 			out.Resume = append(out.Resume, jobCursor(records[i-1]))
 		}
-		row := jobRow(r.Job, at)
+		row := mcp.JobListRow{JobRow: jobRow(r.Job, at)}
 		row.ForkPR = r.ForkPR
+		if store.JobNotStarted(r.Status) && !r.LabelsUnread {
+			row.Labels, row.MoreLabels = listedLabels(r.Labels)
+		}
 		out.Items = append(out.Items, row)
+		// A result has its rows twice. Once they can't fit, the page is cut
+		// whatever follows: leave the rest out, as each cut encodes the page
+		// again and 100 jobs with long labels are megabytes.
+		b, err := json.Marshal(row)
+		if err != nil {
+			return nil, 0, err
+		}
+		if size += len(b); size > mcp.MaxResult/2 && i+1 < len(records) {
+			out.NextCursor = jobCursor(r)
+			break
+		}
 	}
 	return &out, len(out.Items), nil
+}
+
+// listedLabels is a job's labels as get_job gives them, and how many
+// different ones that leaves out (over the cap, or with nothing to show).
+// Labels that are the same once cleaned are one label.
+// Empty means that the job names none: when none of its labels can be shown,
+// labels is nil.
+func listedLabels(in []string) (labels []string, more int) {
+	labels = cleanLabels(in)
+	if len(in) == 0 {
+		labels = []string{}
+	}
+	asked := map[string]bool{}
+	for _, l := range in {
+		asked[cmp.Or(mcp.Clean(l), l)] = true // nothing left of it: it counts as it came
+	}
+	return labels, len(asked) - len(labels)
 }
 
 func (s *Server) toolGetJob(ctx context.Context, raw json.RawMessage) (any, int, error) {

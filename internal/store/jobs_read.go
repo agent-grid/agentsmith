@@ -80,6 +80,9 @@ type JobRecord struct {
 	// than ConfirmedAt when its unchanged run confirmed it without a request
 	// (ConfirmUnchangedRunJobs). nil: never read.
 	JobsReadAt *time.Time
+	// LabelsUnread: GitHub's answer for the job had no labels field, so an
+	// empty Labels does not mean that the job names none.
+	LabelsUnread bool
 }
 
 // QueryJobs lists jobs. A Provider filter other than the fleet, and a RanOn
@@ -674,6 +677,9 @@ func scanJob(rows *sql.Rows, rules []api.ProviderRule, fresh freshness) (JobReco
 		job.MachineName = "other"
 	}
 	err = json.Unmarshal([]byte(labels), &job.Labels)
+	if err == nil && job.Labels == nil {
+		job.Labels, job.LabelsUnread = []string{}, true
+	}
 	job.Provider = provider.Classify(job.RanOn, job.Labels, job.RunnerName, job.RunnerGroup, rules)
 	job.AskedOwn = job.NeverStarted() && provider.MayAskOwn(job.Labels, job.RunnerGroup, rules)
 	if job.Provider == api.ProviderOwnNoAgent {

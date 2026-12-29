@@ -647,6 +647,18 @@ type JobRow struct {
 	Copied bool `json:"copied,omitempty"`
 }
 
+// JobListRow is one job of list_jobs. The other tools' rows have no labels:
+// get_job gives them beside its row.
+type JobListRow struct {
+	JobRow
+	// Labels are those of a job that has not started: empty when it names
+	// none (only a runner group), nil when it has started or they are not
+	// known. Nil is left out of the JSON, empty is not.
+	Labels []string `json:"labels,omitzero"`
+	// MoreLabels counts the job's labels that Labels does not have.
+	MoreLabels int `json:"more_labels,omitempty"`
+}
+
 // MachineDetail is get_machine's result.
 type MachineDetail struct {
 	JobsFrozenSince string       `json:"jobs_frozen_since,omitempty"` // first: see jobsFrozenSchema
@@ -945,6 +957,19 @@ var JobRowSchema = Obj(map[string]Schema{
 	"copied": Bool("A re-run copy: GitHub copied this finished job into a later attempt of its run; it did not run again " +
 		"and no statistic counts it."),
 }, "id", "repo", "workflow", "name", "status", "created_at")
+
+// jobListRowSchema is one job of list_jobs.
+var jobListRowSchema = func() Schema {
+	props := map[string]Schema{
+		"labels": Arr(Untrusted(""), "On a job that has not started: the labels a runner needs to take it, at most 32, as get_job gives them. "+
+			"[]: it names none, only a runner group, so any machine may be asked for. Absent on a job that has not started: not known. Absent on every other job: see get_job."),
+		"more_labels": Int("The job's labels left out of labels: that list is not complete. Absent when none is."),
+	}
+	for k, v := range JobRowSchema["properties"].(map[string]any) {
+		props[k] = v.(Schema)
+	}
+	return Obj(props, "id", "repo", "workflow", "name", "status", "created_at")
+}()
 
 // MachineDetailSchema is get_machine's outputSchema.
 var MachineDetailSchema = Obj(map[string]Schema{

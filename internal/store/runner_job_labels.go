@@ -30,7 +30,7 @@ func (s *Store) RunnerJobLabels(ctx context.Context, machines []string, since ti
 	}
 	rows, err := s.DB.QueryContext(ctx, `SELECT DISTINCT j.machine_id, COALESCE(j.runner_id, 0), j.runner_name, j.repo, j.labels_json
 		FROM json_each(?) m CROSS JOIN jobs j INDEXED BY jobs_by_machine ON j.machine_id = m.value
-		WHERE j.started_at >= ? AND j.labels_json <> '[]' AND `+countedJob("j."), string(ids), Unix(since))
+		WHERE j.started_at >= ? AND j.labels_json NOT IN ('[]', 'null') AND `+countedJob("j."), string(ids), Unix(since))
 	if err != nil {
 		return nil, err
 	}

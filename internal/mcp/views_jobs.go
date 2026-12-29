@@ -31,14 +31,14 @@ func DecPtr(f *float64) *Dec {
 
 // JobList is list_jobs's result.
 type JobList struct {
-	JobsFrozenSince string   `json:"jobs_frozen_since,omitempty"` // first: see jobsFrozenSchema
-	AsOf            Time     `json:"as_of"`
-	Window          string   `json:"window,omitempty"`
-	Since           Time     `json:"since"`
-	Until           Time     `json:"until"`
-	Items           []JobRow `json:"items"`
-	NextCursor      string   `json:"next_cursor,omitempty"`
-	OpenJobs        OpenJobs `json:"open_jobs"`
+	JobsFrozenSince string       `json:"jobs_frozen_since,omitempty"` // first: see jobsFrozenSchema
+	AsOf            Time         `json:"as_of"`
+	Window          string       `json:"window,omitempty"`
+	Since           Time         `json:"since"`
+	Until           Time         `json:"until"`
+	Items           []JobListRow `json:"items"`
+	NextCursor      string       `json:"next_cursor,omitempty"`
+	OpenJobs        OpenJobs     `json:"open_jobs"`
 	// Resume[i] is the cursor whose page starts at Items[i] (i ≥ 1).
 	Resume []string `json:"-"`
 }
@@ -625,7 +625,7 @@ func secs(desc string) Schema { return Int(desc + " Seconds.") }
 var JobListSchema = Obj(map[string]Schema{
 	"jobs_frozen_since": jobsFrozenSchema,
 	"as_of":             asOfSchema, "window": Str(""), "since": timeS(""), "until": timeS(""),
-	"items": Arr(JobRowSchema, "Newest first by created_at."), "next_cursor": Str("Pass as cursor for the next page."),
+	"items": Arr(jobListRowSchema, "Newest first by created_at."), "next_cursor": Str("Pass as cursor for the next page."),
 	"open_jobs": openJobsSchema,
 }, "as_of", "since", "until", "items", "open_jobs")
 
