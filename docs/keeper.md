@@ -168,7 +168,7 @@ One line when something begins, one when it is over.
 | `not_listed`, `still_held` | something is held that is not in the list | `agentsmith keeper check --online` names the hold or the runner; put its machine back into the list |
 | `held_alone` | a machine is held and no hold explains it | nothing at first: it is released after 20 minutes, when Azure said for at least a minute that it is running or deallocated. One that is stopped but not deallocated waits for ever: start or deallocate it. After 25 minutes the outside alarm hears nothing more, whatever changed in the list meanwhile |
 | `cloud_not_read` | the same, but Azure can't be read | look at the Azure sign-in |
-| `held_enough`, `hold_old` | a hold waits for its turn, or came too late | nothing |
+| `held_enough`, `hold_old` | a hold waits for its turn, or came too late | nothing. If `held_enough` comes again and again, set the same `max_held` here and in the dashboard's scaler settings |
 | `shutdown_unfit` | a VM has no daily shutdown in UTC, or it is off, or something else in its schedule doesn't fit: its target, its task, its time or a second recurrence | see what Azure has now; a save that is still under way settles by itself. Otherwise set it right there, in one edit: daily, UTC, on, at a time some hours ahead. The next try comes within minutes. The keeper may go on running, because it never writes one that doesn't fit |
 | `shutdown_failed`, `write_failed` | a change was not confirmed; it is tried again | look when it stays |
 | `list_refused` | the list can't be used, nothing is changed | `agentsmith keeper check` says why |

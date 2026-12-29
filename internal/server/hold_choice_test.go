@@ -144,7 +144,7 @@ func TestNoHoldBeforeShutdown(t *testing.T) {
 	for name, c := range map[string]struct {
 		lead int
 		at   func(h *heldFixture) // a minute before the decision
-		want string // "" when a hold is asked for
+		want string               // "" when a hold is asked for
 	}{
 		"59 minutes left": {3600, func(h *heldFixture) { h.renew(60) }, guardShort},
 		"62 minutes left": {3600, func(h *heldFixture) { h.renew(63) }, ""},
