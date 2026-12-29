@@ -22,6 +22,13 @@ const PROBLEM = {
   unreachable: 'The server can\'t reach Telegram.',
   unclear: 'Telegram\'s answer confirmed nothing. Try again.',
 };
+const LATE = { // api.AlarmStatus.look_problem
+  alerts: 'The server can\'t read its alerts. Its log says why.',
+  machines: 'The server can\'t read the alerts about starting and stopping machines. Its log says why. The others are sent.',
+  store: 'The server can\'t read or write its database, so it sends nothing. Its log says why.',
+  none: 'The server hasn\'t looked at its alerts. Restart it if this stays.',
+};
+const CHECK_OLD_MS = 30 * 60000; // it runs every 10 minutes
 const why = code => PROBLEM[code] || PROBLEM.unclear;
 
 const MISSING = { // next to do
@@ -35,9 +42,10 @@ export function alarmsCard(ctx) {
   const body = h('div', null, h('div', { class: 'muted' }, 'Loading…'));
   const msg = h('div', { class: 'msg', role: 'status', 'aria-live': 'polite', id: 'alarms-said' });
   const say = (kind, text) => { msg.className = `msg ${kind}`; msg.textContent = text; };
-  let busy = false, st = null, timer = null, replacing = false, drawn = '';
+  let busy = false, st = null, timer = null, replacing = false, unread = false, drawn = '';
 
   // act runs one request, whose answer is the new state, and says how it went.
+  // It is true once that is drawn.
   async function act(said, run, doing = 'Asking Telegram…') {
     if (busy) return;
     busy = true;
@@ -56,7 +64,10 @@ export function alarmsCard(ctx) {
       busy = false;
     }
     draw();
+    return true;
   }
+  // The switch that was pressed is gone, so the other one takes the focus.
+  const flip = async (to, ...a) => { if (await act(...a)) body.querySelector(to)?.focus(); };
   const button = (id, label, onclick, primary) => h('button', { class: primary ? 'btn primary' : 'btn', type: 'button', id, onclick }, label);
   const step = (n, title, done, ...inside) => h('li', { class: done ? 'gh-step done' : 'gh-step' },
     h('span', { class: 'gh-step-n', 'aria-hidden': 'true' }, String(n)),
@@ -123,35 +134,44 @@ export function alarmsCard(ctx) {
 
   // sent: messages can go out now, though the last one may have failed.
   const sent = () => !['token', 'group', 'check'].includes(st.missing);
-  const head = () => (!st.enabled ? 'No alarms are sent yet.' : sent() ? 'Alarms are on.' : 'Alarms are on, but can\'t be sent now.');
+  const head = () => (!st.enabled ? (st.missing === 'enable' ? 'Alarms are off.' : 'No alarms are sent yet.') : sent() ? 'Alarms are on.' : 'Alarms are on, but can\'t be sent now.');
+  // late: what is wrong with alarms that are on and could be sent.
+  const late = id => (!st.enabled ? null : st.look_problem ? h('div', { class: 'msg err', id }, `Alarms may be missing. ${LATE[st.look_problem] || LATE.none} ${st.last_look_at ? `The last whole look was ${clockOrStamp(st.last_look_at)}.` : 'No look was whole yet.'}`)
+    : sent() && st.last_failure ? h('div', { class: 'msg err', id }, 'The last message wasn\'t confirmed. Step 3 says why.') : null);
 
   function switchStep() {
     if (!st.enabled && !['enable', ''].includes(st.missing)) return step(4, 'Alarms', false);
     if (!st.enabled) {
-      return step(4, 'Alarms', false, note('What needs you now comes with sound, again every hour, and once more when it is over. What is only good to know comes once, without sound. Alarms that are open already come as one message.'),
-        h('div', { class: 'row' }, button('alarms-on', 'Switch alarms on', () => act(() => ['ok', 'Alarms are on. The first look comes within a minute.'], () => api.patchAlarms({ enabled: true })), true)));
+      return step(4, 'Alarms', false, note('What needs you now comes with sound, again every hour, and once more when it is over. A lost job comes once. What is only good to know comes once, without sound. Alarms that are open already come as one message.'),
+        h('div', { class: 'row' }, button('alarms-on', 'Switch alarms on', () => flip('#alarms-off', () => ['ok', 'Alarms are on.'], () => api.patchAlarms({ enabled: true })), true)));
     }
-    return step(4, 'Alarms', sent(), note(`${st.open || 'None'} open${st.waiting ? `, ${st.waiting} not confirmed yet: tried again every minute` : ''}. ${st.last_look_at ? `Last look ${clockOrStamp(st.last_look_at)}.` : 'The first look comes a few minutes after the server\'s start.'}`),
-      h('div', { class: 'row' }, button('alarms-off', 'Switch alarms off', e => act(() => ['', 'Alarms are off.'], async () => (await confirmPassword({ ctx, opener: e.currentTarget, danger: true, confirmLabel: 'Switch off',
+    const bad = late('alarms-late-step');
+    return step(4, 'Alarms', sent() && !bad, bad, note(`${st.open || 'None'} open${st.waiting ? `, ${st.waiting} not confirmed yet: tried again every minute` : ''}. ${st.last_look_at ? `Last look ${clockOrStamp(st.last_look_at)}.` : 'The first look comes within a few minutes.'}`),
+      h('div', { class: 'row' }, button('alarms-off', 'Switch alarms off', e => flip('#alarms-on', () => ['', 'Alarms are off.'], async () => (await confirmPassword({ ctx, opener: e.currentTarget, danger: true, confirmLabel: 'Switch off',
         detail: 'Nobody is told of an alarm any more, nor that an open one is over.', why: 'Asked again so that nobody at a signed-in browser can silence the alarms.', action: password => api.patchAlarms({ enabled: false, password }) }))?.value, ''))));
   }
 
   // The names have fields to type in, so they are drawn anew only after a save.
   const names = h('details', { id: 'alarms-names' });
   function drawNames() {
-    const fields = (st.machines || []).map(m => [m, h('input', { type: 'text', maxlength: '20', id: `alarms-name-${m.id}`, value: m.custom ? m.short : '', placeholder: m.short, autocomplete: 'off', spellcheck: 'false' })]);
+    const fields = (st.machines || []).map(m => [m, h('input', { type: 'text', maxlength: '20', id: `alarms-name-${m.id}`, value: m.custom ? m.short : '', placeholder: m.default || m.short, autocomplete: 'off', spellcheck: 'false' })]);
     const said = h('div', { class: 'msg', role: 'status', id: 'alarms-names-said' });
     const form = h('form', { novalidate: true }, note('A name has at most 20 characters. Empty: the start of the machine\'s own name.'),
       ...fields.map(([m, field]) => h('div', { class: 'field' }, h('label', { for: `alarms-name-${m.id}` }, m.name), field)),
       h('div', { class: 'row' }, h('button', { class: 'btn', type: 'submit', id: 'alarms-names-save' }, 'Save names')), said);
     form.addEventListener('submit', async e => {
       e.preventDefault();
+      // Only what was changed here: another tab may have named the others.
+      const changed = fields.filter(([m, field]) => field.value.trim() !== (m.custom ? m.short : ''));
+      if (!changed.length) { said.className = 'msg'; said.textContent = 'Nothing was changed.'; return; }
       try {
-        st = await api.patchAlarms({ names: Object.fromEntries(fields.map(([m, field]) => [m.id, field.value])) });
+        st = await api.patchAlarms({ names: Object.fromEntries(changed.map(([m, field]) => [m.id, field.value])) });
+        const left = changed.filter(([m]) => !(st.machines || []).some(x => x.id === m.id)).map(([m]) => m.name);
+        const text = [changed.length > left.length ? 'Saved.' : '', left.length ? `Not saved, because the machine was removed: ${left.join(', ')}.` : ''].filter(Boolean).join(' ');
         drawNames();
-        const now = names.querySelector('#alarms-names-said');
-        now.className = 'msg ok';
-        now.textContent = 'Saved.';
+        const now = names.querySelector('#alarms-names-said') || msg;
+        now.className = left.length ? 'msg err' : 'msg ok';
+        now.textContent = text;
       } catch (err) {
         said.className = 'msg err';
         said.textContent = err.message;
@@ -166,7 +186,8 @@ export function alarmsCard(ctx) {
     const c = st.last_check;
     if (st.missing === 'token' || st.missing === 'group') return null;
     if (!c) return note('Not checked yet. That happens within a minute, or once a pause that Telegram asked for is over.');
-    return h('div', { class: c.problem ? 'msg err' : 'gh-step-note', id: 'alarms-check' }, `Last check ${clockOrStamp(c.at)}: `, c.problem ? why(c.problem) : 'the bot is in the group and may write.');
+    const old = Date.now() - Date.parse(c.at) > CHECK_OLD_MS;
+    return h('div', { class: c.problem || old ? 'msg err' : 'gh-step-note', id: 'alarms-check' }, `Last check ${clockOrStamp(c.at)}: `, c.problem ? why(c.problem) : 'the bot is in the group and may write.', old ? ' None since, though one is due every 10 minutes. Look at the server\'s log.' : '');
   }
 
   function draw() {
@@ -177,7 +198,7 @@ export function alarmsCard(ctx) {
       body.replaceChildren(h('div', { class: 'muted' }, 'A demo or development server sends nothing to Telegram.'));
       return;
     }
-    body.replaceChildren(h('p', { class: 'alarms-not-yet', id: 'alarms-not-yet' }, h('strong', null, head()), ' A sign of life through a second service comes in a later version. Until then nothing tells you when AgentSmith itself is down, so keep watching the dashboard.'),
+    body.replaceChildren(h('div', { class: 'alarms-not-yet', id: 'alarms-not-yet' }, h('strong', null, head()), ' A sign of life through a second service comes in a later version. Until then nothing tells you when AgentSmith itself is down, so keep watching the dashboard.', late('alarms-late')),
       h('p', { class: 'panel-lead', id: 'alarms-next' }, MISSING[st.missing === 'check' && !st.last_check ? 'unchecked' : st.missing === 'test' && st.last_failure ? 'untold' : st.missing] ?? ''), h('ol', { class: 'gh-steps' }, botStep(), groupStep(), testStep(), switchStep()), checkLine() || '');
     if (had) body.querySelector(`#${had}`)?.focus();
     again();
@@ -201,8 +222,13 @@ export function alarmsCard(ctx) {
     try {
       const was = st;
       st = await api.alarms();
+      if (unread) say('', '');
+      unread = false;
       if (was.setup?.link && !st.setup?.link) say(...searchEnded(was));
-    } catch { /* the next look tells */ }
+    } catch {
+      unread = true;
+      say('err', 'The state of the alarms can\'t be read now, so what is shown here may be old.');
+    }
     // Nothing new: leave the button under the pointer alone.
     if (JSON.stringify(st) === drawn) { again(); return; }
     draw();

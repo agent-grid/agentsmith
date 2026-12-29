@@ -14,7 +14,7 @@ const now = new Date().toISOString();
 st = { available: true, missing: "token" };
 const sent = [];
 await open();
-const say = what => console.log(what + ": " + [text(id("alarms-next")), text(id("alarms-said")), text(id("alarms-not-yet")).startsWith("No alarms are sent yet.") && /second service comes in a later version/.test(text(id("alarms-not-yet")))].join(" | "));
+const say = what => console.log(what + ": " + [text(id("alarms-next")), text(id("alarms-said")), /^(No alarms are sent yet|Alarms are off)\./.test(text(id("alarms-not-yet"))) && /second service comes in a later version/.test(text(id("alarms-not-yet")))].join(" | "));
 say("start");
 api.setAlarmToken = async t => { sent.push(t); throw new Error("Telegram doesn't know this token."); };
 const paste = async () => { id("alarms-token").value = "FAKE"; fire(find(el, n => n.tag === "form"), "submit"); const left = id("alarms-token")?.value; await tick(5); return left; };
@@ -107,6 +107,7 @@ func TestAlarmsCardUnconfirmed(t *testing.T) {
 	got := runConnectJS(t, confirmDOM+alarmsDOM+`
 process.env.TZ = "Asia/Kolkata";
 const at = new Date(); at.setHours(9, 5, 0, 0);
+Date.now = () => at.getTime() + 60000;
 const show = async (what, x) => {
   st = { available: true, missing: "check", bot: "fake_bot", group: "CI", last_sent_at: at, ...x };
   await open();
@@ -116,6 +117,9 @@ const show = async (what, x) => {
 await show("fine", { missing: "", last_check: { at, problem: "" } });
 await show("new token", {});
 await show("removed", { last_check: { at, problem: "group" } });
+Date.now = () => at.getTime() + 31 * 60000;
+await show("old", { missing: "", last_check: { at, problem: "" } });
+Date.now = () => at.getTime() + 60000;
 await show("moved", { missing: "test", last_sent_at: undefined, last_check: { at, problem: "" }, moved_at: at, public: true });
 console.log(text(id("alarms-moved")));
 console.log(text(id("alarms-public")));
@@ -126,6 +130,7 @@ console.log(text(el).includes("until 09:05 UTC+5:30.") + " " + text(el).includes
 	want := `fine: true | false | true | gh-step-note Last check 09:05 UTC+5:30: the bot is in the group and may write.
 new token: false | true | false | none
 removed: false | true | false | msg err Last check 09:05 UTC+5:30: The bot isn't in the group any more, or may not write there. Add it to a group again.
+old: true | false | true | msg err Last check 09:05 UTC+5:30: the bot is in the group and may write. None since, though one is due every 10 minutes. Look at the server's log.
 moved: true | false | false | gh-step-note Last check 09:05 UTC+5:30: the bot is in the group and may write.
 The group became a supergroup (09:05 UTC+5:30), so Telegram gave it a new ID. AgentSmith uses the new one.
 This group is public: anyone can find it and read the alarms. Make it private in Telegram, or choose another group.
@@ -169,7 +174,7 @@ await show("days later", { setup: { expires_at: at, problem: "expired" } });
 	want := `fine: done,done,done,done | Alarms go to the group.
 token refused: open,open,open,open | The group isn't confirmed. The last check below says why. | Telegram doesn't accept the token of @fake_bot any more. Paste a new one.
 connected: false
-later test failed: done,done,open,done | The last message wasn't confirmed. | Last message, not confirmed: Telegram refused the message, though the bot is in the group and may write. Try again later, or choose another group.
+later test failed: done,done,open,open | The last message wasn't confirmed. | Last message, not confirmed: Telegram refused the message, though the bot is in the group and may write. Try again later, or choose another group.
 not checked: done,open,open,open | The group isn't confirmed yet.
 points to a check: false true
 link: done,open,open,open | Next: the group.
@@ -268,6 +273,7 @@ await open();
 id("alarms-name-m_1").value = "typed";
 fire(id("alarms-on"), "click"); await tick(5);
 box("switched on");
+console.log("focus on " + document.activeElement.attrs.id + ", first look " + /The first look comes within a few minutes\./.test(text(el)));
 console.log("still typed: " + id("alarms-name-m_1").value);
 fire(find(id("alarms-names"), n => n.tag === "form"), "submit"); await tick(5);
 console.log(text(id("alarms-names-said")));
@@ -275,18 +281,94 @@ fire(id("alarms-off"), "click"); await tick(5);
 pwInput().value = "PW";
 fire(byTag(byId("confirm-password"), "form"), "submit"); await tick(5);
 box("switched off");
+console.log("focus on " + document.activeElement.attrs.id);
 console.log(calls.join(" "));
 `)
 	want := `no test: No alarms are sent yet. | false false
-ready: No alarms are sent yet. | true false
+ready: Alarms are off. | true false
 on, no group: Alarms are on, but can't be sent now. | false true
 on, last failed: Alarms are on. | false true
 true
 switched on: Alarms are on. | false true
+focus on alarms-off, first look true
 still typed: typed
 Saved.
-switched off: No alarms are sent yet. | true false
+switched off: Alarms are off. | true false
+focus on alarms-on
 {"enabled":true} {"names":{"m_1":"typed"}} {"enabled":false,"password":"PW"}`
+	if strings.TrimSpace(got) != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Alarms that may be missing show in red, in the box and in step 4, with the
+// reason; so does a state that can't be read.
+func TestAlarmsCardLate(t *testing.T) {
+	t.Parallel()
+	got := runConnectJS(t, confirmDOM+alarmsDOM+`
+const at = new Date().toISOString(), ok = { at, problem: "" };
+const show = async (what, x) => {
+  st = { available: true, enabled: true, missing: "", bot: "fake_bot", group: "CI", last_sent_at: at, last_check: ok, last_look_at: at, open: 0, waiting: 0, ...x };
+  await open();
+  const last = find(el, n => n.tag === "ol").kids[3], [box, step] = [id("alarms-late"), id("alarms-late-step")];
+  console.log(what + ": " + [last.attrs.class.includes("done") ? "done" : "open", box ? box.attrs.class + " " + text(box).replace(/ look was \d.*/, " look was X") : "-", !!step && text(step) === text(box)].join(" | "));
+};
+await show("well", {});
+for (const look_problem of ["alerts", "machines", "store", "none"]) await show(look_problem, { look_problem });
+await show("never", { look_problem: "none", last_look_at: undefined });
+await show("refused", { missing: "test", last_failure: { at, problem: "refused" } });
+await show("off", { enabled: false, missing: "enable", look_problem: "store" });
+await show("well", {});
+const real = setTimeout, soon = [];
+globalThis.setTimeout = (f, ms) => (ms > 1000 ? (soon.push(f), 0) : real(f, ms));
+await open();
+api.alarms = async () => { throw new Error("no"); };
+await soon.pop()(); await tick(5);
+console.log(id("alarms-said").className + " " + text(id("alarms-said")));
+api.alarms = async () => st;
+await soon.pop()(); await tick(5);
+console.log(JSON.stringify(text(id("alarms-said"))));
+`)
+	want := `well: done | - | false
+alerts: open | msg err Alarms may be missing. The server can't read its alerts. Its log says why. The last whole look was X | true
+machines: open | msg err Alarms may be missing. The server can't read the alerts about starting and stopping machines. Its log says why. The others are sent. The last whole look was X | true
+store: open | msg err Alarms may be missing. The server can't read or write its database, so it sends nothing. Its log says why. The last whole look was X | true
+none: open | msg err Alarms may be missing. The server hasn't looked at its alerts. Restart it if this stays. The last whole look was X | true
+never: open | msg err Alarms may be missing. The server hasn't looked at its alerts. Restart it if this stays. No look was whole yet. | true
+refused: open | msg err The last message wasn't confirmed. Step 3 says why. | true
+off: open | - | false
+well: done | - | false
+msg err The state of the alarms can't be read now, so what is shown here may be old.
+""`
+	if strings.TrimSpace(got) != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Only the names that were changed here are sent, a removed machine is named and
+// stops no other, and an empty field shows the name that is used then.
+func TestAlarmsCardNames(t *testing.T) {
+	t.Parallel()
+	got := runConnectJS(t, confirmDOM+alarmsDOM+`
+const m = (n, short) => ({ id: "m_" + n, name: "build-" + n + "-long", short: short || "build-" + n, default: "build-" + n, custom: !!short });
+st = { available: true, missing: "token", machines: [m(1), m(2, "Two"), m(3)] };
+const sent = [];
+api.patchAlarms = async p => { sent.push(JSON.stringify(p)); return (st = { ...st, machines: [m(1, p.names.m_1), m(2, "By another tab")] }); };
+await open();
+console.log(["m_1", "m_2"].map(x => id("alarms-name-" + x).attrs.placeholder).join());
+const save = async () => { fire(find(id("alarms-names"), n => n.tag === "form"), "submit"); await tick(5); console.log(id("alarms-names-said").className + ": " + text(id("alarms-names-said"))); };
+await save();
+id("alarms-name-m_1").value = "One";
+id("alarms-name-m_3").value = "Three";
+await save();
+console.log(sent.join(" "));
+console.log(id("alarms-name-m_2").value);
+`)
+	want := `build-1,build-2
+msg: Nothing was changed.
+msg err: Saved. Not saved, because the machine was removed: build-3-long.
+{"names":{"m_1":"One","m_3":"Three"}}
+By another tab`
 	if strings.TrimSpace(got) != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
