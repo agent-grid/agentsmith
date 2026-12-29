@@ -10,16 +10,18 @@ name: CI
 # lane script's own tests, when no file they cover changed.
 # A daily run on main, at the quietest hour, race-tests SQLite too.
 #
-# - race-server-first: Go checks, cross-builds and the first duration-weighted
-#   server race lane.
+# - race-server-first: Go checks, macOS and Linux builds and the first
+#   duration-weighted server race lane.
 # - race-server-rest: the release snapshot when applicable and another
 #   duration-weighted server race lane.
 # - race-server-third: the lane script's own tests when applicable and another
 #   duration-weighted server race lane.
 # - race-server-fourth: the race tests of every other package and another
 #   duration-weighted server race lane.
-# - race-server-fifth to race-server-eighth: the remaining duration-weighted
-#   server race lanes.
+# - race-server-sixth: the Windows build and vet and another duration-weighted
+#   server race lane.
+# - race-server-fifth, race-server-seventh and race-server-eighth: the remaining
+#   duration-weighted server race lanes.
 # - policy: workflow policy, gitleaks and docs tests.
 # - ui: the dashboard in headless Chromium, when what it shows may have changed.
 #   Not required yet.
@@ -286,13 +288,6 @@ jobs:
           trap 'rm -rf "$build_dir"' EXIT
           for t in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
             GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go build -o "$build_dir/agentsmith" ./cmd/agentsmith
-          done
-      - name: windows build and vet
-        if: steps.paths.outputs.docs_only != 'true'
-        run: |
-          for arch in amd64 arm64; do
-            GOOS=windows GOARCH=$arch CGO_ENABLED=0 go build ./...
-            GOOS=windows GOARCH=$arch CGO_ENABLED=0 go vet ./...
           done
       - name: toolchain pin script tests
         if: steps.paths.outputs.docs_only != 'true'
@@ -627,6 +622,13 @@ jobs:
       - *paths
       - *setup-go
       - *fetch_node
+      - name: windows build and vet
+        if: steps.paths.outputs.docs_only != 'true'
+        run: |
+          for arch in amd64 arm64; do
+            GOOS=windows GOARCH=$arch CGO_ENABLED=0 go build ./...
+            GOOS=windows GOARCH=$arch CGO_ENABLED=0 go vet ./...
+          done
       - run: sh scripts/test-go-race.sh sixth
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup_go.outcome == 'success' }}
         env:
