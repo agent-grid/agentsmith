@@ -2,6 +2,7 @@ package keeper
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -167,17 +168,22 @@ func (in Input) deciding(now time.Time) bool {
 		h.AsOf.Sub(h.LastDecisionAt)+in.age(now) <= maxDecisionAge && now.Sub(h.LastDecisionAt) <= maxDecisionAge
 }
 
-// renew moves the shutdown times on that are due, whatever the machine does.
-// Decide found nothing wrong with in.Holds. The code says why none may be moved.
-func (k *keeper) renew(ctx context.Context, in Input) string {
-	due := slices.DeleteFunc(slices.Clone(in.File.Machines), func(m Machine) bool { return elapsed(k.renewals[m.AzureID].due, k.now()) < 0 })
-	if len(due) > 0 && in.expired(k.now()) { // the labels took that long
-		if code := k.askAgain(ctx, &in); code != "" {
-			return code
+// renew moves the shutdown times on that are due, whatever the machine does. The
+// reports say why none may be moved.
+func (k *keeper) renew(ctx context.Context, in Input) []Report {
+	now := k.now()
+	// By the clock that went further: a host that slept is late with all of them.
+	late := func(m Machine) time.Duration { return elapsed(k.renewals[m.AzureID].due, now) }
+	due := slices.DeleteFunc(slices.Clone(in.File.Machines), func(m Machine) bool { return late(m) < 0 })
+	slices.SortStableFunc(due, func(a, b Machine) int { return cmp.Compare(late(b), late(a)) })
+	if len(due) > 0 && in.deciding(now) {
+		// The labels took their time. With a new answer there is enough for these.
+		if why := unusable(k.decide(ctx, &in)); len(why) > 0 {
+			return why
 		}
 	}
 	if !in.deciding(k.now()) {
-		return NoDecision
+		return []Report{{"", NoDecision}}
 	}
 	if k.renewals == nil {
 		k.renewals = map[string]renewal{}
@@ -185,9 +191,6 @@ func (k *keeper) renew(ctx context.Context, in Input) string {
 	ctx, cancel := context.WithTimeout(ctx, k.limits.renew)
 	defer cancel()
 	end, _ := ctx.Deadline()
-	slices.SortStableFunc(due, func(a, b Machine) int {
-		return k.renewals[a.AzureID].due.Compare(k.renewals[b.AzureID].due)
-	})
 	for i, m := range due[:min(len(due), renewAtOnce)] {
 		// Who can't get all of his time stays due, and comes before those that
 		// were tried.
@@ -211,30 +214,7 @@ func (k *keeper) renew(ctx context.Context, in Input) string {
 			break
 		}
 	}
-	return ""
-}
-
-// askAgain gets a new answer of the server into in, or says what is wrong with it.
-func (k *keeper) askAgain(ctx context.Context, in *Input) string {
-	var err error
-	in.Asked = k.now()
-	in.Holds, err = k.askHolds(ctx)
-	in.Now = k.now()
-	switch {
-	case err != nil:
-		k.tell("holds not read", "error", err)
-		if errors.Is(err, errUnfit) {
-			return BadAnswer
-		}
-		return NoAnswer
-	case !in.Holds.recent(in.Now) || in.expired(in.Now):
-		return NoAnswer
-	case !in.Holds.understood():
-		return BadAnswer
-	case in.Holds.HoldLabel != in.File.HoldLabel:
-		return HoldLabel
-	}
-	return ""
+	return nil
 }
 
 // renewed reports whether every machine has a time that was confirmed lately and

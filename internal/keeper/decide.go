@@ -47,8 +47,12 @@ func (h Hold) number() int64 {
 }
 
 const (
-	// maxAnswerAge is how old an answer may be, or ahead of our clock.
+	// maxAnswerAge is how old an answer may be when something is written.
 	maxAnswerAge = time.Minute
+	// maxSkew is how far the time of an answer may be from ours when it comes.
+	// So it is good for at least 30 seconds more, and all that is written with
+	// it ends within them (limits).
+	maxSkew = 30 * time.Second
 	// maxHoldAge: the server sends no stop under a hold asked for longer ago
 	// (store.HoldSendFor).
 	maxHoldAge = 15 * time.Minute
@@ -60,10 +64,10 @@ const (
 	settledFor = time.Minute
 )
 
-// recent reports whether there is a whole answer of now. Without one the server
-// counts as silent.
+// recent reports whether there is a whole answer that came just now. Without one
+// the server counts as silent.
 func (h *Holds) recent(now time.Time) bool {
-	return h != nil && h.Complete && !h.AsOf.IsZero() && now.Sub(h.AsOf).Abs() <= maxAnswerAge
+	return h != nil && h.Complete && !h.AsOf.IsZero() && now.Sub(h.AsOf).Abs() <= maxSkew
 }
 
 // understood reports whether every hold says something this version knows. A
@@ -324,9 +328,9 @@ func (in Input) inTime(h Hold, now time.Time) bool {
 }
 
 // expired reports whether what was decided with is older than an answer may be.
-// That is so for every write of the round, and no fault of a machine or runner.
+// The limits of a round leave that to a sleep or a clock that was set.
 func (in Input) expired(now time.Time) bool {
-	return in.age(now).Abs() > maxAnswerAge || in.Holds.recent(in.Now) && !in.Holds.recent(now)
+	return in.age(now).Abs() > maxAnswerAge || in.Holds.recent(in.Now) && now.Sub(in.Holds.AsOf).Abs() > maxAnswerAge
 }
 
 // stands reports whether a write may still be sent now: the answer has not

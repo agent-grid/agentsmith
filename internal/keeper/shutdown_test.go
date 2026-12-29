@@ -121,7 +121,7 @@ func TestNoShutdownTimeMovesWithoutADecision(t *testing.T) {
 		}, NoDecision},
 		"never":            {func(h *Holds) { h.LastDecisionAt = time.Time{} }, NoDecision},
 		"after the answer": {func(h *Holds) { h.LastDecisionAt = h.AsOf.Add(time.Second) }, NoDecision},
-		"old answer":       {func(h *Holds) { h.AsOf = t0.Add(-61 * time.Second) }, NoAnswer},
+		"old answer":       {func(h *Holds) { h.AsOf = t0.Add(-31 * time.Second) }, NoAnswer},
 		"other hold label": {func(h *Holds) { h.HoldLabel = "other" }, HoldLabel},
 		"unknown phase":    {func(h *Holds) { h.Holds = []Hold{holdOf(testFile(t).Machines[1], 1, "paused")} }, BadAnswer},
 	} {
@@ -378,7 +378,7 @@ func TestTheDecisionAgesByBothClocks(t *testing.T) {
 		"in time":                 {30 * s, 890 * s, "GET " + schedulePath(m), 10 * s, 1},
 		"over during the read":    {30 * s, 895 * s, "GET " + schedulePath(m), 10 * s, 0},
 		"over on the way":         {30 * s, 895 * s, "POST /mcp", 10 * s, 0},
-		"a minute since we asked": {50 * s, 60 * s, "GET " + schedulePath(m), 61 * s, 0},
+		"a minute since we asked": {29 * s, 60 * s, "GET " + schedulePath(m), 61 * s, 0},
 	} {
 		w := newWorld(t, true)
 		w.setClock(m, "0400")
@@ -492,16 +492,16 @@ func TestOnlineCheckReadsTheSchedules(t *testing.T) {
 	}
 }
 
-// behind is a server whose clock is 54 seconds behind ours, whenever it is
-// asked: an answer is good for 6 more seconds. A "METHOD path" of took takes so long.
+// behind is a server whose clock is 29 seconds behind ours, whenever it is
+// asked: an answer is good for 31 more seconds. A "METHOD path" of took takes so long.
 func (w *world) behind(took map[string]time.Duration) {
 	w.before = func(what string) {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		w.now = w.now.Add(took[what])
-		if what == "POST /mcp" {
+		if w.holds != nil && what == "POST /mcp" {
 			h := *w.holds.(*Holds)
-			h.AsOf = w.now.Add(-54 * time.Second)
+			h.AsOf = w.now.Add(-29 * time.Second)
 			h.LastDecisionAt = h.AsOf
 			h.Holds = slices.Clone(h.Holds)
 			for i := range h.Holds {
@@ -521,9 +521,9 @@ func TestAnOldAnswerIsNoTurn(t *testing.T) {
 		first, second time.Duration
 		status        int // of the first one
 	}{
-		"old before the second read": {8 * s, s / 4, http.StatusInternalServerError},
-		"old during the second read": {5 * s, 2 * s, http.StatusInternalServerError},
-		"the first one just slow":    {7 * s, s / 4, 0},
+		"old before the second read": {32 * s, s / 4, http.StatusInternalServerError},
+		"old during the second read": {30 * s, 2 * s, http.StatusInternalServerError},
+		"the first one just slow":    {32 * s, s / 4, 0},
 	} {
 		w := newWorld(t, true)
 		m, other := w.f.Machines[0], w.f.Machines[1]
@@ -559,21 +559,24 @@ func TestAnOldAnswerIsNoTurn(t *testing.T) {
 	}
 }
 
-// The labels took so long that the server's answer is old: it is asked again
-// for the shutdown times, and what it says then counts.
+// However long the labels took: the server is asked again for the shutdown
+// times, and what it says then counts.
 func TestShutdownTimesGetANewAnswer(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
+		labels time.Duration
 		second func(*world)
 		moves  int
 		code   string
 	}{
-		"good":        {func(*world) {}, 1, ""},
-		"silent":      {func(w *world) { w.holds = nil }, 0, NoAnswer},
-		"no list":     {func(w *world) { w.holds.(*Holds).Holds = nil }, 0, BadAnswer},
-		"unknown":     {func(w *world) { w.holds.(*Holds).Holds[0].Phase = "paused" }, 0, BadAnswer},
-		"other label": {func(w *world) { w.holds.(*Holds).HoldLabel = "other" }, 0, HoldLabel},
-		"no decision": {func(w *world) { w.holds.(*Holds).LastDecisionAt = time.Time{} }, 0, NoDecision},
+		"at once":     {0, func(*world) {}, 1, ""},
+		"nearly old":  {30 * time.Second, func(*world) {}, 1, ""},
+		"old":         {33 * time.Second, func(*world) {}, 1, ""},
+		"silent":      {0, func(w *world) { w.holds = nil }, 0, NoAnswer},
+		"no list":     {0, func(w *world) { w.holds.(*Holds).Holds = nil }, 0, BadAnswer},
+		"unknown":     {0, func(w *world) { w.holds.(*Holds).Holds[0].Phase = "paused" }, 0, BadAnswer},
+		"other label": {0, func(w *world) { w.holds.(*Holds).HoldLabel = "other" }, 0, HoldLabel},
+		"no decision": {0, func(w *world) { w.holds.(*Holds).LastDecisionAt = time.Time{} }, 0, NoDecision},
 	} {
 		w := newWorld(t, true)
 		m := w.f.Machines[0]
@@ -581,7 +584,7 @@ func TestShutdownTimesGetANewAnswer(t *testing.T) {
 		w.put(11, "stop-hold")
 		w.setHolds(holdOf(m, 1, PhaseRelease))
 		w.fail[get11] = http.StatusInternalServerError
-		w.behind(map[string]time.Duration{get11: 10 * time.Second})
+		w.behind(map[string]time.Duration{get11: c.labels, "GET " + schedulePath(m): 2 * time.Second})
 		behind, asked := w.before, 0
 		w.before = func(what string) {
 			if behind(what); what != "POST /mcp" {
@@ -597,7 +600,7 @@ func TestShutdownTimesGetANewAnswer(t *testing.T) {
 		if w.moves() != c.moves || asked != 2 || c.code != "" && !slices.Contains(w.k.said, Report{"", c.code}) {
 			t.Errorf("%s: %d writes, asked %d times, %v", name, w.moves(), asked, w.k.said)
 		}
-		w.round() // nothing is due, or the answer is new: no more questions than that
+		w.round() // nothing is due: one question
 		if c.moves == 1 && asked != 3 {
 			t.Errorf("%s: asked %d times", name, asked)
 		}
@@ -676,5 +679,112 @@ func TestNoShutdownTimeAfterTheListIsGone(t *testing.T) {
 	}
 	if w.round(); len(w.azure) != 0 || loads != 2 || !slices.Contains(w.k.said, Report{"", ListRefused}) {
 		t.Fatalf("%d loads, %v, %v", loads, w.azure, w.k.said)
+	}
+}
+
+// What the second answer of a round says of a stop ends a wait of "Held alone"
+// just as the first one does. The server is silent from then on.
+func TestTheSecondAnswerEndsAWait(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		second func(*world, *Holds)
+		back   bool
+	}{
+		"nothing new": {func(*world, *Holds) {}, true},
+		"a stop":      {func(w *world, h *Holds) { h.Holds = []Hold{holdOf(w.f.Machines[0], 1, PhaseStopSent)} }, false},
+		"no decision": {func(w *world, h *Holds) {
+			h.Holds = []Hold{holdOf(w.f.Machines[0], 1, PhaseStopSent)}
+			h.LastDecisionAt = time.Time{}
+		}, false},
+		"unknown phase": {func(w *world, h *Holds) { h.Holds = []Hold{holdOf(w.f.Machines[1], 1, "paused")} }, false},
+		"other label":   {func(_ *world, h *Holds) { h.HoldLabel = "other" }, false},
+	} {
+		w := newWorld(t, true)
+		m := w.f.Machines[0]
+		w.power[m.AzureID] = "running"
+		w.put(11, "stop-hold")
+		w.put(12, "stop-hold")
+		for range 79 { // 19 minutes and 30 seconds
+			w.round()
+			w.advance(15 * time.Second)
+		}
+		w.k.renewals = nil // all are due
+		asked := 0
+		w.before = func(what string) {
+			if what != "POST /mcp" {
+				return
+			}
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			if asked++; asked == 2 {
+				h := *w.holds.(*Holds)
+				c.second(w, &h)
+				w.holds = &h
+			}
+		}
+		w.round()
+		if asked != 2 || len(w.puts()) != 0 {
+			t.Fatalf("%s: asked %d times, %v", name, asked, w.puts())
+		}
+		w.mu.Lock()
+		w.holds = nil
+		w.mu.Unlock()
+		for range 8 {
+			w.advance(15 * time.Second)
+			w.round()
+		}
+		if back := len(w.puts()) == 2; back != c.back {
+			t.Errorf("%s: %v", name, w.puts())
+		}
+	}
+}
+
+// One release that fails slowly in each round leaves a hold its time.
+func TestSlowReleaseLeavesAHoldItsTime(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, true)
+	w.f.MaxHeld, w.k.first.MaxHeld = 2, 2
+	w.put(11, "stop-hold")
+	w.setHolds(holdOf(w.f.Machines[0], 1, PhaseRelease), holdOf(w.f.Machines[1], 2, PhaseHold))
+	w.fail[get11] = http.StatusInternalServerError
+	w.behind(map[string]time.Duration{get11: 15 * time.Second, "GET /orgs/acme/actions/runners/21": 10 * time.Second})
+	if w.round(); !sameLabels(w.labels(21), []string{"stop-hold"}) {
+		t.Fatalf("%v, %v", w.asked, w.k.said)
+	}
+}
+
+// The labels end while the answer they rest on is still good.
+func TestLabelsEndWithTheirAnswer(t *testing.T) {
+	t.Parallel()
+	if usual.writes > maxAnswerAge-maxSkew || usual.write > usual.writes || usual.holds+usual.renew > maxAnswerAge || usual.renew > maxAnswerAge-maxSkew {
+		t.Fatalf("%+v: an answer can get too old in the normal course", usual)
+	}
+	w := newWorld(t, true)
+	w.k.limits.writes = 100 * time.Millisecond
+	w.put(11, "stop-hold")
+	w.setHolds(holdOf(w.f.Machines[0], 1, PhaseRelease))
+	w.slow[get11] = true
+	from := time.Now()
+	if w.round(); time.Since(from) > 10*time.Second || !slices.Contains(w.k.said, Report{"m1", WriteFailed}) {
+		t.Fatalf("%s, %v", time.Since(from), w.k.said)
+	}
+}
+
+// After a sleep, who waited longest comes first: also before a try after the
+// sleep that failed, whose next one is earlier by the clock that stood still.
+func TestOrderAfterASleep(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, true)
+	base := time.Now()
+	first, longest := w.f.Machines[0], w.f.Machines[1]
+	woke := slept(t, base.Add(time.Minute), 80*time.Minute)
+	w.k.renewals = map[string]renewal{
+		first.AzureID:   {due: woke.Add(retryEvery), code: ShutdownFailed},
+		longest.AzureID: {due: base.Add(renewEvery), confirmed: base},
+	}
+	w.now = woke.Add(75 * time.Second)
+	w.setHolds()
+	if w.round(); len(w.azure) < 2 || w.azure[0] != "GET "+schedulePath(longest) || !slices.Contains(w.azure, "GET "+schedulePath(first)) {
+		t.Fatalf("%v", w.azure)
 	}
 }
