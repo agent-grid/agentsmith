@@ -54,8 +54,13 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 
 	// last_seen_at before this heartbeat: the end of a silence (§3.4). Not one
 	// that ForgetReadsAhead wrote: the server saw no silence then.
-	var prevSeen sql.NullInt64
-	if err := tx.QueryRowContext(ctx, `SELECT CASE WHEN heartbeat_received_ns IS NOT NULL THEN last_seen_at END FROM machines WHERE id = ?`, machineID).Scan(&prevSeen); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	var prevSeen, storedSent sql.NullInt64
+	var storedSubsec int64
+	// The snapshot watermark is unchanged until this transaction applies
+	// the runner report, so read it with the previous receipt.
+	if err := tx.QueryRowContext(ctx, `SELECT CASE WHEN heartbeat_received_ns IS NOT NULL THEN last_seen_at END,
+		runners_sent_at, runners_sent_subsec_ns FROM machines WHERE id = ?`, machineID).
+		Scan(&prevSeen, &storedSent, &storedSubsec); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return out, err
 	}
 	// Liveness and host facts come from the newest receipt: a heartbeat that
@@ -93,16 +98,14 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 			return out, err
 		}
 	}
-	// An accepted heartbeat clears a refusal only when it was received later
-	// than the last refusal; in the same second the refusal wins.
+	// A report ends every stop mark (SPEC.md §3.2). It clears a refusal
+	// only when received later; in the same second the refusal wins.
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE machines SET rejected_reason = '', rejected_since = NULL, rejected_last_at = NULL
-		 WHERE id = ? AND rejected_last_at IS NOT NULL AND rejected_last_at < ?`, machineID, Unix(now)); err != nil {
-		return out, err
-	}
-
-	// A report ends every stop mark (SPEC.md §3.2).
-	if _, err := tx.ExecContext(ctx, `UPDATE machines SET stopped_at = 0, stopped_by = '' WHERE id = ? AND stopped_by <> ''`, machineID); err != nil {
+		`UPDATE machines SET stopped_at = CASE WHEN stopped_by <> '' THEN 0 ELSE stopped_at END, stopped_by = '',
+			rejected_reason = CASE WHEN rejected_last_at < ?1 THEN '' ELSE rejected_reason END,
+			rejected_since = CASE WHEN rejected_last_at < ?1 THEN NULL ELSE rejected_since END,
+			rejected_last_at = CASE WHEN rejected_last_at < ?1 THEN NULL ELSE rejected_last_at END
+		 WHERE id = ?2 AND (stopped_by <> '' OR rejected_last_at < ?1)`, Unix(now), machineID); err != nil {
 		return out, err
 	}
 
@@ -144,12 +147,6 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 		correctSkew(hb.Runners, hc.AgentSentAt, now)
 	}
 	if hb.RunnersOK {
-		var storedSent sql.NullInt64
-		var storedSubsec int64
-		if err := tx.QueryRowContext(ctx, `SELECT runners_sent_at, runners_sent_subsec_ns FROM machines WHERE id = ?`, machineID).
-			Scan(&storedSent, &storedSubsec); err != nil {
-			return out, err
-		}
 		// One further ahead than a sent_at may be was stored before the server's
 		// clock was set back: it orders nothing.
 		stored := time.Unix(storedSent.Int64, storedSubsec)
