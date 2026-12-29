@@ -149,6 +149,9 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 	for _, m := range set.Machines {
 		ids = append(ids, m.MachineID)
 	}
+	for _, h := range holds {
+		ids = append(ids, h.MachineID)
+	}
 	removed, err := s.removedMachines(ctx, names, ids)
 	if err != nil {
 		return nil, err

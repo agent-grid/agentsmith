@@ -139,8 +139,19 @@ func TestHoldLabelsNotBack(t *testing.T) {
 		if got := h.warnings()[0]; !strings.Contains(got.Text, h.names[0][:7]) || got.Since == nil {
 			t.Errorf("%+v", got)
 		}
+		if !on { // so it is when the machine was removed meanwhile, and is on no other list
+			h.exec(`DELETE FROM scaler_actions`)
+			h.set(func(s *api.ScalerSettings) { s.Machines = s.Machines[1:] })
+			if err := h.e.st.RevokeMachine(t.Context(), h.id[0], h.e.now()); err != nil {
+				t.Fatal(err)
+			}
+			if got := h.warnings(); len(got) != 1 || got[0].Machine != "build-1 (removed)" || !strings.HasPrefix(got[0].Text, "build-1 (removed) was let go") {
+				t.Errorf("of a removed machine: %+v", got)
+			}
+		}
 		h.relabels(customS)
-		h.turn()
+		h.e.advance(holdEvery)
+		h.follow()
 		h.wantAlerts()
 	}
 }
