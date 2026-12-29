@@ -67,6 +67,28 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest'
 
+release_test="\${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}"
+release_publish="\${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish }}"
+expect ok release-main-dispatch "on: workflow_dispatch
+jobs:
+  test: {if: \"$release_test\"}
+  release: {if: \"$release_publish\"}" release.yml
+expect fail release-without-publish-input "on: workflow_dispatch
+jobs:
+  release: {if: \"$release_test\"}" release.yml
+expect fail release-same-repo-pr "on: pull_request
+jobs:
+  release: {if: \"$guard\"}" release.yml
+expect fail release-ordinary-guard "on: workflow_dispatch
+jobs:
+  test: {if: \"$guard\"}" release.yml
+expect fail release-other-job "on: workflow_dispatch
+jobs:
+  other: {if: \"$release_test\"}" release.yml
+expect fail release-guard-in-other-workflow "on: workflow_dispatch
+jobs:
+  test: {if: \"$release_test\"}" other.yml
+
 always_guard="\${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}"
 aggregate="on: pull_request
 jobs:

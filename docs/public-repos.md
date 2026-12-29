@@ -37,7 +37,7 @@ Calls that change settings (`PUT`, `PATCH`, `POST`) need admin rights on the rep
 
 ### 2.1 Runner group: "Allow public repositories"
 
-Allow it **only** on the group the public repo's CI uses. Keep it off on every other group the repo can reach: Default included, and any group with a test machine or a release runner.
+Allow it **only** on the group the public repo's CI uses. Keep it off on every other group the repo can reach: Default included, and any group with a test machine. A dedicated release group may allow them only when its workflow access is limited to the release workflow on `main` ([3.4](#34-release-jobs-on-a-fresh-vm)).
 
 ```sh
 # Find the group id.
@@ -55,7 +55,7 @@ UI: **Organization → Settings → Actions → Runner groups → the group → 
 
 ### 2.2 Fork pull request approval: all external contributors
 
-The one setting that holds back a fork's workflow run. Set it at the **organization and the repo**.
+The one setting that holds back an external contributor's workflow run. Set it at the **organization and the repo**.
 
 ```sh
 # Organization.
@@ -71,7 +71,8 @@ UI: **Settings → Actions → General → Fork pull request workflows from outs
 
 - Only `all_external_contributors` is acceptable. `first_time_contributors_new_to_github` and `first_time_contributors` let a repeat contributor's fork run start unapproved.
 - **While the repo was private, the repo-level call returned `422` ("not allowed for private repositories").** Set the org level before, and the repo level **immediately after going public**. Read it back.
-- A public repo can't turn fork workflows off: only this policy holds them.
+- A public repo can't turn fork workflows off: only this policy holds them, and only for external contributors.
+- GitHub looks at the pull request's author and at the person who triggered the event. Members of the organization and members or owners of the repository are exempt, so their forks' workflows need no approval. Make only people members whom you trust to run code on your runners. ([GitHub's policy](https://docs.github.com/en/organizations/managing-organization-settings/disabling-or-limiting-github-actions-for-your-organization#configuring-required-approval-for-workflows-from-public-forks))
 
 ### 2.3 Workflow token: read-only, can't approve pull requests
 
@@ -151,7 +152,7 @@ UI: **Settings → Rules → Rulesets → New ruleset → New branch ruleset**, 
 
 ### 2.6 A ruleset for `v*` tags (admins only)
 
-A tag push starts the release workflow, so who may create a `v*` tag decides who can publish.
+A release publishes an existing `v*` tag, so who may create one decides what can be published.
 
 ```sh
 gh api -X POST repos/ORG/REPO/rulesets --input - <<'EOF'
@@ -168,7 +169,7 @@ EOF
 
 UI: **Settings → Rules → Rulesets → New ruleset → New tag ruleset**, target `v*`, restrict creations, updates and deletions, and add **Admin** to the bypass list.
 
-This is the real boundary for "who can release". The `tag is on main` step in `release.yml` only catches a mistaken tag: a tag push runs the workflow file from the tagged commit.
+AgentSmith's `release.yml` does not run on a tag push, because that would run the workflow file from the tagged commit. An operator starts it on `main` with the tag and its full commit SHA, and it refuses a tag that is not annotated, resolves to another commit, or is not on its branch. A tag on a commit whose own release workflow still starts on tag pushes would run that old file: keep the workflow disabled while you push the tag.
 
 ### 2.7 A `release` environment: required reviewer, deployment policy
 
@@ -240,22 +241,33 @@ steps:
   The call sets all three fields: read `orgs/ORG/actions/permissions` first and send your org's current `enabled_repositories` and `allowed_actions`.
 - `persist-credentials: false` on `actions/checkout`, so the git token isn't left in `.git/config` for the next job on a persistent runner.
 
-### 3.4 Release builds on a dedicated runner
+### 3.4 Release jobs on a fresh VM
 
-Run releases on a fresh VM per job that serves nothing else, so nothing left on a persistent runner can reach a release. Here, `release.yml` runs only on the `agentsmith-release` label, and `check-workflows-selfhosted.sh` refuses that label in every other workflow and GitHub-hosted runners in all of them. No runner has the label yet, so a release waits in the queue until one does. The manual benchmark workflow runs on the same self-hosted runners as CI. Release and benchmark jobs carry the fork guard from 3.1.
+A job that holds a write token must not run where another job has run: a persistent runner can keep what that job left behind. So give each release job a new VM that is deleted afterwards. AgentSmith does it like this:
+
+- **A runner group for releases only.** It allows public repositories, but only this one, and its **workflow access** is limited to `release.yml` at `refs/heads/main`. This is the enforced barrier: a pull request that names the group gets no runner.
+- **No standing runner.** An operator starts one VM for each job with [`release_vm.py`](../scripts/release-vm/release_vm.py). It registers a just-in-time runner, which takes one job, and deletes the VM. The group must be empty before that, and the script cancels the run if a runner that is not ours appears or took one of its jobs.
+- **Two jobs, two VMs.** The tests run with a read-only token. Only the publishing job has `contents: write`.
+- **Proof before publishing.** The files go to a draft. The job checks their Go version, commit, version, checksums and known vulnerabilities. No workflow makes the draft public: an operator does, after checking that both jobs ran on our own runners, that the files are the proven ones, and that the tag on GitHub is still the one that was built.
+
+`check-workflows-selfhosted.sh` refuses every GitHub-hosted runner. It accepts the release group only in `release.yml`, one label for each job, started by hand, with write access in the publishing job alone. `check-workflows-outsiders.sh` requires a guard on those jobs that admits a manual run on `main` only.
+
+The just-in-time config is a secret until its job is done. Azure's custom data is not returned with the VM, but `az vm create` keeps it in the resource group's deployment history, so create the VM with a direct API request. The job itself can read the registration of its own runner. That is so with every GitHub runner, and one more reason for one VM per job.
+
+The docs website still deploys from a shared runner ([#669](https://github.com/agent-grid/agentsmith/issues/669)). The steps of a release are in [packaging/README.md](../packaging/README.md#cut-a-release).
 
 ## 🔒&nbsp;4. The maintainer habit
 
 > [!CAUTION]
 > **Never click "Approve and run" on a fork pull request.**
 
-A fork can edit its own workflow file, drop the `if:` guard and name any runner group or label the repo can reach. Once you approve, that workflow runs on your persistent machines. Only the approval setting (2.2) stands in between.
+A fork can edit its own workflow file, drop the `if:` guard and name any runner group or label the repo can reach. Once you approve, that workflow runs on your persistent machines. Only the approval setting (2.2) stands in between, and it covers external contributors only.
 
-**What happens to a fork pull request**
+**What happens to an external contributor's fork pull request**
 
 ```mermaid
 flowchart LR
-  F[Fork pull request] --> A{Run approved?}
+  F["External contributor's<br/>fork pull request"] --> A{Run approved?}
   A -->|No| P["Checks stay pending<br/>nothing runs"]
   A -->|"Yes: never do this"| R["Fork's workflow runs<br/>on your runners"]
   F --> M["Maintainer reads the diff,<br/>pushes it as a same-repo branch"]
@@ -276,7 +288,7 @@ To get CI on an outside contribution:
    Close the original with a link.
 3. If a fork run is **ever approved by mistake**, cancel it at once (`gh run cancel RUN_ID -R ORG/REPO`, or **Actions → the run → Cancel workflow**). Treat any runner that took a job as compromised: drain it, rotate the credentials on it and rebuild it.
 
-An unapproved fork pull request shows "Waiting for approval" and can't merge until you re-push it. Say so in your CONTRIBUTING; AgentSmith's [for maintainers](../CONTRIBUTING.md#for-maintainers) section has wording.
+An external contributor's unapproved fork pull request shows "Waiting for approval" and can't merge until you re-push it. Say so in your CONTRIBUTING; AgentSmith's [for maintainers](../CONTRIBUTING.md#for-maintainers) section has wording.
 
 ## 🔑&nbsp;5. Optional extra lock: a workflow allowlist
 
@@ -297,7 +309,7 @@ UI: **Organization → Settings → Actions → Runner groups → the group → 
 
 Each entry is `OWNER/REPO/.github/workflows/FILE@REF`; the ref is required (ref, tag or full SHA).
 
-It suits a group that serves one project, with a few workflow files pinned to a **commit SHA** (keep that commit reachable from a branch) and changed rarely. It does not suit a shared pool whose repos call reusable workflows by local path (`./.github/...`) or change workflows often. Don't pin to `@refs/heads/main`: a pull request run's ref is `refs/pull/N/merge`, so your own pull request runs are blocked. Branch pins fail the same way for every other branch.
+It suits a group that serves one project, with a few workflow files pinned to a **commit SHA** (keep that commit reachable from a branch) and changed rarely. It does not suit a shared pool whose repos call reusable workflows by local path (`./.github/...`) or change workflows often. Don't pin to `@refs/heads/main`: a pull request run's ref is `refs/pull/N/merge`, so your own pull request runs are blocked. Branch pins fail the same way for every other branch. For a release group that block is the goal, so pin that one to `main` ([3.4](#34-release-jobs-on-a-fresh-vm)).
 
 We don't enforce one on our shared pool. If you do, a later `PATCH` (such as 2.1) can clear `selected_workflows`: read it back.
 
@@ -321,13 +333,13 @@ Neither builds per-job isolation (a VM).
    - Org fork approval = all external contributors.
    - Read-only workflow token (org and repo).
    - No repo-level runners.
-   - Every group except the shared CI group refuses public repos.
+   - Every group except the CI group and the release group (3.4) refuses public repos.
    - History and issue/PR text clean of secrets and internal names.
    - Every self-hosted job has the guard.
 2. **Make the repo public.**
 3. **Right after**, in this order:
    1. Repo-level fork approval (2.2).
-   2. Allow public repos on the CI group (2.1).
+   2. Allow public repos on the CI group (2.1). If you have a release group, limit its workflow access first, then allow them there too (3.4). Read the group's workflow access back afterwards, and check that it still lists only the release workflow on `main`.
    3. Re-run CI on `main` and confirm the jobs land.
    4. Private vulnerability reporting, secret scanning, push protection, Dependabot alerts (2.4).
    5. Rulesets (2.5, 2.6).

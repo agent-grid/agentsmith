@@ -97,10 +97,13 @@ func TestETagCacheClone(t *testing.T) {
 	c.put(etagEntry{key: "c", etag: `"3"`, body: []byte("cc")})
 	c.get("a") // b is now the oldest
 	clone := c.Clone()
+	if e, ok := clone.get("b"); !ok || e.etag != `"2"` || string(e.body) != "bb" {
+		t.Fatalf("b in the clone: %+v, %v", e, ok)
+	}
 	if e, ok := clone.get("a"); !ok || e.etag != `"1"` || e.next != "/2" || string(e.body) != "aa" {
 		t.Fatalf("a in the clone: %+v, %v", e, ok)
 	}
-	c = c.Clone() // clone.get moved a only in the first clone
+	c = c.Clone() // b is no longer the oldest in the first clone, but still in c
 
 	// The clone evicts in the order of the original, and counts its bytes.
 	c.put(etagEntry{key: "d", body: []byte("dd")})

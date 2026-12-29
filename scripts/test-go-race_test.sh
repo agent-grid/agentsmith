@@ -384,6 +384,19 @@ for processes in 1 3; do
 	fi
 done
 
+# A planner that succeeds but prints nothing gives no filter, not one empty one.
+mkdir empty-planner
+printf '#!/bin/sh\n[ "$1" = run ] || exec "%s" "$@"\n' "$(command -v go)" >empty-planner/go
+chmod +x empty-planner/go
+if PATH="$tmp/empty-planner:$PATH" sh scripts/test-go-race.sh first >filters-log 2>&1; then
+	fail "a lane ran without any test filter"
+fi
+grep -q "the planner gave 0 test filters for the 2 processes of lane first" filters-log ||
+	fail "an empty list of test filters was not counted as none"
+if grep -q '^Server race tests' filters-log; then
+	fail "a lane without test filters ran tests"
+fi
+
 # Abrupt failures may print diagnostics without a terminal test event.
 cat > abrupt-events.json <<'EOF'
 {"Action":"output","Package":"example.com/ci/internal/server","Output":"package diagnostic\n"}
