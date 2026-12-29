@@ -186,11 +186,11 @@ say({ phase: "closed", why: "stopped", ...ended });
 say({ phase: "closed", why: "stopped", gone: ["build-1-a"], ...ended });
 say({ phase: "closed", why: "runner_changed", detail: "build-1-a", gone: ["build-1-a", "build-1-b"], ...ended });
 say({ phase: "refused", why: "own_labels", detail: "build-1-a" });
-say({ phase: "refused", why: "check_too_big", detail: "317/288/45/0" });
-say({ phase: "refused", why: "check_too_big", detail: "310/288/1/301" });
+say({ phase: "refused", why: "check_too_big", detail: "317/300/45/0" });
+say({ phase: "refused", why: "check_too_big", detail: "310/300/1/301" });
 say({ phase: "refused", why: "check_too_big", detail: "2/0/0/0" });
 say({ phase: "refused", why: "check_too_big" });
-on({ why: "read_too_slow", detail: "283/288/40/1" });
+on({ why: "read_too_slow", detail: "283/300/40/1" });
 off({ again: "read_too_slow" });
 say({ phase: "closed", why: "too_long", detail: "read_too_slow", ...ended });
 
@@ -222,14 +222,14 @@ console.log("none: " + scope((await mount("scalerboth")).el, "scaler-holds") + "
 		"The stop is over. Runner build-1-a is no longer registered at GitHub.",
 		"Not stopped: runner build-1-a is gone, new or registered again. Left alone until TIME. Runners build-1-a, build-1-b are no longer registered at GitHub.",
 		"Not stopped: runner build-1-a has GitHub's own labels, which can't be taken off; register it again without them.",
-		"Not stopped: its last check needs at least 317 requests to GitHub in one go, and at most 288 can ever be spared (45 repositories may use its runners, 0 runs are open there).",
-		"Not stopped: its last check needs at least 310 requests to GitHub in one go, and at most 288 can ever be spared (1 repository may use its runners, 301 runs are open there).",
+		"Not stopped: its last check needs at least 317 requests to GitHub in one go, and at most 300 can ever be spared (45 repositories may use its runners, 0 runs are open there).",
+		"Not stopped: its last check needs at least 310 requests to GitHub in one go, and at most 300 can ever be spared (1 repository may use its runners, 301 runs are open there).",
 		"Not stopped: its last check needs GitHub, and the limit on requests an hour leaves none for it.",
 		"Not stopped: its last check needs more requests to GitHub in one go than can ever be spared.",
 		"Waits until its job labels are off: GitHub answered too slowly; its last check needs at least 283 answers within seconds (40 repositories may use its runners, 1 run is open there).",
-		"Labels off since TIME, 2 of 5 minutes. The wait began again: GitHub answered too slowly for its last check.",
-		"Not stopped: 15 minutes passed; last reason: GitHub answered too slowly for its last check. Left alone until TIME.",
-		"build-2: Labels off since TIME, 2 of 5 minutes. build-3: Not stopped: its last check needs at least 318 requests to GitHub in one go, and at most 288 can ever be spared (45 repositories may use its runners, 1 run is open there). build-4: Not stopped: a job in acme/web needs this machine. Left alone until TIME.",
+		"Labels off since TIME, 2 of 5 minutes. The wait began again: GitHub answered too slowly.",
+		"Not stopped: 15 minutes passed; last reason: GitHub answered too slowly. Left alone until TIME.",
+		"build-2: Labels off since TIME, 2 of 5 minutes. build-3: Not stopped: its last check needs at least 318 requests to GitHub in one go, and at most 300 can ever be spared (45 repositories may use its runners, 1 run is open there). build-4: Not stopped: a job in acme/web needs this machine. Left alone until TIME.",
 		"Stop of build-1: waits until its runners can get no new jobs",
 		"build-1 Busy – not available $0.46 | build-2 Waiting to stop – not available $0.46 | build-3 Would stop – not available $0.46 | build-4 Idle 4m 20s $0.46",
 		"none: .",

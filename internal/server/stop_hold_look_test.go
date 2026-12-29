@@ -3,9 +3,11 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -40,6 +42,40 @@ func (h *heldFixture) atLook(change func()) {
 			change()
 		}
 	})
+}
+
+// outOfTime is a context whose time is over once over is closed, whatever the clock says.
+type outOfTime struct {
+	context.Context
+	over chan struct{}
+}
+
+func (c outOfTime) Done() <-chan struct{} { return c.over }
+
+func (c outOfTime) Err() error {
+	select {
+	case <-c.over:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+// endsAt is the context of a read whose time is over once GitHub is asked for a path that
+// ends so. then is called right before that.
+func (h *heldFixture) endsAt(path string, then func()) context.Context {
+	ctx := outOfTime{h.t.Context(), make(chan struct{})}
+	end := sync.OnceFunc(func() { then(); close(ctx.over) })
+	h.hub(func() {
+		h.gh.slow = func(p string) time.Duration {
+			if !strings.HasSuffix(p, path) {
+				return 0
+			}
+			end()
+			return time.Minute // nobody waits for that long
+		}
+	})
+	return ctx
 }
 
 // GitHub is read once more right before the stop, whatever the reads before it
@@ -97,6 +133,9 @@ func TestHoldLastLook(t *testing.T) {
 			_, now := h.waits()
 			if !now.After(off) {
 				t.Fatalf("then the labels are off since %v", now)
+			}
+			if got := h.e.srv.heldUp(id, h.e.now()); got != c.again {
+				t.Errorf("while the new wait runs it began again for %+v", got)
 			}
 			if after := h.stops(8).Sub(now); after < scaler.StopHoldWait {
 				t.Errorf("sent %v after the labels were off again", after)
@@ -170,7 +209,7 @@ func TestHoldLastLookIsRecent(t *testing.T) {
 // repository that came last. Here everything goes four times as fast.
 func TestHoldLastLookOfASlowGitHub(t *testing.T) {
 	const faster = 4
-	for repos, again := range map[int]holdWhy{16: {}, 40: {holdTooSlow, "282/288/40/0"}} {
+	for repos, again := range map[int]holdWhy{16: {}, 40: {holdTooSlow, "282/300/40/0"}} {
 		t.Run(fmt.Sprintf("%d repositories", repos), func(t *testing.T) {
 			h := newHeldFixture(t)
 			h.asks()
@@ -189,6 +228,80 @@ func TestHoldLastLookOfASlowGitHub(t *testing.T) {
 			}
 			if got := h.e.srv.heldUp(id, h.e.now()); got != again {
 				t.Errorf("the wait began again for %+v, want %+v", got, again)
+			}
+		})
+	}
+}
+
+// GitHub answers in time until a read asks for path. That the runs of a repository came
+// too late is said with the size of the read, as no single repository is to blame. Of a
+// runner group it is a failed read like any other. The machine is read alone the next time.
+func TestHoldReadOutOfTime(t *testing.T) {
+	for path, want := range map[string]holdWhy{
+		"/actions/runner-groups":                {holdReadFailed, "acme:7"},
+		"/actions/runner-groups/7/repositories": {holdReadFailed, "acme:7"},
+		"/actions/runs":                         {holdTooSlow, "9/300/1/0"},
+	} {
+		h := newHeldFixture(t)
+		s, id := h.e.srv, h.id[0]
+		h.wanted(id)
+		s.wantHold(id, holdWanted{vm: testVM(0)})
+		machines, settings, _, err := s.heldMachines(t.Context())
+		if err != nil || len(machines) != 1 {
+			t.Fatal(machines, err)
+		}
+		r := s.readHolds(h.endsAt(path, func() {}), h.client(), 2, machines, nil)
+		r.cut = true
+		if err := s.askHold(t.Context(), machines[0], r, watchedRepos(settings)); err != nil {
+			t.Fatal(err)
+		}
+		if got, tried := s.scaler.holds.refused[id].why, s.scaler.holds.tried[id]; got != want || !tried.alone {
+			t.Errorf("%s: refused for %+v, tried %+v; want %+v, and that it is read alone", path, got, tried, want)
+		}
+	}
+}
+
+// At 1,000 requests an hour 96 can be spared for what a last look asks within one minute,
+// and 110 once it goes on into the next. With 15 repositories it asks for 108. So the
+// machine is held, and stopped only when the look runs on past a full minute.
+func TestHoldLookAcrossAMinute(t *testing.T) {
+	for name, on := range map[string]bool{"within a minute": false, "into the next one": true} {
+		t.Run(name, func(t *testing.T) {
+			h := newHeldFixture(t)
+			if err := h.e.st.PutSetting(t.Context(), store.SettingGitHubAppRequestsPerHour, 1000); err != nil {
+				t.Fatal(err)
+			}
+			h.admit(acmeRepos(15)...)
+			// The first read is cut. Of the next one most answers are as before, and free.
+			for i := 0; len(h.open()) == 0; i++ {
+				if i == 10 {
+					t.Fatalf("not held: %+v", h.e.srv.scaler.holds.refused)
+				}
+				h.spent(0, -1, time.Hour)
+				h.turn()
+			}
+			id, _, _ := h.hold()
+			h.relabels(stopHeld)
+			now := h.e.now()
+			h.quiet(now.Truncate(time.Minute).Add(time.Minute + 54*time.Second).Sub(now)) // the look begins at :55
+			h.proven(id, h.e.now()).repos = [][]string{slices.Sorted(slices.Values(acmeRepos(15)))}
+			h.atLook(func() { h.spent(0, -1, time.Hour) })
+			lists := 0
+			h.q.edit(func() {
+				h.q.tick = func(string) {
+					if lists++; lists == 50 && on {
+						h.e.advance(6 * time.Second)
+					}
+				}
+			})
+			h.minute()
+			if on {
+				h.wantSent("deallocate 1")
+				return
+			}
+			h.wantSent()
+			if got := h.e.srv.heldUp(id, h.e.now()); got != (holdWhy{refusedTooMuch, ""}) {
+				t.Errorf("the wait began again for %+v", got)
 			}
 		})
 	}

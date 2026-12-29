@@ -156,7 +156,7 @@ const runner = d => (d ? `runner ${d}` : 'a runner'), where = d => (d ? ` in ${d
 const size = d => (/^\d+(\/\d+){3}$/.test(d) ? d.split('/').map(Number) : null);
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const load = ([, , repos, runs]) => `(${plural(repos, 'repository', 'repositories')} may use its runners, ${plural(runs, 'run is', 'runs are')} open there)`;
-const tooSlow = z => `GitHub answered too slowly${z ? `; its last check needs at least ${plural(z[0], 'answer', 'answers')} within seconds ${load(z)}` : ' for its last check'}`;
+const tooSlow = z => `GitHub answered too slowly${z ? `; its last check needs at least ${plural(z[0], 'answer', 'answers')} within seconds ${load(z)}` : ''}`;
 const tooBig = z => (!z ? 'its last check needs more requests to GitHub in one go than can ever be spared'
   : !z[1] ? 'its last check needs GitHub, and the limit on requests an hour leaves none for it' // so nobody knows the load
     : `its last check needs at least ${plural(z[0], 'request', 'requests')} to GitHub in one go, and at most ${z[1]} can ever be spared ${load(z)}`);

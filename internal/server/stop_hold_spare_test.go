@@ -3,6 +3,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"net/http"
@@ -53,6 +54,61 @@ func TestFastSpare(t *testing.T) {
 		if got := b.fastSpare(now, 3000, 1600, c.perRead, c.every); got != c.want {
 			t.Errorf("%s: %d requests can be spared, want %d", name, got, c.want)
 		}
+	}
+}
+
+// How many requests a last look can ever get, worked out by hand, and for how many
+// repositories in one group that is enough: it takes 7 for each, and 2 for the group. At
+// 3,000 an hour a read of the queue may take 42, and starts 150. What is asked at the end
+// of a minute counts until 61 more reads are made, so 3000-61*42-150 = 288 can be spared.
+// In the next minute that takes 60 more: 3000-60*42-150 = 330 in all, and one read makes
+// no more than 300. The same is found by trying: a look begins at any time of a minute and
+// asks for as long as something can be spared, each request counting at once.
+func TestMostOfALook(t *testing.T) {
+	const step = time.Second / 2
+	h := newHeldFixture(t)
+	m := heldMachine{agent: []routeRunner{{scope: "acme", githubID: 101, group: "acme:7"}}}
+	m.Roster = toHold(m.agent)
+	for _, c := range []struct{ limit, every, most, repos int }{
+		{3000, 60, 300, 42}, {2000, 60, 220, 31}, {1000, 60, 110, 15}, {500, 60, 0, 0},
+		{3000, 30, 300, 42}, {2000, 30, 220, 31}, {1000, 30, 0, 0},
+		{2000, 37, 251, 35}, // one read less, but only from 11 seconds into the next minute on
+		{2000, 70, 184, 26}, // not one read less within 14 seconds
+	} {
+		h.queueEvery(time.Duration(c.every) * time.Second)
+		if err := h.e.st.PutSetting(t.Context(), store.SettingGitHubAppRequestsPerHour, c.limit); err != nil {
+			t.Fatal(err)
+		}
+		spare, _, most := h.e.srv.spareForHolds(t.Context())
+		best := 0
+		for start := time.Duration(0); start < time.Minute; start += step {
+			b, got := githubBudget{FastMinutes: map[int64]int{}}, 0
+			for at := start; at < start+holdLookTime; at += step {
+				now := time.Unix(0, 0).Add(at)
+				for got < holdReads && spare(b, now) == nil {
+					b.FastMinutes[now.Truncate(time.Minute).Unix()]++
+					got++
+				}
+			}
+			best = max(best, got)
+		}
+		if most != c.most || best != c.most {
+			t.Errorf("%d an hour, read every %d s: a look can get %d, and by trying %d; want %d", c.limit, c.every, most, best, c.most)
+		}
+		fits := func(repos int) bool {
+			r := &holdRead{most: most, access: map[string][]string{"acme:7": acmeRepos(repos)}}
+			return !r.lookSize(m).tooBig()
+		}
+		if c.repos > 0 && !fits(c.repos) || fits(c.repos+1) {
+			t.Errorf("%d an hour, read every %d s: want room for %d repositories, and not for one more", c.limit, c.every, c.repos)
+		}
+	}
+
+	// Without the settings nobody knows: then no look is said to need too much.
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	if spare, _, most := h.e.srv.spareForHolds(gone); most != holdReads || spare(githubBudget{}, h.e.now()) == nil {
+		t.Errorf("without the settings a look can get %d", most)
 	}
 }
 
@@ -200,7 +256,7 @@ func TestHoldReadsNoMoreThanItMay(t *testing.T) {
 		h.spent(0, -1, time.Hour)
 		sent, counted := h.cost(h.follow)
 		most = max(most, sent)
-		if _, left := h.shares(); i == 0 && (counted < 288 || left > 0) || counted > 289 { // two are made at once
+		if _, left := h.shares(); i == 0 && (counted < 288 || left > 0) || counted > 288 {
 			t.Errorf("read %d: %d requests, %d of them counted, %d could be spared after it", i, sent, counted, left)
 		}
 		if why, off := h.waits(); why != (holdWhy{refusedTooMuch, ""}) || !off.IsZero() {
@@ -209,6 +265,25 @@ func TestHoldReadsNoMoreThanItMay(t *testing.T) {
 	}
 	if most != holdReads {
 		t.Errorf("%d requests in one read", most)
+	}
+}
+
+// Of several requests at once no more are made than can be spared: each is checked and
+// counted in one step. Here a read has one left for the runs of eight repositories, and
+// asks for four of them at a time.
+func TestHoldRequestsAtOnce(t *testing.T) {
+	h := newHeldFixture(t)
+	h.hub(func() { h.admits, h.gh.group = acmeRepos(8), map[int64]int64{101: 7} })
+	client := h.client()
+	client.ETags = nil // every answer counts, as in the last look
+	for range 20 {
+		h.e.advance(time.Millisecond)   // so the runners are read anew
+		h.spent(288-3-1, -1, time.Hour) // they come first, then the groups and whom this one admits
+		m := heldMachine{ScalerHold: store.ScalerHold{ID: 1, Phase: store.HoldWanted, Since: h.e.now(), Roster: []scaler.Listener{{Scope: "acme", ID: 101, Name: "build-1-a"}}}}
+		sent, _ := h.cost(func() { h.e.srv.readHolds(t.Context(), client, 4, []heldMachine{m}, nil) })
+		if used, left := h.shares(); sent != 4 || used != 288 || left != 0 {
+			t.Fatalf("%d requests were made, %d count now and %d can be spared; want 4, 288 and 0", sent, used, left)
+		}
 	}
 }
 

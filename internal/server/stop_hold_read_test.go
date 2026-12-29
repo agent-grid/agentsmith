@@ -332,18 +332,18 @@ func acmeRepos(n int) []string {
 // and whom each of them admits, seven lists of the runs of each repository, and the
 // jobs of each open run. What two runners share counts once.
 func TestLookSize(t *testing.T) {
-	r := &holdRead{most: 288, open: map[string]int{holdWeb: 3, "acme/docs": 5},
+	r := &holdRead{most: 300, open: map[string]int{holdWeb: 3, "acme/docs": 5},
 		access: map[string][]string{"acme:7": {"acme/api", holdWeb}, "acme:8": {holdWeb}, "other:7": {"other/app"}}}
 	for name, c := range map[string]struct {
 		groups []string // of its runners, or the repository that one belongs to
 		want   lookSize
 	}{
-		"one runner":               {[]string{"acme:7"}, lookSize{19, 288, 2, 3}},
-		"two of a group":           {[]string{"acme:7", "acme:7"}, lookSize{19, 288, 2, 3}},
-		"two groups":               {[]string{"acme:7", "acme:8"}, lookSize{20, 288, 2, 3}},
-		"two organizations":        {[]string{"acme:8", "other:7"}, lookSize{21, 288, 2, 3}},
-		"nobody knows whom it has": {[]string{"acme:9"}, lookSize{2, 288, 0, 0}},
-		"a runner of a repository": {[]string{holdWeb}, lookSize{10, 288, 1, 3}},
+		"one runner":               {[]string{"acme:7"}, lookSize{19, 300, 2, 3}},
+		"two of a group":           {[]string{"acme:7", "acme:7"}, lookSize{19, 300, 2, 3}},
+		"two groups":               {[]string{"acme:7", "acme:8"}, lookSize{20, 300, 2, 3}},
+		"two organizations":        {[]string{"acme:8", "other:7"}, lookSize{21, 300, 2, 3}},
+		"nobody knows whom it has": {[]string{"acme:9"}, lookSize{2, 300, 0, 0}},
+		"a runner of a repository": {[]string{holdWeb}, lookSize{10, 300, 1, 3}},
 	} {
 		var m heldMachine
 		for i, group := range c.groups {
@@ -359,13 +359,13 @@ func TestLookSize(t *testing.T) {
 			t.Errorf("%s: %q is read as %+v, %v", name, got, back, ok)
 		}
 	}
-	for _, detail := range []string{"", holdWeb, "318", "318/288/45", "a/b/c/d"} {
+	for _, detail := range []string{"", holdWeb, "318", "318/300/45", "a/b/c/d"} {
 		if z, ok := readLookSize(detail); ok {
 			t.Errorf("%q is read as %+v", detail, z)
 		}
 	}
-	if (lookSize{need: 288, most: 288}).tooBig() || !(lookSize{need: 289, most: 288}).tooBig() {
-		t.Error("288 requests fit in 288, and 289 do not")
+	if (lookSize{need: 300, most: 300}).tooBig() || !(lookSize{need: 301, most: 300}).tooBig() {
+		t.Error("300 requests fit in 300, and 301 do not")
 	}
 }
 
@@ -388,13 +388,14 @@ func TestHoldNeedsALookThatFits(t *testing.T) {
 		sent  int // requests for it, -1: not looked at
 		then  hub // with it the machine is held
 	}{
-		"41 repositories":         {hub{repos: 41}, holdWhy{holdTooBig, "289/288/41/0"}, 3, hub{repos: 40}},
-		"300 open runs":           {hub{repos: 2, runs: 300}, holdWhy{holdTooBig, "316/288/2/300"}, 3 + 14, hub{repos: 2, runs: 200}},
-		"300, and one is unread":  {hub{repos: 2, runs: 300, down: "acme/lib-1"}, holdWhy{holdTooBig, "316/288/2/300"}, -1, hub{repos: 2}},
+		"43 repositories":         {hub{repos: 43}, holdWhy{holdTooBig, "303/300/43/0"}, 3, hub{repos: 40}},
+		"42 repositories":         {hub{repos: 42}, holdWhy{refusedTooMuch, ""}, -1, hub{repos: 40}},
+		"300 open runs":           {hub{repos: 2, runs: 300}, holdWhy{holdTooBig, "316/300/2/300"}, 3 + 14, hub{repos: 2, runs: 200}},
+		"300, and one is unread":  {hub{repos: 2, runs: 300, down: "acme/lib-1"}, holdWhy{holdTooBig, "316/300/2/300"}, -1, hub{repos: 2}},
 		"only one is unread":      {hub{repos: 2, down: "acme/lib-1"}, holdWhy{holdReadFailed, "acme/lib-1"}, -1, hub{repos: 2}},
 		"95 runs that are over":   {hub{repos: 2, runs: 95, over: true, limit: 1000}, holdWhy{refusedTooMuch, ""}, -1, hub{repos: 2, limit: 1000}},
 		"a busy hour":             {hub{repos: 1, runs: 120, used: 183}, holdWhy{refusedTooMuch, ""}, -1, hub{repos: 1, runs: 120}},
-		"1,000 requests an hour":  {hub{repos: 14, limit: 1000}, holdWhy{holdTooBig, "100/96/14/0"}, 3, hub{repos: 13, limit: 1000}},
+		"1,000 requests an hour":  {hub{repos: 16, limit: 1000}, holdWhy{holdTooBig, "114/110/16/0"}, 3, hub{repos: 13, limit: 1000}},
 		"none left for any check": {hub{repos: 1, limit: 500}, holdWhy{holdTooBig, "2/0/0/0"}, 0, hub{repos: 1}},
 	} {
 		t.Run(name, func(t *testing.T) {

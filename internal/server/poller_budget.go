@@ -673,9 +673,18 @@ func (b *githubBudget) fastPause(now time.Time, limit, floor int) *githubPause {
 	return &githubPause{time.Unix(oldest, 0).UTC().Add(budgetWindow), "request budget of the queue read reached", api.GitHubPauseBudget}
 }
 
+// spareKey has the spareCheck of a request in its context.
+type spareKey struct{}
+
+// spareCheck is why a request is not made at now although b has room for it: others
+// come first (fastSpare).
+type spareCheck func(b githubBudget, now time.Time) error
+
 // configureFastBudget is configureGitHubBudget for the fast queue read: its
 // requests are counted in FastMinutes against limit, GitHub's answers update
-// the same readings, and it stops at floor (queueFloor).
+// the same readings, and it stops at floor (queueFloor). A request with a
+// spareCheck is checked under the lock that it is counted under: of several at
+// once each sees the ones before it.
 func (s *Server) configureFastBudget(client *github.Client, key string, limit func(context.Context) (int, error), floor int, onRequest func(int)) {
 	client.ETags, client.ETagKey = s.jobs.etags, key
 	client.BeforeRequest = func(ctx context.Context, path string) error {
@@ -686,6 +695,11 @@ func (s *Server) configureFastBudget(client *github.Client, key string, limit fu
 		var pause *githubPause
 		err = s.editGitHubBudget(ctx, key, func(b *githubBudget) error {
 			now := s.Now().UTC()
+			if spare, ok := ctx.Value(spareKey{}).(spareCheck); ok {
+				if err := spare(*b, now); err != nil {
+					return err
+				}
+			}
 			if pause = b.fastPause(now, hourly, floor); pause == nil {
 				pause = b.familyPause(now, path)
 			}
