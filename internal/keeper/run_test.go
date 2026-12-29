@@ -495,9 +495,9 @@ func TestNoWriteOnOldGround(t *testing.T) {
 		during func(*world)
 		writes bool
 	}{
-		"in time":              {PhaseHold, 890 * s, 50 * s, func(w *world) { w.now = w.now.Add(9 * s) }, true},
-		"the answer is old":    {PhaseHold, 60 * s, 50 * s, func(w *world) { w.now = w.now.Add(11 * s) }, false},
-		"the same, back":       {PhaseRelease, 60 * s, 50 * s, func(w *world) { w.now = w.now.Add(11 * s) }, false},
+		"in time":              {PhaseHold, 870 * s, 30 * s, func(w *world) { w.now = w.now.Add(29 * s) }, true},
+		"the answer is old":    {PhaseHold, 60 * s, 30 * s, func(w *world) { w.now = w.now.Add(31 * s) }, false},
+		"the same, back":       {PhaseRelease, 60 * s, 30 * s, func(w *world) { w.now = w.now.Add(31 * s) }, false},
 		"the hold is old":      {PhaseHold, 890 * s, 0, func(w *world) { w.now = w.now.Add(11 * s) }, false},
 		"back has no such end": {PhaseRelease, 890 * s, 0, func(w *world) { w.now = w.now.Add(11 * s) }, true},
 		"switched off":         {PhaseRelease, 0, 0, func(w *world) { w.f.Act = false }, false},

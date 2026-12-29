@@ -28,9 +28,9 @@ const (
 // limits bound a round and its parts, so that no slow part takes the time of
 // the writes: runners and cloud are read side by side, then the holds, and at
 // least one write fits into the rest.
-type limits struct{ round, list, cloud, holds, write, renew, renewOne time.Duration }
+type limits struct{ round, list, cloud, holds, writes, write, renew, renewOne time.Duration }
 
-var usual = limits{round: 45 * time.Second, list: 20 * time.Second, cloud: 10 * time.Second, holds: 10 * time.Second, write: 15 * time.Second,
+var usual = limits{round: 45 * time.Second, list: 20 * time.Second, cloud: 10 * time.Second, holds: 10 * time.Second, writes: 30 * time.Second, write: 15 * time.Second,
 	renew: 20 * time.Second, renewOne: 8 * time.Second}
 
 // keeper is one running program.
@@ -51,7 +51,7 @@ type keeper struct {
 	alone    map[string]Alone
 	lastLook time.Time
 	renewals map[string]renewal  // by cloud id
-	tried    map[int64]time.Time // by runner: the last try to write
+	failed   map[int64]time.Time // by runner: the last try to write, when it failed
 	said     []Report
 	// The details of the last round and of this one, to log each only once.
 	told, telling map[string]bool
@@ -131,26 +131,15 @@ func (k *keeper) round(ctx context.Context) bool {
 		}
 	}
 	// The holds last: they are the freshest when a label is written.
-	in.Asked = k.now()
-	if in.Holds, err = k.askHolds(ctx); err != nil {
-		k.tell("holds not read", "error", err)
-		in.Unfit = errors.Is(err, errUnfit)
-	}
-	k.look()
-	in.Now, in.Alone = k.now(), k.alone
-	d := Decide(in)
-	k.alone = d.Alone
+	d := k.decide(ctx, &in)
 	reports = append(reports, d.Reports...)
-	fit := !slices.ContainsFunc(d.Reports, func(r Report) bool {
-		return r.Code == NoAnswer || r.Code == BadAnswer || r.Code == HoldLabel
-	})
+	fit := len(unusable(d)) == 0
 	failed := k.write(ctx, in, d.Writes)
 	reports = append(reports, failed...)
 	if fit && !slices.ContainsFunc(failed, func(r Report) bool { return r.Code == ListRefused || r.Code == RestartNeeded }) {
-		if code := k.renew(whole, in); code != "" {
-			fit = false
-			reports = append(reports, Report{"", code})
-		}
+		why := k.renew(whole, in)
+		fit = len(why) == 0
+		reports = append(reports, why...)
 	}
 	renewed, late := k.renewed(f)
 	reports = append(reports, late...)
@@ -166,6 +155,29 @@ func (k *keeper) round(ctx context.Context) bool {
 		}
 	}
 	return k.report(ok, reports)
+}
+
+// decide asks the server and has Decide say what follows. Whatever the answer
+// says about a wait of "Held alone" counts, also when nothing is written with it.
+func (k *keeper) decide(ctx context.Context, in *Input) Decision {
+	var err error
+	in.Asked = k.now()
+	if in.Holds, err = k.askHolds(ctx); err != nil {
+		k.tell("holds not read", "error", err)
+	}
+	in.Unfit = errors.Is(err, errUnfit)
+	k.look()
+	in.Now, in.Alone = k.now(), k.alone
+	d := Decide(*in)
+	k.alone = d.Alone
+	return d
+}
+
+// unusable is why nothing may be done with the server's answer.
+func unusable(d Decision) []Report {
+	return slices.DeleteFunc(slices.Clone(d.Reports), func(r Report) bool {
+		return r.Code != NoAnswer && r.Code != BadAnswer && r.Code != HoldLabel
+	})
 }
 
 // look notes that somebody looks right now. After a long time in which nobody
@@ -283,22 +295,25 @@ func heldElsewhere(f File, all map[int64]Runner) []int64 {
 	return out
 }
 
-// write does the writes one after the other: the way back before the holds, and
-// first what was not tried for the longest time, so that a runner which is slow
-// each time keeps no other one waiting. A hold that fails on one runner ends
-// there for its machine; the way back goes on with the other runners.
+// write does the writes one after the other, in one queue: who failed goes behind
+// all that did not since, whatever it is, so whoever waits gets to the front.
+// Among those without a failure the way back comes before the holds. A hold that
+// fails on one runner ends there for its machine; the way back goes on with the
+// other runners.
 func (k *keeper) write(ctx context.Context, in Input, writes []Write) []Report {
+	ctx, cancel := context.WithTimeout(ctx, k.limits.writes)
+	defer cancel()
 	slices.SortStableFunc(writes, func(a, b Write) int {
-		if a.Hold != b.Hold {
-			if b.Hold {
-				return -1
-			}
-			return 1
+		if c := k.failed[a.Runner.GitHubID].Compare(k.failed[b.Runner.GitHubID]); c != 0 || a.Hold == b.Hold {
+			return c
 		}
-		return k.tried[a.Runner.GitHubID].Compare(k.tried[b.Runner.GitHubID])
+		if b.Hold {
+			return -1
+		}
+		return 1
 	})
-	if k.tried == nil {
-		k.tried = map[int64]time.Time{}
+	if k.failed == nil {
+		k.failed = map[int64]time.Time{}
 	}
 	var reports []Report
 	stopped := map[string]bool{}
@@ -316,8 +331,10 @@ func (k *keeper) write(ctx context.Context, in Input, writes []Write) []Report {
 			if r.Code, over = k.writeOne(ctx, in, w); r.Code == ListRefused || r.Code == RestartNeeded {
 				r.Machine = ""
 			}
-			if i == 0 || fair && !over {
-				k.tried[w.Runner.GitHubID] = began
+			if r.Code == "" {
+				delete(k.failed, w.Runner.GitHubID)
+			} else if i == 0 || fair && !over {
+				k.failed[w.Runner.GitHubID] = began
 			}
 		}
 		if r.Code == "" {
