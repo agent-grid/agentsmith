@@ -1,7 +1,8 @@
 // Mock answers for the start and stop of existing machines (SPEC.md §3.10).
 // One ?mock= each: scaleroff, scalerdry, scaleron (stops on), scalerboth,
 // scalergate (a gate refuses to turn anything on), scalerlimit (the daily
-// limit is reached), scalerstale (GitHub's list is too old) and scalerfail
+// limit is reached), scalerremoved (alerts about machines that were removed),
+// scalerstale (GitHub's list is too old) and scalerfail
 // (the state can't be read; switching off still works). Every name and id is
 // made up.
 const ID = '00000000-0000-0000-0000-000000000000';
@@ -30,6 +31,7 @@ const SCENES = {
   scalerdry: LISTED,
   scaleron: { ...LISTED, stop_enabled: true },
   scalerboth: { ...LISTED, stop_enabled: true, start_enabled: true },
+  scalerremoved: { ...LISTED, stop_enabled: true, start_enabled: true },
   scalerbudget: budget,
   scalerrecovered: budget,
   scalergate: LISTED,
@@ -100,7 +102,7 @@ export function scalerStatus(set, name, limit, now = Date.now(), fail = null) {
     as_of: ago(now, 0.5), queue_read_at: ago(now, name === 'scalerstale' ? 4 : 0.7), queue_age_s: name === 'scalerstale' ? 210 : 12, stale: name === 'scalerstale',
     on: machines.filter(m => m.state !== 'off').length,
     usd_today: reached ? 100.4 : 41.2, usd_limit: limit.usd_per_day, dry_run_usd_today: live ? 0 : 3.1, machines,
-    alerts: reached && set.start_enabled ? [{ code: 'limit_reached', severity: 'warning', text: 'Jobs wait and no machine is started: the daily limit is reached. Raise it, or wait for 00:00 UTC.' }] : name === 'scalerboth' && live ? removed : [],
+    alerts: reached && set.start_enabled ? [{ code: 'limit_reached', severity: 'warning', text: 'Jobs wait and no machine is started: the daily limit is reached. Raise it, or wait for 00:00 UTC.' }] : name === 'scalerremoved' && live ? removed : [],
     refusals: reached ? [{ action: 'start', reason: 'max_usd', requires: 'acme/web: self-hosted, linux' }] : [],
   };
 }
