@@ -44,7 +44,7 @@ const (
 )
 
 // alarmRules is the one table: every code of an alert at every severity it can
-// have. guard_silent and guard_unread come with #860.
+// have.
 var alarmRules = func() map[alarmCode]alarmRule {
 	crit, warn := mcp.SeverityCritical, mcp.SeverityWarning
 	act := func(text string) alarmRule { return alarmRule{level: alarmAct, text: text} }
@@ -65,7 +65,6 @@ var alarmRules = func() map[alarmCode]alarmRule {
 		{"guard_unread", crit}: unread,
 		{"guard_unread", warn}: {event: alarmGuard, rank: 1, fleet: true},
 
-		// Critical comes with #860.
 		{"guard_missing", crit}: {level: alarmAct, fleet: true, text: "Machines have no working shutdown time in Azure, so nothing turns them off if AgentSmith stops. {affected}"},
 		{"guard_missing", warn}: {fleet: true},
 
@@ -83,16 +82,17 @@ var alarmRules = func() map[alarmCode]alarmRule {
 		{mcp.KindBurstUnreachable, crit}:  act("On-demand machines may cost money and can't be deleted from here. Check the access to Azure, or delete them there."),
 		{mcp.KindBurstCleanup, crit}:      act("On-demand machines that should be gone may still cost money. Check the access to Azure, or delete them there."),
 
-		{"job_lost", crit}:         act("A job was lost when the machine was stopped. Find it on the dashboard and run it again."),
-		{azureSignIn, crit}:        act("The sign-in to Azure fails. No machine is started or stopped. Check the certificate and the app in Azure."),
-		{"certificate", crit}:      act("The certificate for Azure has ended. No machine is started or stopped. Install a new one."),
+		{"job_lost", crit}:  act("A job was lost when the machine was stopped. Find it on the dashboard and run it again."),
+		{azureSignIn, crit}: {level: alarmAct, rank: 2, text: "The sign-in to Azure fails. Nothing can be read or done there: no start, no stop, no check of shutdown times. Check the certificate and the app in Azure."},
+		// azure_sign_in takes its place once Azure refuses it: worse, not over.
+		{"certificate", crit}:      {level: alarmAct, event: azureSignIn, rank: 1, text: "The certificate for Azure has ended. Without a new one nothing can be read or done there. Install a new one."},
 		{"limit_reached", warn}:    act("Jobs wait, and no machine is started because the daily cost limit is reached. Raise it, or wait for 00:00 UTC."),
 		{"hands_off_wait", warn}:   act("Jobs wait for this machine, which was set aside, and no other fits. Give it back, or add another machine."),
 		{"start_unresolved", warn}: act("It isn't known how its start ended. It may cost money without taking jobs. Look at it in Azure."),
 		{"stop_slow", warn}:        act("It was asked to turn off and hasn't confirmed it. It may still cost money. Look at it in Azure."),
 
 		{"runners_stale", warn}:   {level: alarmInfo, fleet: true, text: "GitHub's list of runners is too old, so machines are left as they are. {affected}Check the access to GitHub."},
-		{"certificate", warn}:     info("The certificate for Azure ends in less than two weeks. Without a new one no machine is started or stopped."),
+		{"certificate", warn}:     info("The certificate for Azure ends in less than two weeks. Without a new one nothing can be read or done there then."),
 		{"no_effect", warn}:       info("Its start or stop had no effect. It is left alone for an hour. Look at it in Azure."),
 		{"listeners_short", warn}: info("It started, but not all of its runners came back. Some jobs may wait longer. Check its runners."),
 		{"vm_gone", warn}:         info("Azure no longer knows this machine. Take it off the list, or correct its Azure id."),

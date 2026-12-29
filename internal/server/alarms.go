@@ -187,7 +187,7 @@ func (s *Server) alarmRound(ctx context.Context) {
 		switch {
 		case failed || len(look.Items) >= attnMaxItems || !alarmLooked(look, event):
 			return absentUnknown
-		case event == alarmGuard && seen[alarmKey{azureSignIn, ""}] != nil:
+		case event == alarmGuard && signInFails(seen):
 			return absentHeld
 		case event != alarmGuard && now.Sub(a.began) < alarmLearnStart: // what the guard goes by is stored
 			return absentHeld
@@ -224,17 +224,30 @@ type alarmSeen struct {
 }
 
 // alertMachines are the ids of the machines that an alert is about, never taken
-// from its text. #860 adds a list of them to the alert: it belongs here.
-func alertMachines(a api.ScalerAlert) []string {
-	if a.MachineID == "" {
-		return nil
+// from its text.
+func alertMachines(a api.ScalerAlert) (ids []string) {
+	for _, m := range a.Machines {
+		ids = append(ids, m.ID)
 	}
-	return []string{a.MachineID}
+	if ids == nil && a.MachineID != "" {
+		ids = []string{a.MachineID}
+	}
+	return ids
 }
 
 // alertDue is when Azure turns machines off, zero when the alert doesn't say.
-// #860 adds that time to the alert: it belongs here.
-func alertDue(api.ScalerAlert) time.Time { return time.Time{} }
+func alertDue(a api.ScalerAlert) (due time.Time) {
+	if a.DueAt != nil {
+		due = *a.DueAt
+	}
+	return due
+}
+
+// signInFails: azure_sign_in is raised, not only the certificate of its event.
+func signInFails(seen map[alarmKey]*alarmSeen) bool {
+	x := seen[alarmKey{azureSignIn, ""}]
+	return x != nil && x.code == azureSignIn
+}
 
 func alarmsSeen(items []mcp.AttentionItem) map[alarmKey]*alarmSeen {
 	out := map[alarmKey]*alarmSeen{}
@@ -290,7 +303,7 @@ const (
 // is due about each, and returns them with the new ones.
 func stepAlarms(rows []*store.Alarm, seen map[alarmKey]*alarmSeen, absent func(event string) alarmAbsence, now time.Time) []*store.Alarm {
 	open, ended, last := map[alarmKey]bool{}, map[alarmKey]int{}, map[alarmKey]*store.Alarm{}
-	signIn := seen[alarmKey{azureSignIn, ""}] != nil
+	signIn := signInFails(seen)
 	for _, a := range rows {
 		key := alarmKey{a.Event, a.MachineID}
 		if !a.OverAt.IsZero() {

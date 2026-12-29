@@ -280,7 +280,7 @@ func TestGuardIsOneEvent(t *testing.T) {
 			{items{silent, scalerItem("guard_missing", warn, "m_1")}, nil}, {items{silent}, []string{"sound|no longer raised: “Machines have no working"}}},
 		// While the sign-in fails nobody can say that the guard is well.
 		"the sign-in keeps it open": {{items{unread}, []string{"sound|can't be checked"}},
-			{items{signIn}, []string{"sound|sign-in to Azure fails"}}, {nil, []string{"sound|" + guardEnded, "sound|sign-in to Azure fails"}}},
+			{items{signIn}, []string{"sound|sign-in to Azure fails"}}, {nil, []string{"sound|sign-in to Azure fails", "sound|" + guardEnded}}},
 	} {
 		for _, restart := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/restart %v", name, restart), func(t *testing.T) {
@@ -729,6 +729,19 @@ func TestAlertMachines(t *testing.T) {
 	if got := alertMachines(api.ScalerAlert{Text: "machine build-1 is on"}); got != nil {
 		t.Error(got)
 	}
+	both := []api.ScalerAlertMachine{{ID: "m_2", Name: "b"}, {ID: "m_1", Name: "a"}}
+	if got := alertMachines(api.ScalerAlert{Machines: both}); !slices.Equal(got, []string{"m_2", "m_1"}) {
+		t.Error(got)
+	}
+}
+
+// An ended certificate that Azure then refuses got worse; it isn't over.
+func TestCertificateThenSignIn(t *testing.T) {
+	e := newSoundEnv(t)
+	ended, refused := scalerItem("certificate", crit), scalerItem(azureSignIn, crit)
+	e.want("ended", e.round(ended), "sound|certificate for Azure has ended")
+	e.want("refused", e.round(refused), "sound|sign-in to Azure fails")
+	e.want("over", e.round(), "sound|no longer raised: “The sign-in to Azure fails.”")
 }
 
 // A new kind of alarm is one alert and one row in the table: loud, at once,
