@@ -259,7 +259,7 @@ func (f alarmFleet) affected(items []store.AlarmItem, count bool) (who alarmWho)
 		}
 		if count && n > machines {
 			more = strings.TrimPrefix(fmt.Sprintf("%s, %d", more, n), ", ")
-			if s == c.name && machines > 1 { // two numbers: say what this one is
+			if machines > 1 { // two numbers: say what this one is, never 1 here
 				more += " alerts"
 			}
 		}

@@ -802,7 +802,7 @@ func TestAffectedMachines(t *testing.T) {
 		"m_7 m_1 m_9": {"build-1 (2 machines), build-1 (removed)", "build-1 (2 machines), build-1 (removed)"},
 		"m_4 m_4":     {"a removed machine", "a removed machine (2)"},
 		"m_4 m_5":     {"2 removed machines", "2 removed machines"},
-		"m_4 m_5 m_5": {"2 removed machines", "2 removed machines (3)"},
+		"m_4 m_5 m_5": {"2 removed machines", "2 removed machines (3 alerts)"},
 	} {
 		var items []store.AlarmItem
 		for _, id := range strings.Fields(ids) {
@@ -933,7 +933,7 @@ func TestLostJobSoundsOnce(t *testing.T) {
 		}
 		got := e.round(other...)
 		e.want("one message", got, "sound|ACT NOW · No. ", "sound|5 messages at once")
-		if want := "\nAt least 3 jobs were lost when machines were stopped: 2 removed machines (3). Find them"; !strings.Contains(got[0], want) {
+		if want := "\nAt least 3 jobs were lost when machines were stopped: 2 removed machines (3 alerts). Find them"; !strings.Contains(got[0], want) {
 			t.Errorf("%q, want %q", got[0], want)
 		}
 		e.want("once", e.rounds(30, other...))
