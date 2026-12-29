@@ -22,6 +22,7 @@ func validVMID(id string) bool { return azurepower.ValidVMID(id) }
 type azurePower interface {
 	Read(ctx context.Context, vmID string) (azurepower.VM, error)
 	VaultToken(ctx context.Context, refused string) (string, error)
+	ManagementToken(ctx context.Context, refused string) (string, error)
 }
 
 // cloud is the keeper's own sign-in at Azure.
@@ -35,6 +36,21 @@ func newCloud(id AzureIdentity) (cloud, error) {
 func (c cloud) power(ctx context.Context, vmID string) (string, error) {
 	vm, err := c.client.Read(ctx, vmID)
 	return string(vm.Power), err
+}
+
+func (c cloud) managementToken(ctx context.Context, refused string) (string, error) {
+	return c.client.ManagementToken(ctx, refused)
+}
+
+const managementURL = azurepower.ManagementURL
+
+func scheduleURL(vmID string) string { return azurepower.ScheduleURL(vmID) }
+
+// shutdownClock is the time of day at which Azure turns the VM off, "HHMM" in
+// UTC. ok is false when it does not do that every day.
+func shutdownClock(vmID string, body []byte) (clock string, ok bool, err error) {
+	s, err := azurepower.ParseSchedule(vmID, body)
+	return s.Clock, s.Enabled && s.Clock != "", err
 }
 
 func (c cloud) vaultToken(ctx context.Context, refused string) (string, error) {

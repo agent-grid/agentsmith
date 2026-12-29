@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -162,6 +163,20 @@ func TestExclusionNoticeViews(t *testing.T) {
 	check(true, 0, 0)
 }
 
+// A machine that was removed has its last name there, or none, and never its id.
+func TestExclusionNoticeOfARemovedMachine(t *testing.T) {
+	l, _ := noticeFixture(t)
+	if err := l.e.st.RevokeMachine(t.Context(), l.id[0], l.e.now()); err != nil {
+		t.Fatal(err)
+	}
+	for display, want := range map[string]string{buildN(0): buildN(0) + " (removed)", "": "Removed machine"} {
+		l.exec(`UPDATE machines SET display_name = ? WHERE id = ?`, display, l.id[0])
+		if got := l.e.srv.exclusionAlerts(t.Context(), l.e.now(), false); len(got) != 1 || got[0].Machine != want {
+			t.Errorf("%+v, want %q", got, want)
+		}
+	}
+}
+
 func TestExclusionNoticeUnavailable(t *testing.T) {
 	l, _ := noticeFixture(t)
 	ctx := t.Context()
@@ -187,5 +202,26 @@ func TestExclusionNoticeUnavailable(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatal("missing notice read failure")
+	}
+}
+
+// When only the removed machines can't be read, the others keep their names.
+func TestExclusionNoticeNamesUnread(t *testing.T) {
+	l, _ := noticeFixture(t)
+	l.exec(`CREATE TABLE copied AS SELECT * FROM scaler_exclusions`)
+	l.exec(`UPDATE copied SET id = 'copy', digest = NULL, machine_id = ?`, l.id[1])
+	l.exec(`INSERT INTO scaler_exclusions SELECT * FROM copied`)
+	if err := l.e.st.RevokeMachine(t.Context(), l.id[1], l.e.now()); err != nil {
+		t.Fatal(err)
+	}
+	l.exec(`UPDATE machines SET revoked_at = 'unreadable' WHERE id = ?`, l.id[1])
+	var got []string
+	for _, a := range l.e.srv.exclusionAlerts(t.Context(), l.e.now(), false) {
+		got = append(got, a.Machine)
+	}
+	slices.Sort(got)
+	want := []string{buildN(0), l.id[1]}
+	if slices.Sort(want); !slices.Equal(got, want) {
+		t.Errorf("%q, want %q", got, want)
 	}
 }

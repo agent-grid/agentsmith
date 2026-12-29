@@ -2,13 +2,19 @@ package keeper
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"log/slog"
 	"maps"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -38,7 +44,7 @@ func TestCalls(t *testing.T) {
 	}
 }
 
-// Requests are built in three places: GitHub, the vault, the dashboard.
+// Requests are built in four places: GitHub, the vault, the dashboard, Azure.
 func TestSourceSendsOnlyTheCalls(t *testing.T) {
 	names, err := filepath.Glob("*.go")
 	if err != nil {
@@ -78,7 +84,7 @@ func TestSourceSendsOnlyTheCalls(t *testing.T) {
 			return true
 		})
 	}
-	if want := map[string]int{"github.go": 1, "vault.go": 1, "server.go": 1}; !reflect.DeepEqual(built, want) {
+	if want := map[string]int{"github.go": 1, "vault.go": 1, "server.go": 1, "shutdown.go": 1}; !reflect.DeepEqual(built, want) {
 		t.Fatalf("requests are built in %v, want %v", built, want)
 	}
 	if want := map[string]int{"vault.go": 1}; !reflect.DeepEqual(sent, want) {
@@ -441,15 +447,17 @@ func TestOnlineCheck(t *testing.T) {
 // Failing answers quote the token, and nothing of it reaches a log or an error.
 func TestNoSecretInTheLog(t *testing.T) {
 	t.Parallel()
-	for _, fail := range []string{"GET /orgs/acme/actions/runners", "GET /orgs/acme/actions/runners/11", "PUT /orgs/acme/actions/runners/11/labels", "POST /app/installations/456/access_tokens"} {
+	for _, fail := range []string{"GET /orgs/acme/actions/runners", "GET /orgs/acme/actions/runners/11", "PUT /orgs/acme/actions/runners/11/labels", "POST /app/installations/456/access_tokens", "POST /keys",
+		"GET " + schedulePath(testFile(t).Machines[0]), "PUT " + schedulePath(testFile(t).Machines[0])} {
 		w := newWorld(t, true)
+		w.setClock(w.f.Machines[0], "0400")
 		w.setHolds(holdOf(w.f.Machines[0], 1, PhaseHold))
 		w.fail[fail] = 403
 		w.round()
 		w.holds = nil
 		w.round()
 		log := w.log.String()
-		for _, secret := range []string{fakeToken, fakeVault, fakeDashboard, "Bearer", "eyJ"} {
+		for _, secret := range []string{fakeToken, fakeVault, fakeAzure, fakeDashboard, "Bearer", "eyJ"} {
 			if strings.Contains(log, secret) {
 				t.Errorf("%s: the log has %q:\n%s", fail, secret, log)
 			}
@@ -493,9 +501,9 @@ func TestNoWriteOnOldGround(t *testing.T) {
 		during func(*world)
 		writes bool
 	}{
-		"in time":              {PhaseHold, 890 * s, 50 * s, func(w *world) { w.now = w.now.Add(9 * s) }, true},
-		"the answer is old":    {PhaseHold, 60 * s, 50 * s, func(w *world) { w.now = w.now.Add(11 * s) }, false},
-		"the same, back":       {PhaseRelease, 60 * s, 50 * s, func(w *world) { w.now = w.now.Add(11 * s) }, false},
+		"in time":              {PhaseHold, 870 * s, 30 * s, func(w *world) { w.now = w.now.Add(29 * s) }, true},
+		"the answer is old":    {PhaseHold, 60 * s, 30 * s, func(w *world) { w.now = w.now.Add(31 * s) }, false},
+		"the same, back":       {PhaseRelease, 60 * s, 30 * s, func(w *world) { w.now = w.now.Add(31 * s) }, false},
 		"the hold is old":      {PhaseHold, 890 * s, 0, func(w *world) { w.now = w.now.Add(11 * s) }, false},
 		"back has no such end": {PhaseRelease, 890 * s, 0, func(w *world) { w.now = w.now.Add(11 * s) }, true},
 		"switched off":         {PhaseRelease, 0, 0, func(w *world) { w.f.Act = false }, false},
@@ -963,7 +971,7 @@ func TestServerWordsAreNotRepeated(t *testing.T) {
 	for _, id := range []string{fakeDashboard, "http://" + fakeDashboard} {
 		w := newWorld(t, false)
 		h := holdOf(w.f.Machines[0], 1, PhaseHold)
-		h.MachineID, h.Runners = id, nil
+		h.MachineID, h.Runners = id, []Runner{{GitHubID: 99, Name: "x", Scope: "acme", Labels: []string{"linux"}}}
 		w.setHolds(h)
 		w.round()
 		problems, err := w.k.online(t.Context())
@@ -983,7 +991,8 @@ func TestDetailsAreLoggedOnce(t *testing.T) {
 		w.round()
 		w.advance(15 * time.Second)
 	}
-	if n := strings.Count(w.log.String(), "holds not read"); n != 1 {
+	// Once for the labels and once for the shutdown times.
+	if n := strings.Count(w.log.String(), "holds not read"); n != 2 {
 		t.Fatalf("%d lines\n%s", n, w.log.String())
 	}
 }
@@ -1028,6 +1037,8 @@ func TestNothingIsWrittenOnAHalfAnswer(t *testing.T) {
 		"no github_id":         answer("", stop("["+strings.Replace(foreign, `"github_id":11,`, "", 1)+"]")),
 		"a null runner":        answer("", stop("[null]")),
 		"runners are null":     answer("", stop("null")),
+		"no runners":           answer("", stop("[]")),
+		"no runners, release":  answer("", release+","+stop("[]")),
 		"the same and release": answer("", release+","+stop("["+strings.Replace(foreign, `"scope":"acme",`, "", 1)+"]")),
 		"error with a stop":    answer(`"isError":true,`, stop("["+foreign+"]")),
 		"release, null error":  strings.Replace(answer("", release), `"id":1,`, `"id":1,"error":null,`, 1),
@@ -1036,13 +1047,16 @@ func TestNothingIsWrittenOnAHalfAnswer(t *testing.T) {
 		w := matured(t)
 		w.raw = raw
 		w.round()
-		if len(w.puts()) != 0 || len(w.k.alone) != 0 || !slices.Contains(w.k.said, Report{"", BadAnswer}) {
-			t.Errorf("%s: %v, %v, %d waits", name, w.puts(), w.k.said, len(w.k.alone))
+		if len(w.puts()) != 0 || len(w.k.waits.of) != 0 || !slices.Contains(w.k.said, Report{"", BadAnswer}) {
+			t.Errorf("%s: %v, %v, %d waits", name, w.puts(), w.k.said, len(w.k.waits.of))
 		}
 	}
 	// The check of the check: whole answers do let it go.
 	for name, raw := range map[string]string{"release": answer("", release), "none": answer("", "")} {
 		w := matured(t)
+		if name == "release" { // by the server's word, not by the wait
+			w.k.waits.of = nil
+		}
 		w.raw = raw
 		w.round()
 		if len(w.puts()) != 2 {
@@ -1057,12 +1071,11 @@ func TestSlowAnswerAgesTheHold(t *testing.T) {
 	const s = time.Second
 	for name, c := range map[string]struct {
 		age, way time.Duration // of the hold when the server looked; of its answer
-		set      time.Duration // our clock is set back meanwhile
 		writes   bool
 	}{
-		"in time":            {890 * s, 4 * s, 0, true},
-		"over on the way":    {898 * s, 4 * s, 0, false},
-		"a very slow answer": {60 * s, 61 * s, 0, false},
+		"in time":            {890 * s, 4 * s, true},
+		"over on the way":    {898 * s, 4 * s, false},
+		"a very slow answer": {60 * s, 61 * s, false},
 	} {
 		w := newWorld(t, true)
 		h := holdOf(w.f.Machines[0], 1, PhaseHold)
@@ -1100,6 +1113,7 @@ func TestListChangesBeforeAWrite(t *testing.T) {
 		"another sign-in": {func(w *world) { w.f.GitHub.InstallationID++ }, Report{"", RestartNeeded}, false},
 		"another VM":      {func(w *world) { w.f.Machines[0].AzureID += "9" }, Report{"m1", WriteFailed}, false},
 		"another label":   {func(w *world) { w.f.Machines[0].Runners[1].Labels = []string{"x"} }, Report{"m1", WriteFailed}, false},
+		"in other case":   {func(w *world) { w.f.Machines[0].Runners[0].Scope = "Acme" }, Report{"m1", WriteFailed}, true},
 		"taken out":       {func(w *world) { w.f.Machines = w.f.Machines[1:] }, Report{"m1", WriteFailed}, false},
 		"another limit":   {func(w *world) { w.f.MaxHeld++ }, Report{"m1", WriteFailed}, true},
 	} {
@@ -1231,5 +1245,111 @@ func TestWatchOnlyReadsTheRunner(t *testing.T) {
 	w.round()
 	if !slices.Contains(w.k.said, Report{"m1", LabelsChanged}) || strings.Contains(w.log.String(), "would set labels") || len(w.puts()) != 0 {
 		t.Fatalf("%v\n%s", w.k.said, w.log.String())
+	}
+}
+
+// Runners that are slow to read take turns in a preview, too, though it changes
+// nothing: all of them are looked at.
+func TestPreviewLooksAtAll(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, false)
+	w.many(4)
+	w.f.MaxHeld = 4
+	w.k.first = w.f
+	var holds []Hold
+	for i, m := range w.f.Machines {
+		w.put(m.Runners[0].GitHubID, "stop-hold")
+		holds = append(holds, holdOf(m, i+1, PhaseRelease))
+	}
+	w.setHolds(holds...)
+	w.k.limits.writes, w.k.limits.write = 500*time.Millisecond, 400*time.Millisecond
+	w.before = func(what string) {
+		if strings.HasPrefix(what, "GET /orgs/acme/actions/runners/") {
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	for range 5 {
+		w.k.round(t.Context())
+		w.advance(15 * time.Second)
+	}
+	for _, m := range w.f.Machines {
+		if !strings.Contains(w.log.String(), `"would set labels" machine_id=`+m.ID+" ") {
+			t.Errorf("%s was never looked at: %v", m.ID, w.asked)
+		}
+	}
+}
+
+// GitHub refuses a release in the short rest of a round. That is an answer, so
+// after the pause it goes behind a hold that was not tried.
+func TestARefusalIsATurn(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, true)
+	w.f.MaxHeld = 2
+	w.k.first = w.f
+	w.k.limits.writes, w.k.limits.write = 700*time.Millisecond, 500*time.Millisecond
+	w.put(11, "stop-hold")
+	w.put(12, "stop-hold")
+	w.setHolds(holdOf(w.f.Machines[0], 1, PhaseRelease), holdOf(w.f.Machines[1], 2, PhaseHold))
+	const get12, get21 = "GET /orgs/acme/actions/runners/12", "GET /orgs/acme/actions/runners/21"
+	w.slow[get11], w.fail[get12] = true, http.StatusForbidden
+	w.round()
+	w.advance(2 * time.Minute)
+	before := len(w.asked)
+	w.round()
+	after := w.asked[before:]
+	if at := slices.Index(after, get21); at < 0 || slices.Contains(after[:at], get12) {
+		t.Fatalf("%v, then %v", w.asked[:before], after)
+	}
+}
+
+// The vault's sign-in hangs. That of the shutdown times goes on, since it is
+// another client. Not parallel: it changes http.DefaultTransport.
+func TestShutdownTimesHaveTheirOwnSignIn(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the keeper doesn't run there")
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, testKey().Public(), testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := testFile(t)
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.Azure.CertFile, f.Azure.KeyFile = filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	for path, block := range map[string]*pem.Block{
+		f.Azure.CertFile: {Type: "CERTIFICATE", Bytes: der},
+		f.Azure.KeyFile:  {Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(testKey())},
+	} {
+		if err := os.WriteFile(path, pem.EncodeToMemory(block), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dialed := make(chan struct{}, 9)
+	old := http.DefaultTransport
+	http.DefaultTransport = &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		dialed <- struct{}{}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}}
+	t.Cleanup(func() { http.DefaultTransport = old })
+	k, err := newKeeper(f, true, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	for name, call := range map[string]func(){
+		"vault":          func() { _, _ = k.gh.sign(ctx, make([]byte, 32)) },
+		"shutdown times": func() { _, _ = k.times.shutdown.token(ctx, "") },
+	} {
+		go call()
+		select {
+		case <-dialed:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("the sign-in for %s waits for the other one", name)
+		}
 	}
 }

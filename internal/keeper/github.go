@@ -76,7 +76,7 @@ func (c *labelClient) permission() string {
 // bearer is the installation token. It lives for an hour, in memory only.
 func (c *labelClient) bearer(ctx context.Context) (string, error) {
 	now := c.now()
-	if c.token != "" && now.Before(c.renewAt) {
+	if c.token != "" && elapsed(c.renewAt, now) < 0 {
 		return c.token, nil
 	}
 	c.token = ""
@@ -195,7 +195,7 @@ func (c *labelClient) send(ctx context.Context, o op, bearer, query string, body
 
 var errPause = errors.New("GitHub asked for a pause")
 
-func (c *labelClient) paused() bool { return c.now().Before(c.waitFor) }
+func (c *labelClient) paused() bool { return elapsed(c.waitFor, c.now()) < 0 }
 
 // pause obeys a rate limit: until the latest time that GitHub names, and at
 // least a minute, twice as long each further time in a row. GitHub names none

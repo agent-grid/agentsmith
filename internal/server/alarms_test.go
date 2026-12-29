@@ -41,6 +41,17 @@ func newAlarmEnv(t *testing.T, adjust func(*Config)) *alarmEnv {
 	return e
 }
 
+// machines are those that the alarms find, by id.
+func (e *alarmEnv) machines(ids ...string) {
+	e.srv.alarms.fleet = func(context.Context, alarmSettings) (alarmFleet, error) {
+		f := alarmFleet{names: map[string]api.AlarmMachine{}, stopped: map[string]bool{}}
+		for _, id := range ids {
+			f.names[id], f.stopped[id] = api.AlarmMachine{ID: id, Short: id}, false
+		}
+		return f, nil
+	}
+}
+
 func (e *alarmEnv) RoundTrip(r *http.Request) (*http.Response, error) {
 	method := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
 	body, _ := io.ReadAll(r.Body)

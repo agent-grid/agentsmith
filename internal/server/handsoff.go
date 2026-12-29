@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strings"
@@ -41,12 +42,20 @@ func (s *Server) handsOffAlerts(ctx context.Context, set api.ScalerSettings, p s
 	if releaseErr != nil {
 		out = append(out, api.ScalerAlert{Code: "hands_off", Severity: "warning", Text: "Cannot check emergency releases. Verify the owner's audit."})
 	}
+	var ids []string
+	for _, r := range releases {
+		ids = append(ids, r.MachineID)
+	}
+	for _, m := range set.Machines {
+		ids = append(ids, m.MachineID)
+	}
+	removed, err := s.removedMachines(ctx, names, ids)
+	if err != nil {
+		s.Log.Warn("could not read the names of removed machines", "err", err)
+	}
 	for _, r := range releases {
 		since := store.Time(r.EndedAt)
-		name := names[r.MachineID]
-		if name == "" {
-			name = "Removed machine"
-		}
+		name := cmp.Or(names[r.MachineID], removed[r.MachineID], "Removed machine")
 		out = append(out, api.ScalerAlert{Code: "hands_off", EventID: r.ExclusionID, Severity: "warning", MachineID: r.MachineID, Machine: name, Since: &since, Text: "Emergency release ended an exclusion. Check the owner's audit before maintenance."})
 	}
 	if private && p.Controller == "owner" {
@@ -55,10 +64,7 @@ func (s *Server) handsOffAlerts(ctx context.Context, set api.ScalerSettings, p s
 	for _, m := range set.Machines {
 		r, why := p.Rule(m.MachineID, m.AzureID, false)
 		idle := max(set.IdleS, r.IdleS)
-		a := api.ScalerAlert{Code: "hands_off", MachineID: m.MachineID, Machine: names[m.MachineID], Severity: "info"}
-		if a.Machine == "" {
-			a.Machine = "Removed machine"
-		}
+		a := api.ScalerAlert{Code: "hands_off", MachineID: m.MachineID, Machine: cmp.Or(names[m.MachineID], removed[m.MachineID], "Removed machine"), Severity: "info"}
 		if routes := last.Excluded[m.MachineID]; len(routes) > 0 && why != "" {
 			cause := why
 			if r.HandsOff && !private {
