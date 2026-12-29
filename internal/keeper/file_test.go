@@ -13,7 +13,7 @@ import (
 const testAzure = "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/ci/providers/Microsoft.Compute/virtualMachines/"
 
 const goodFile = `{
- "state_dir": "/var/lib/agentsmith-keeper", "alarm_url_file": "/var/lib/agentsmith-keeper/alarm",
+ "alarm_url_file": "/var/lib/agentsmith-keeper/alarm",
  "server": {"url": "https://ci.example.com", "token_file": "/var/lib/agentsmith-keeper/token"},
  "github": {"app_id": "123", "installation_id": 456, "vault_key_id": "https://example-vault.vault.azure.net/keys/app/0123456789abcdef0123456789abcdef"},
  "azure": {"tenant_id": "00000000-0000-4000-8000-000000000002", "client_id": "00000000-0000-4000-8000-000000000003",
@@ -45,9 +45,11 @@ func TestParse(t *testing.T) {
 		"max_held in capitals":   {`"max_held": 1`, `"max_held": 1, "MAX_HELD": 2`},
 		"long s in a key":        {`"scope": "acme"`, `"scope": "acme", "\u017fcope": "other"`},
 		"the same, escaped":      {`"max_held": 1`, `"max_held": 1, "lead_\u017f": 7200`},
+		"long s in a VM":         {"/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/ci/providers/Microsoft.Compute/virtualMachines/build-2", "/sub\u017fcriptions/00000000-0000-4000-8000-000000000001/resourceGroups/ci/providers/Microsoft.Compute/virtualMachines/build-1"},
+		"the hold label again":   {`"labels": ["linux"]`, `"labels": ["\u017ftop-hold"]`},
 		"half a character":       {`"stop-hold"`, `"stop\ud800"`},
 		"not UTF-8":              {`"stop-hold"`, "\"stop\xff\""},
-		"no outside alarm":       {`, "alarm_url_file": "/var/lib/agentsmith-keeper/alarm"`, ``},
+		"no outside alarm":       {` "alarm_url_file": "/var/lib/agentsmith-keeper/alarm",`, ``},
 		"runner id twice in one": {`"github_id": 11`, `"github_id": 13, "github_id": 11`},
 		"max_held too big":       {`"max_held": 1`, `"max_held": 201`},
 		"no hold label":          {`"hold_label": "stop-hold"`, `"hold_label": ""`},
@@ -73,7 +75,10 @@ func TestParse(t *testing.T) {
 		"machine without runner": {`{"github_id": 21, "name": "build-2-a", "scope": "acme", "labels": ["linux", "x64"]}`, ``},
 		"another organization":   {`"name": "build-2-a", "scope": "acme"`, `"name": "build-2-a", "scope": "other"`},
 		"plain http":             {`https://ci.example.com`, `http://ci.example.com`},
-		"relative state dir":     {`"state_dir": "/var`, `"state_dir": "var`},
+		"token file, not UTF-8":  {`agentsmith-keeper/token`, "agentsmith-keeper/token\xff"},
+		"address, not UTF-8":     {`https://ci.example.com`, "https://ci.example.com/\xff"},
+		"half a letter, escaped": {`agentsmith-keeper/cert`, `agentsmith-keeper/\udc00cert`},
+		"the same in the url":    {`https://ci.example.com`, `https://ci.example.com/\udc00`},
 		"relative token file":    {`"token_file": "/var`, `"token_file": "var`},
 		"relative key file":      {`"key_file": "/var`, `"key_file": "var`},
 		"no installation":        {`"installation_id": 456`, `"installation_id": 0`},

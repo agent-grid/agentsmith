@@ -33,7 +33,7 @@ A keeper that is dead can't tell you. Use a service that expects a regular reque
 
 ## 3. The list
 
-`/etc/agentsmith/keeper.json`, on macOS `/Library/Application Support/agentsmith/keeper.json`. It says which machines and runners may be touched and which labels are normal for them. The file and every folder above it must belong to root and be writable by nobody else, or the keeper refuses it.
+`/etc/agentsmith/keeper.json`, on macOS `/Library/Application Support/agentsmith/keeper.json`. It says which machines and runners may be touched and which labels are normal for them. The file and every folder above it must belong to root and be writable by nobody else, or the keeper refuses it. The keeper's account must be able to read the file and its folder: it locks that folder, so that only one keeper changes labels on the host.
 
 ```json
 {
@@ -41,7 +41,6 @@ A keeper that is dead can't tell you. Use a service that expects a regular reque
   "hold_label": "stop-hold",
   "max_held": 1,
   "lead_s": 7200,
-  "state_dir": "/var/lib/agentsmith-keeper",
   "alarm_url_file": "/var/lib/agentsmith-keeper/alarm",
   "server": {"url": "https://agentsmith.example.com", "token_file": "/var/lib/agentsmith-keeper/token"},
   "github": {"app_id": "123", "installation_id": 456,
@@ -56,6 +55,7 @@ A keeper that is dead can't tell you. Use a service that expects a regular reque
 }
 ```
 
+- Change `hold_label` only while nothing is held: a runner with the old one is not put back.
 - List **every** runner of a machine. If one is missing, the machine is never held.
 - A runner whose labels include GitHub's own (`self-hosted`, `Linux`, `X64`) can't be held, because GitHub doesn't let anyone take those off. Register it with `--no-default-labels`.
 - No workflow may ask for the hold label, or for a runner group without a label: such jobs would still reach a held runner.
@@ -80,12 +80,12 @@ Set `"act": true` in the list, then:
 sudo agentsmith service install keeper --user keeper
 ```
 
-After a change of the switch, a sign-in or an address, or after `agentsmith upgrade`, run the same command again: the running keeper doesn't take those up by itself. Changed machines, runners, `max_held` and `lead_s` count from the next round.
+After a change of the switch, the hold label, a sign-in or an address, or after `agentsmith upgrade`, run the same command again: the running keeper doesn't take those up by itself. Changed machines, runners, `max_held` and `lead_s` count from the next round.
 
 ## 6. Switch it off
 
 1. Switch automatic stops off at the dashboard, so that it asks for no new hold.
-2. Wait until `agentsmith keeper check --online` finds nothing held.
+2. Wait until `agentsmith keeper check --online` says `Held now: none`.
 3. `sudo agentsmith service uninstall keeper`.
 4. Pause the outside alarm, and see that something else moves the shutdown times on, or Azure turns the machines off at the time they have.
 
@@ -108,12 +108,12 @@ One line when something begins, one when it is over.
 | `roster_differs` | the runners of a machine are not those of the list | correct the list |
 | `labels_changed` | a runner has labels that are neither normal nor the hold label | set them right by hand |
 | `default_label` | a runner has a label that can't be taken off | register it again without default labels |
-| `not_listed`, `still_held` | something is held that is not in the list | put the machine back into the list |
+| `not_listed`, `still_held` | something is held that is not in the list | `agentsmith keeper check --online` names the hold or the runner; put its machine back into the list |
 | `held_alone` | a machine is held and no hold explains it | nothing: it is released after 20 minutes when Azure says that it is on or off |
 | `cloud_not_read` | the same, but Azure can't be read | look at the Azure sign-in |
 | `held_enough`, `hold_old` | a hold waits for its turn, or came too late | nothing |
 | `shutdown_unfit` | a VM has no daily shutdown in UTC, or it is off | set it in Azure |
 | `shutdown_failed`, `write_failed` | a change was not confirmed; it is tried again | look when it stays |
 | `list_refused` | the list can't be used, nothing is changed | `agentsmith keeper check` says why |
-| `restart_needed` | the switch, a sign-in or an address changed | install the service again |
+| `restart_needed` | the switch, the hold label, a sign-in or an address changed | install the service again |
 | `alarm_failed` | the outside alarm did not take the request | look at its address |

@@ -52,8 +52,8 @@ func TestCheckCommand(t *testing.T) {
 	}
 	if os.Geteuid() != 0 {
 		// Off by default: the list alone switches nothing on.
-		if out, code := run("run"); code != cliutil.NotConfigured || out != "" {
-			t.Fatalf("ran without act: %d %q", code, out)
+		if err := Main([]string{"run"}, &bytes.Buffer{}, &bytes.Buffer{}); cliutil.Code(err) != cliutil.NotConfigured || !strings.Contains(err.Error(), "switched off") {
+			t.Fatalf("ran without act: %v", err)
 		}
 	}
 	if err := os.WriteFile(path, []byte("{}"), 0o644); err != nil {

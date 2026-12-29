@@ -55,19 +55,33 @@ func Main(args []string, stdout, stderr io.Writer) error {
 	if args[0] == "run" {
 		return run(f, watchOnly, stderr)
 	}
+	var held []string
 	if online {
 		k, err := newKeeper(f, false, slog.New(slog.DiscardHandler))
 		if err != nil {
 			return cliutil.Errorf(cliutil.CheckFailed, "%w", err)
 		}
-		problems, err := k.online(context.Background())
+		var problems []string
+		held, problems, err = k.online(context.Background())
 		if err != nil {
 			return cliutil.Errorf(cliutil.Unreachable, "%w", err)
 		}
 		if len(problems) > 0 {
-			return cliutil.Errorf(cliutil.CheckFailed, "%s", strings.Join(problems, "; "))
+			return cliutil.Errorf(cliutil.CheckFailed, "%s. %s", strings.Join(problems, "; "), heldNow(held))
 		}
 	}
+	return result(stdout, f, asJSON, online, held)
+}
+
+func heldNow(held []string) string {
+	if len(held) == 0 {
+		return "Held now: none."
+	}
+	return "Held now: " + strings.Join(held, ", ") + "."
+}
+
+// result is what a check without a problem prints.
+func result(stdout io.Writer, f File, asJSON, online bool, held []string) error {
 	runners := 0
 	for _, m := range f.Machines {
 		runners += len(m.Runners)
@@ -80,10 +94,15 @@ func Main(args []string, stdout, stderr io.Writer) error {
 			HoldLabel string `json:"hold_label"`
 			MaxHeld   int    `json:"max_held"`
 			LeadS     int    `json:"lead_s"`
-		}{true, len(f.Machines), runners, f.HoldLabel, f.MaxHeld, f.LeadS})
+			// Only with --online: the listed machines that are held now.
+			Held []string `json:"held,omitempty"`
+		}{true, len(f.Machines), runners, f.HoldLabel, f.MaxHeld, f.LeadS, held})
 	}
-	_, err = fmt.Fprintf(stdout, "The list is valid: %d machines, %d runners, hold label %s, at most %d held at once.\n",
+	_, err := fmt.Fprintf(stdout, "The list is valid: %d machines, %d runners, hold label %s, at most %d held at once.\n",
 		len(f.Machines), runners, f.HoldLabel, f.MaxHeld)
+	if err == nil && online {
+		_, err = fmt.Fprintf(stdout, "It fits what GitHub, Azure and the server say. %s\n", heldNow(held))
+	}
 	return err
 }
 
@@ -101,7 +120,7 @@ func run(f File, watchOnly bool, stderr io.Writer) error {
 		return cliutil.Errorf(cliutil.NotConfigured, "%w", err)
 	}
 	if !watchOnly {
-		held, err := lock(f.StateDir)
+		held, err := lock(path)
 		if err != nil {
 			return err
 		}

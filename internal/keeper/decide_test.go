@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -129,11 +130,11 @@ func TestDecideTable(t *testing.T) {
 		{name: "the oldest first, whatever the order", holds: answer(holdOf(m1, 10, PhaseHold), holdOf(m2, 9, PhaseHold)), m1: seen(m1), m2: seen(m2),
 			writes: []Write{set(m2, 0, "held")}, reports: []Report{{"m1", HeldEnough}}},
 		{name: "our runners under another machine", holds: answer(unlisted9), m1: seen(m1), m2: seen(m2),
-			reports: []Report{{"m9", NotListed}, {"m1", RosterDiffers}}},
+			reports: []Report{{"", NotListed}, {"m1", RosterDiffers}}},
 		{name: "a runner missing", holds: answer(holdOf(m1, 1, PhaseHold)), m1: seen(m1)[:1], m2: seen(m2), reports: []Report{{"m1", RosterDiffers}}},
 		{name: "a runner too many", holds: answer(holdOf(m1, 1, PhaseHold)), m1: extra, m2: seen(m2), reports: []Report{{"m1", RosterDiffers}}},
 		{name: "wanted, not read", holds: answer(holdOf(m1, 1, PhaseHold)), m2: seen(m2), reports: []Report{{"m1", NotRead}}},
-		{name: "a machine that is not listed", holds: answer(unlisted), m1: seen(m1), m2: seen(m2), reports: []Report{{"m9", NotListed}, {"m2", RosterDiffers}}},
+		{name: "a machine that is not listed", holds: answer(unlisted), m1: seen(m1), m2: seen(m2), reports: []Report{{"", NotListed}, {"m2", RosterDiffers}}},
 		{name: "no hold, held", holds: answer(), m1: seen(m1, "held", "normal"), m2: seen(m2), reports: []Report{{"m1", HeldAlone}}},
 		{name: "no answer", m1: seen(m1, "held", "normal"), m2: seen(m2), reports: []Report{{"", NoAnswer}, {"m1", HeldAlone}}},
 	} {
@@ -165,6 +166,14 @@ func TestDecideComparesLabelsAsGitHub(t *testing.T) {
 func write2(m Machine, to string) []Write { return []Write{set(m, 0, to), set(m, 1, to)} }
 
 func sameWrites(a, b []Write) bool { return len(a)+len(b) == 0 || reflect.DeepEqual(a, b) }
+
+// cloudSays is a read of m1 that took no time.
+func cloudSays(state string, at time.Time) map[string]Reading {
+	if state == "" {
+		return nil
+	}
+	return map[string]Reading{"m1": {State: state, From: at, To: at}}
+}
 
 // waited is a wait that is over.
 func waited(f File, m Machine) map[string]Alone {
@@ -219,7 +228,7 @@ func TestDecideAnswers(t *testing.T) {
 			// The same with the machine held and the wait over.
 			held := allNormal(f)
 			held["m1"] = seen(m, "held", "held")
-			got = Decide(Input{File: f, Holds: a, Seen: held, Now: t0, Power: map[string]string{"m1": "running"}, Alone: waited(f, m)})
+			got = Decide(Input{File: f, Holds: a, Seen: held, Now: t0, Power: cloudSays("running", t0), Alone: waited(f, m)})
 			want = nil
 			if c.code == NoAnswer {
 				want = write2(m, "normal")
@@ -280,7 +289,7 @@ func TestDecideHeldAlone(t *testing.T) {
 	run := func(answers bool, reads ...read) (last Decision, early int) {
 		var alone map[string]Alone
 		for i, r := range reads {
-			in := Input{File: f, Seen: held, Now: t0.Add(r.at), Power: map[string]string{"m1": r.power}, Alone: alone}
+			in := Input{File: f, Seen: held, Now: t0.Add(r.at), Power: cloudSays(r.power, t0.Add(r.at)), Alone: alone}
 			if answers {
 				in.Holds = answer()
 				in.Holds.AsOf = in.Now
@@ -329,7 +338,7 @@ func TestDecideHeldAlone(t *testing.T) {
 		}
 	}
 
-	in := Input{File: f, Holds: answer(), Seen: held, Now: t0, Power: map[string]string{"m1": "running"}, Alone: waited(f, m)}
+	in := Input{File: f, Holds: answer(), Seen: held, Now: t0, Power: cloudSays("running", t0), Alone: waited(f, m)}
 	if got := Decide(in); !sameWrites(got.Writes, write2(m, "normal")) {
 		t.Fatalf("after an hour: %+v", got)
 	}
@@ -371,6 +380,14 @@ func TestDecideHeldAlone(t *testing.T) {
 		}
 	}
 	held["m1"] = seen(m, "held", "held")
+	// Also when the very file changes that the wait came from.
+	own := in
+	own.File = testFile(t)
+	own.Alone = waited(own.File, own.File.Machines[0])
+	own.File.Machines[0].Runners[0].Labels[0] = "other"
+	if got := Decide(own); len(got.Writes) != 0 {
+		t.Fatalf("the file of the wait was changed: %+v", got)
+	}
 	// The same entry in another order goes on waiting.
 	same := in
 	same.File = testFile(t)
@@ -397,7 +414,7 @@ func TestDecideHeldAloneWithGaps(t *testing.T) {
 	m := f.Machines[0]
 	var alone map[string]Alone
 	for i := range 90 {
-		in := Input{File: f, Seen: allNormal(f), Now: t0.Add(time.Duration(i) * 15 * time.Second), Power: map[string]string{"m1": "running"}, Alone: alone}
+		in := Input{File: f, Seen: allNormal(f), Now: t0.Add(time.Duration(i) * 15 * time.Second), Power: cloudSays("running", t0.Add(time.Duration(i)*15*time.Second)), Alone: alone}
 		in.Seen["m1"] = seen(m, "held", "held")
 		if i%2 == 0 && i > 0 {
 			in.Seen = nil
@@ -434,7 +451,7 @@ func TestDecideAfterEachWrite(t *testing.T) {
 			}
 			// Killed after the first write.
 			w := got.Writes[0]
-			i := slices.IndexFunc(now["m1"], func(r Runner) bool { return r.GitHubID == w.Runner.GitHubID })
+			i := slices.IndexFunc(now["m1"], func(r Runner) bool { return sameRunner(r, w.Runner) })
 			now["m1"][i].Labels = w.Labels
 		}
 		if !done {
@@ -471,6 +488,23 @@ func TestDecideHoldsAtMostMaxHeld(t *testing.T) {
 	if got := Decide(in); len(got.Writes) != 0 || !slices.Contains(got.Reports, Report{"m2", HeldEnough}) {
 		t.Fatalf("with an unknown held runner: %+v", got)
 	}
+	// The hold label with another one: nothing is put back, and it still counts.
+	mixed := []string{"STOP-HOLD", "manual"}
+	in.Holds = answer(holdOf(m1, 1, PhaseRelease), holdOf(m2, 2, PhaseHold))
+	for name, change := range map[string]func([]Runner) []Runner{
+		"listed":               func(r []Runner) []Runner { r[0].Labels = mixed; return r },
+		"renamed":              func(r []Runner) []Runner { r[0].Labels, r[0].Name = mixed, "x"; return r },
+		"another organization": func(r []Runner) []Runner { r[0].Labels, r[0].Scope = mixed, "x"; return r },
+		"extra": func(r []Runner) []Runner {
+			return append(r, Runner{GitHubID: 99, Name: "x", Scope: "acme", Labels: mixed})
+		},
+	} {
+		now["m1"] = change(seen(m1))
+		if got := Decide(in); len(got.Writes) != 0 || !slices.Contains(got.Reports, Report{"m2", HeldEnough}) {
+			t.Errorf("%s with the hold label and another: %+v", name, got)
+		}
+	}
+	in.Holds = answer(holdOf(m2, 2, PhaseHold))
 	now["m1"] = seen(m1)
 	in.Strays = 1
 	if got := Decide(in); len(got.Writes) != 0 || !slices.Contains(got.Reports, Report{"m2", HeldEnough}) {
@@ -487,11 +521,12 @@ func TestDecideSameNumberInTwoOrganizations(t *testing.T) {
 	now := allNormal(f)
 	for range 2 {
 		now["m1"] = seen(m, "held", "normal")
-		slices.Reverse(m.Runners) // the order in GitHub's answer
+		want := []Write{{MachineID: "m1", Runner: m.Runners[0], Labels: m.Runners[0].Labels}}
+		slices.Reverse(m.Runners) // the order in the file
 		got := Decide(Input{File: f, Holds: answer(holdOf(m, 1, PhaseRelease)), Seen: now, Now: t0})
 		slices.Reverse(now["m1"])
 		again := Decide(Input{File: f, Holds: answer(holdOf(m, 1, PhaseRelease)), Seen: now, Now: t0})
-		if len(got.Writes) != 1 || !sameWrites(got.Writes, again.Writes) || len(got.Reports)+len(again.Reports) != 0 {
+		if len(now["m1"]) != 2 || !sameWrites(got.Writes, want) || !sameWrites(again.Writes, want) || len(got.Reports)+len(again.Reports) != 0 {
 			t.Fatalf("%+v\n%+v", got, again)
 		}
 	}
@@ -518,6 +553,94 @@ func TestDecideSetsNoOldHold(t *testing.T) {
 		got := Decide(Input{File: f, Holds: a, Seen: allNormal(f), Now: t0})
 		if len(got.Writes) != c.writes || (c.writes == 0) != reflect.DeepEqual(got.Reports, []Report{{"m1", HoldOld}}) {
 			t.Errorf("%+v: %+v", c, got)
+		}
+	}
+}
+
+func TestFoldIsEqualFold(t *testing.T) {
+	texts := []string{"stop-hold", "STOP-HOLD", "\u017ftop-hold", "i", "I", "\u0130", "\u0131", "k", "\u212a", "\u03c3", "\u03c2", "\u03a3", "linux"}
+	for _, a := range texts {
+		for _, b := range texts {
+			if (fold(a) == fold(b)) != strings.EqualFold(a, b) {
+				t.Errorf("%q and %q", a, b)
+			}
+		}
+	}
+}
+
+// The minute of the cloud lies between two reads, not between two rounds: a
+// round can end long after it read.
+func TestDecideCloudMinuteIsBetweenReads(t *testing.T) {
+	f := testFile(t)
+	m := f.Machines[0]
+	held := allNormal(f)
+	held["m1"] = seen(m, "held", "held")
+	const s = time.Second
+	alone := map[string]Alone{"m1": {For: f.waitKey(m), Since: t0.Add(-time.Hour)}}
+	for _, r := range []struct {
+		from, to, decided time.Duration
+		back              bool
+	}{
+		{0, 5 * s, 6 * s, false},
+		{45 * s, 46 * s, 70 * s, false},
+		{64 * s, 70 * s, 71 * s, false}, // 59 seconds after the first was over
+		{65 * s, 70 * s, 71 * s, true},
+	} {
+		got := Decide(Input{File: f, Holds: nil, Seen: held, Now: t0.Add(r.decided), Alone: alone,
+			Power: map[string]Reading{"m1": {State: "running", From: t0.Add(r.from), To: t0.Add(r.to)}}})
+		if alone = got.Alone; (len(got.Writes) > 0) != r.back {
+			t.Fatalf("read at %s: %+v", r.from, got.Writes)
+		}
+	}
+}
+
+// A name of the server that can't be one of ours is another form, and even a
+// possible one is in no report.
+func TestDecideMachineOfTheServer(t *testing.T) {
+	f := testFile(t)
+	h := holdOf(f.Machines[0], 1, PhaseHold)
+	h.Runners = nil
+	for id, want := range map[string]string{"": BadAnswer, "a b": BadAnswer, "m9\n": BadAnswer, "ask_FAKE": NotListed} {
+		h.MachineID = id
+		got := Decide(Input{File: f, Holds: answer(h), Seen: allNormal(f), Now: t0})
+		if !reflect.DeepEqual(got.Reports, []Report{{"", want}}) {
+			t.Errorf("%q: %v", id, got.Reports)
+		}
+	}
+}
+
+// How long a decision may be acted on, by each clock on its own.
+func TestStands(t *testing.T) {
+	const s = time.Second
+	f := testFile(t)
+	m := f.Machines[0]
+	for name, c := range map[string]struct {
+		silent           bool
+		hold             bool
+		asOf, since, now time.Duration // from the decision at t0
+		want             bool
+	}{
+		"hold":                         {hold: true, now: 10 * s, want: true},
+		"the answer gets old":          {hold: true, asOf: -55 * s, since: -60 * s, now: 6 * s},
+		"its clock is ahead":           {hold: true, asOf: 55 * s, since: -840 * s, now: 6 * s},
+		"its clock is ahead, in time":  {hold: true, asOf: 55 * s, since: -840 * s, now: 5 * s, want: true},
+		"its clock is behind":          {hold: true, asOf: -50 * s, since: -895 * s, now: 6 * s},
+		"its clock is behind, in time": {hold: true, asOf: -50 * s, since: -895 * s, now: 5 * s, want: true},
+		"back":                         {since: -time.Hour, now: 60 * s, want: true},
+		"back, the answer gets old":    {since: -time.Hour, now: 61 * s},
+		"silent":                       {silent: true, now: 60 * s, want: true},
+		"silent, a minute ago":         {silent: true, now: 61 * s},
+		"silent, the clock was set":    {silent: true, now: -61 * s},
+	} {
+		h := holdOf(m, 1, PhaseHold)
+		h.Since = t0.Add(c.since)
+		in := Input{File: f, Now: t0, Holds: answer(h)}
+		in.Holds.AsOf = t0.Add(c.asOf)
+		if c.silent {
+			in.Holds = nil
+		}
+		if got := in.stands(Write{MachineID: "m1", Hold: c.hold}, t0.Add(c.now)); got != c.want {
+			t.Errorf("%s: %t", name, got)
 		}
 	}
 }

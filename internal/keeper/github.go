@@ -61,7 +61,8 @@ type labelClient struct {
 
 	token   string
 	renewAt time.Time
-	waitFor time.Time // GitHub asked for a pause
+	waitFor time.Time  // GitHub asked for a pause
+	limited map[op]int // how often in a row
 }
 
 // permission is the only right a token is asked for.
@@ -100,12 +101,18 @@ func (c *labelClient) bearer(ctx context.Context) (string, error) {
 		Permissions map[string]string `json:"permissions"`
 	}
 	ask := map[string]any{"permissions": map[string]string{"organization_self_hosted_runners": c.permission()}}
-	if err := c.send(ctx, opToken, signed+"."+encode(signature), "", ask, &out, c.install); err != nil {
+	if _, err := c.send(ctx, opToken, signed+"."+encode(signature), "", ask, &out, c.install); err != nil {
 		return "", err
 	}
 	life := min(out.ExpiresAt.Sub(now), 61*time.Minute)
 	if !strings.HasPrefix(out.Token, "ghs_") || len(out.Token) < 12 || len(out.Token) > 4096 || life < time.Minute {
 		return "", errGitHub
+	}
+	// GitHub adds metadata: read by itself. Any other right is one too many.
+	for name, right := range out.Permissions {
+		if name != "organization_self_hosted_runners" && (name != "metadata" || right != "read") {
+			return "", errors.New("the token has more rights than were asked for")
+		}
 	}
 	if out.Permissions["organization_self_hosted_runners"] != c.permission() {
 		return "", errors.New("the App has no such right on self-hosted runners")
@@ -116,38 +123,46 @@ func (c *labelClient) bearer(ctx context.Context) (string, error) {
 
 // do is one request with the installation token. A 401 drops the token, so the
 // next round has a new one: nothing is sent twice here.
-func (c *labelClient) do(ctx context.Context, o op, query string, body, dst any, args ...any) error {
-	bearer, err := c.bearer(ctx)
-	if err != nil {
-		return err
+func (c *labelClient) do(ctx context.Context, o op, query string, body, dst any, args ...any) (http.Header, error) {
+	bearer := c.token
+	// A write goes with the token of the read right before it, which has time
+	// left: signing in now would make that read old.
+	if o != opLabels {
+		var err error
+		if bearer, err = c.bearer(ctx); err != nil {
+			return nil, err
+		}
 	}
-	err = c.send(ctx, o, bearer, query, body, dst, args...)
+	if bearer == "" {
+		return nil, errors.New("no sign-in for the write")
+	}
+	header, err := c.send(ctx, o, bearer, query, body, dst, args...)
 	var status statusError
 	if errors.As(err, &status) && status.status == http.StatusUnauthorized {
 		c.token = ""
 	}
-	return err
+	return header, err
 }
 
 // send is the only place that builds a request for GitHub.
-func (c *labelClient) send(ctx context.Context, o op, bearer, query string, body, dst any, args ...any) error {
+func (c *labelClient) send(ctx context.Context, o op, bearer, query string, body, dst any, args ...any) (http.Header, error) {
 	if c.now().Before(c.waitFor) {
-		return errors.New("GitHub asked for a pause")
+		return nil, errors.New("GitHub asked for a pause")
 	}
 	k, known := calls[o]
 	if !known {
-		return errors.New("no such request")
+		return nil, errors.New("no such request")
 	}
 	var payload []byte
 	if body != nil {
 		var err error
 		if payload, err = json.Marshal(body); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	req, err := http.NewRequestWithContext(ctx, k.method, c.base+fmt.Sprintf(k.path, args...)+query, bytes.NewReader(payload))
 	if err != nil {
-		return errors.New("no request for GitHub")
+		return nil, errors.New("no request for GitHub")
 	}
 	req.Header.Set("Authorization", "Bearer "+bearer)
 	req.Header.Set("Accept", "application/vnd.github+json")
@@ -156,36 +171,46 @@ func (c *labelClient) send(ctx context.Context, o op, bearer, query string, body
 		req.Header.Set("Content-Type", "application/json")
 	}
 	status, header, answer, err := fetch(c.http, req)
-	if err != nil {
-		return errGitHub
-	}
+	// The pause first: it also counts when the rest was cut off.
 	if status == http.StatusForbidden || status == http.StatusTooManyRequests {
-		c.pause(status, header)
+		c.pause(o, header)
+	}
+	if err != nil {
+		return nil, errGitHub
 	}
 	if status != http.StatusOK && status != http.StatusCreated {
-		return statusError{"GitHub", status}
+		return nil, statusError{"GitHub", status}
 	}
+	delete(c.limited, o)
 	if json.Unmarshal(answer, dst) != nil {
-		return errGitHub
+		return nil, errGitHub
 	}
-	return nil
+	return header, nil
 }
 
-// pause obeys a rate limit: at most an hour, a minute when GitHub names no time.
-func (c *labelClient) pause(status int, header http.Header) {
+// pause obeys a rate limit: until the latest time that GitHub names, and at
+// least a minute, twice as long each further time in a row. GitHub names none
+// with some of its limits.
+// https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit
+func (c *labelClient) pause(o op, header http.Header) {
 	now := c.now()
-	until := time.Time{}
-	if s, err := strconv.Atoi(header.Get("Retry-After")); err == nil && s >= 0 {
-		until = now.Add(time.Duration(min(s, 3600)) * time.Second)
-	} else if header.Get("X-RateLimit-Remaining") == "0" {
-		if unix, err := strconv.ParseInt(header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
-			until = time.Unix(unix, 0)
-		}
-	} else if status == http.StatusTooManyRequests {
-		until = now.Add(time.Minute)
+	if c.limited == nil {
+		c.limited = map[op]int{}
 	}
-	if limit := now.Add(time.Hour); until.After(limit) {
-		until = limit
+	until := now.Add(min(time.Minute<<min(c.limited[o], 4), 15*time.Minute))
+	c.limited[o]++
+	later := func(t time.Time) {
+		if t.After(until) {
+			until = t
+		}
+	}
+	if s, err := strconv.ParseInt(header.Get("Retry-After"), 10, 64); err == nil {
+		later(now.Add(time.Duration(min(max(s, 0), 24*3600)) * time.Second))
+	}
+	if header.Get("X-RateLimit-Remaining") == "0" {
+		if unix, err := strconv.ParseInt(header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
+			later(time.Unix(min(unix, now.Add(24*time.Hour).Unix()), 0))
+		}
 	}
 	c.waitFor = until
 }
@@ -212,7 +237,8 @@ func (c *labelClient) runner(r ghRunner) (Runner, bool) {
 			return Runner{}, false
 		}
 		out.Labels = append(out.Labels, l.Name)
-		out.Fixed = out.Fixed || l.Type == "read-only"
+		// Only a label known to be ours to take off is one.
+		out.Fixed = out.Fixed || l.Type != "custom"
 	}
 	return out, true
 }
@@ -226,10 +252,11 @@ func (c *labelClient) list(ctx context.Context) (map[int64]Runner, error) {
 			Total   *int       `json:"total_count"`
 			Runners []ghRunner `json:"runners"`
 		}
-		if err := c.do(ctx, opList, fmt.Sprintf("?per_page=100&page=%d", page), nil, &body, c.org); err != nil {
+		header, err := c.do(ctx, opList, fmt.Sprintf("?per_page=100&page=%d", page), nil, &body, c.org)
+		if err != nil {
 			return nil, err
 		}
-		if body.Total == nil || *body.Total < 0 || total >= 0 && *body.Total != total {
+		if body.Runners == nil || body.Total == nil || *body.Total < 0 || total >= 0 && *body.Total != total {
 			return nil, errGitHub
 		}
 		total = *body.Total
@@ -241,6 +268,9 @@ func (c *labelClient) list(ctx context.Context) (map[int64]Runner, error) {
 			out[x.GitHubID] = x
 		}
 		if len(out) == total {
+			if strings.Contains(strings.Join(header.Values("Link"), ","), `rel="next"`) {
+				return nil, errGitHub // there is more than it counts
+			}
 			return out, nil
 		}
 		if len(body.Runners) == 0 || len(out) > total {
@@ -252,7 +282,7 @@ func (c *labelClient) list(ctx context.Context) (map[int64]Runner, error) {
 
 func (c *labelClient) read(ctx context.Context, id int64) (Runner, error) {
 	var body ghRunner
-	if err := c.do(ctx, opRead, "", nil, &body, c.org, id); err != nil {
+	if _, err := c.do(ctx, opRead, "", nil, &body, c.org, id); err != nil {
 		return Runner{}, err
 	}
 	out, ok := c.runner(body)
@@ -268,7 +298,7 @@ func (c *labelClient) set(ctx context.Context, id int64, labels []string) error 
 	var body struct {
 		Labels ghLabels `json:"labels"`
 	}
-	if err := c.do(ctx, opLabels, "", map[string]any{"labels": labels}, &body, c.org, id); err != nil {
+	if _, err := c.do(ctx, opLabels, "", map[string]any{"labels": labels}, &body, c.org, id); err != nil {
 		return err
 	}
 	var got []string

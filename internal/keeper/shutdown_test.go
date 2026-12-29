@@ -1,8 +1,10 @@
 package keeper
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -239,5 +241,79 @@ func TestWatchOnlyMovesNoShutdownTime(t *testing.T) {
 	w.setClock(w.f.Machines[0], "0400")
 	if w.round(); w.moves() != 0 || !strings.Contains(w.log.String(), "would move the shutdown time") {
 		t.Fatalf("%v\n%s", w.azure, w.log.String())
+	}
+}
+
+// Whatever takes the ground from a write while the schedule is read stops it.
+func TestNoShutdownWriteOnOldGround(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		during func(*world)
+		moves  int
+	}{
+		"in time":           {func(w *world) { w.now = w.now.Add(59 * time.Second) }, 1},
+		"the answer is old": {func(w *world) { w.now = w.now.Add(61 * time.Second) }, 0},
+		"the decision too":  {func(w *world) { w.holds.(*Holds).LastDecisionAt = t0; w.now = w.now.Add(45 * time.Second) }, 1},
+		"no decision":       {func(w *world) { w.now = w.now.Add(20 * time.Second) }, 0},
+		"switched off":      {func(w *world) { w.f.Act = false }, 0},
+		"machine taken out": {func(w *world) { w.f.Machines = w.f.Machines[1:] }, 0},
+		"list gone":         {func(w *world) { w.loadErr = os.ErrNotExist }, 0},
+	} {
+		w := newWorld(t, true)
+		m := w.f.Machines[0]
+		w.setClock(m, "0400")
+		if name == "no decision" {
+			w.holds.(*Holds).LastDecisionAt = t0.Add(-14*time.Minute - 50*time.Second)
+		}
+		first := true
+		w.before = func(what string) {
+			if what == "GET "+schedulePath(m) && first {
+				w.mu.Lock()
+				defer w.mu.Unlock()
+				first = false
+				c.during(w)
+			}
+		}
+		w.round()
+		if w.moves() != c.moves || c.moves == 0 && !slices.Contains(w.k.said, Report{"m1", ShutdownFailed}) {
+			t.Errorf("%s: %d writes, %v", name, w.moves(), w.k.said)
+		}
+	}
+}
+
+// The write goes with the token of the read before it, and once, also after a 401.
+func TestShutdownWriteGoesOutOnce(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, true)
+	m := w.f.Machines[0]
+	w.f.Machines = w.f.Machines[:1]
+	w.setClock(m, "0400")
+	w.fail["PUT "+schedulePath(m)] = http.StatusUnauthorized
+	w.k.shutdown.token = func(context.Context, string) (string, error) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.azure = append(w.azure, "token")
+		return fakeAzure, nil
+	}
+	w.round()
+	if want := []string{"token", "GET " + schedulePath(m), "PUT " + schedulePath(m)}; !slices.Equal(w.azure, want) {
+		t.Fatalf("%v, want %v", w.azure, want)
+	}
+}
+
+// Label writes that take the whole round leave the shutdown times theirs.
+func TestSlowRunnersKeepNoShutdownTimeWaiting(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, true)
+	m := w.f.Machines[0]
+	w.k.limits.round, w.k.limits.write = time.Second, time.Second
+	w.setClock(m, "0400")
+	w.put(11, "stop-hold")
+	w.put(12, "stop-hold")
+	w.slow[get11] = true
+	w.setHolds(holdOf(m, 1, PhaseRelease))
+	w.round()
+	if w.clockOf(m) != "0504" {
+		t.Fatalf("%s, %v", w.clockOf(m), w.k.said)
 	}
 }

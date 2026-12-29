@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Hold.Phase. A closed hold is not in the answer.
@@ -73,7 +74,7 @@ func (h *Holds) understood() bool {
 	machines, numbers := map[string]bool{}, map[int64]bool{}
 	for _, x := range h.Holds {
 		n := x.number()
-		if n == 0 || numbers[n] || x.MachineID == "" || machines[x.MachineID] || x.Since.IsZero() || x.Since.After(h.AsOf) ||
+		if n == 0 || numbers[n] || !machineRE.MatchString(x.MachineID) || machines[x.MachineID] || x.Since.IsZero() || x.Since.After(h.AsOf) ||
 			(x.Phase != PhaseHold && x.Phase != PhaseStopSent && x.Phase != PhaseRelease) {
 			return false
 		}
@@ -87,7 +88,7 @@ const (
 	NoAnswer       = "no_answer"       // the server gave no whole, recent answer
 	BadAnswer      = "bad_answer"      // it did, with something this version doesn't know
 	HoldLabel      = "hold_label"      // the server looks for another hold label than the file has
-	NotListed      = "not_listed"      // a hold for a machine that is not in the file
+	NotListed      = "not_listed"      // a hold for a machine that is not in the file; check --online names the hold
 	NotRead        = "not_read"        // GitHub did not show the runners
 	RosterDiffers  = "roster_differs"  // the runners are not those of the file
 	LabelsChanged  = "labels_changed"  // a label that is neither normal nor ours
@@ -95,16 +96,16 @@ const (
 	HeldEnough     = "held_enough"     // max_held machines are held
 	HoldOld        = "hold_old"        // asked for too long ago for a stop
 	HeldAlone      = "held_alone"      // held, and no hold explains it
-	WriteFailed    = "write_failed"    // GitHub did not take a label, or gave no clear answer
+	WriteFailed    = "write_failed"    // a label was not written: GitHub gave no clear yes, or the round was over first
 	GitHubFailed   = "github_failed"   // the runner list could not be read
 	StillHeld      = "still_held"      // a runner that is not in the file has our hold label
 	ListRefused    = "list_refused"    // the file is gone or not valid any more
+	RestartNeeded  = "restart_needed"  // another sign-in, address, hold label or switch in the file
+	CloudNotRead   = "cloud_not_read"  // held alone long enough, but the cloud does not say what the machine does
 	NoDecision     = "no_decision"     // the server has not decided for 15 minutes: no shutdown time is moved
 	ShutdownUnfit  = "shutdown_unfit"  // Azure has no daily shutdown in UTC for the VM, or it is off
 	ShutdownFailed = "shutdown_failed" // the shutdown time was not read, or its move not confirmed
 	AlarmFailed    = "alarm_failed"    // the outside alarm did not take the ping
-	RestartNeeded  = "restart_needed"  // another sign-in, address or switch in the file
-	CloudNotRead   = "cloud_not_read"  // held alone long enough, but the cloud does not say what the machine does
 )
 
 // Report is what somebody should know. It changes nothing.
@@ -127,10 +128,10 @@ type Input struct {
 	Holds *Holds              // nil without an answer
 	Unfit bool                // there was one, in a form that can't be read
 	Seen  map[string][]Runner // by machine: what GitHub shows. No entry, or nil: not read
-	// Strays is how many other runners have our hold label: their machine was
+	// Strays is how many other runners are marked: their machine was
 	// taken out of the file too early.
 	Strays int
-	Power  map[string]string // by machine: the cloud's word, read this round. "" is not known
+	Power  map[string]Reading // by machine: the cloud's word, read this round. No entry: not known
 	// Now is time.Now() as it is: with its monotonic reading the waits below
 	// don't end early when somebody sets the clock.
 	Now time.Time
@@ -139,16 +140,22 @@ type Input struct {
 	Alone map[string]Alone
 }
 
+// Reading is what the cloud said of a machine, and when it was asked.
+type Reading struct {
+	State    string
+	From, To time.Time // before the request and after the answer
+}
+
 // Alone is the wait of a held machine that no hold explains.
 type Alone struct {
 	// For is what waited (File.waitKey). Anything else under the same
 	// machine_id waits for itself.
 	For   string
 	Since time.Time
-	// Power is running or deallocated and what every read since PowerSince
-	// said, or "".
-	Power      string
-	PowerSince time.Time
+	// Power is running or deallocated and what every read said from the first
+	// one, over at PowerSince, to the last one, begun at PowerLast; or "".
+	Power                 string
+	PowerSince, PowerLast time.Time
 }
 
 // waitKey names all that a wait is about: which runners get which labels back in
@@ -170,21 +177,22 @@ func (f File) waitKey(m Machine) string {
 }
 
 // next is the wait after one more read of the cloud.
-func (a Alone) next(key, power string, now time.Time) Alone {
+func (a Alone) next(key string, said Reading, now time.Time) Alone {
 	if a.Since.IsZero() || a.For != key {
 		a = Alone{For: key, Since: now}
 	}
 	switch {
-	case power != cloudRunning && power != cloudDeallocated:
+	case said.State != cloudRunning && said.State != cloudDeallocated:
 		a.Power, a.PowerSince = "", time.Time{}
-	case power != a.Power:
-		a.Power, a.PowerSince = power, now
+	case said.State != a.Power:
+		a.Power, a.PowerSince = said.State, said.To
 	}
+	a.PowerLast = said.From
 	return a
 }
 
 func (a Alone) over(now time.Time) bool {
-	return now.Sub(a.Since) >= aloneFor && a.Power != "" && now.Sub(a.PowerSince) >= settledFor
+	return now.Sub(a.Since) >= aloneFor && a.Power != "" && a.PowerLast.Sub(a.PowerSince) >= settledFor
 }
 
 type Decision struct {
@@ -197,16 +205,20 @@ type Decision struct {
 type view struct {
 	read    bool
 	differs bool // a runner is gone, has another name, or is one too many
-	taken   bool // a runner has our hold label, also one that is not in the file
+	taken   bool // a runner has our hold label, also with others or one that is not in the file
 	// Runners of the file by index, by their labels. One in neither is normal
 	// or gone.
 	held, other []int
 	fixed       bool
 }
 
+// marked: the runner has our hold label, alone or with others. That makes its
+// machine count as held. Only a runner with that label alone is put back.
+func (f File) marked(r Runner) bool { return labelSet(r.Labels)[fold(f.HoldLabel)] }
+
 func (f File) view(m Machine, seen []Runner) view {
 	isHeld := func(r Runner) bool { return sameLabels(r.Labels, []string{f.HoldLabel}) }
-	v := view{read: seen != nil, differs: len(seen) != len(m.Runners), taken: slices.ContainsFunc(seen, isHeld)}
+	v := view{read: seen != nil, differs: len(seen) != len(m.Runners), taken: slices.ContainsFunc(seen, f.marked)}
 	for i, want := range m.Runners {
 		at := slices.IndexFunc(seen, func(r Runner) bool { return sameID(r, want) })
 		if at < 0 {
@@ -236,10 +248,22 @@ func sameLabels(a, b []string) bool {
 	return maps.Equal(labelSet(a), labelSet(b))
 }
 
+// fold gives two texts the same form exactly when strings.EqualFold, which the
+// server compares labels with, calls them equal.
+func fold(s string) string {
+	return strings.Map(func(r rune) rune {
+		least := r
+		for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
+			least = min(least, next)
+		}
+		return least
+	}, s)
+}
+
 func labelSet(labels []string) map[string]bool {
 	out := make(map[string]bool, len(labels))
 	for _, l := range labels {
-		out[strings.ToLower(l)] = true
+		out[fold(l)] = true
 	}
 	return out
 }
@@ -272,11 +296,27 @@ func (in Input) inTime(h Hold) bool {
 	return in.Holds.AsOf.Sub(h.Since) <= maxHoldAge && in.Now.Sub(h.Since) <= maxHoldAge
 }
 
+// stands reports whether a write may still be sent now: what it was decided
+// with is no older than an answer may be, and a stop can still follow a hold.
+func (in Input) stands(w Write, now time.Time) bool {
+	since := now.Round(0).Sub(in.Now.Round(0)) // by the wall clock: it goes on while the host sleeps
+	if since.Abs() > maxAnswerAge || in.Holds.recent(in.Now) && !in.Holds.recent(now) {
+		return false
+	}
+	return !w.Hold || in.Holds != nil && slices.ContainsFunc(in.Holds.Holds, func(h Hold) bool {
+		return h.MachineID == w.MachineID && in.Holds.AsOf.Add(since).Sub(h.Since) <= maxHoldAge && now.Sub(h.Since) <= maxHoldAge
+	})
+}
+
 // Decide is the table of SPEC.md §3.12. It keeps nothing that a restart may not
 // lose: the server's holds and GitHub's labels say what is left to do.
 func Decide(in Input) Decision {
 	out := Decision{Alone: map[string]Alone{}}
-	report := func(machine, code string) { out.Reports = append(out.Reports, Report{machine, code}) }
+	report := func(machine, code string) {
+		if r := (Report{machine, code}); !slices.Contains(out.Reports, r) {
+			out.Reports = append(out.Reports, r)
+		}
+	}
 
 	holds := map[string]Hold{}
 	if in.Unfit {
@@ -317,7 +357,7 @@ func Decide(in Input) Decision {
 	for _, h := range asked {
 		m, listed := machines[h.MachineID]
 		if !listed {
-			report(h.MachineID, NotListed)
+			report("", NotListed) // the name is the server's word: it goes into no log
 			continue
 		}
 		v := views[m.ID]
@@ -351,7 +391,7 @@ func Decide(in Input) Decision {
 			if v.read && !back {
 				report(m.ID, HeldAlone)
 			}
-			if in.Now.Sub(a.Since) >= aloneFor && in.Power[m.ID] == "" {
+			if in.Now.Sub(a.Since) >= aloneFor && in.Power[m.ID].State == "" {
 				report(m.ID, CloudNotRead)
 			}
 		}
