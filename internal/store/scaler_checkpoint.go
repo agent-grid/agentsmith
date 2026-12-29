@@ -140,10 +140,12 @@ func handsOff(ctx context.Context, q queryer) (HandsOffRecord, error) {
 // finish the matching commit even if the request goes away during sync.
 // Queries and lock acquisition remain subject to the original deadline.
 type checkpointWrite struct {
-	tx      *sql.Tx
-	stop    func() bool
-	cancel  context.CancelFunc
-	version int64 // zero unless the inventory changed
+	tx               *sql.Tx
+	openDir          func(string) (*os.File, error)
+	stop             func() bool
+	cancel           context.CancelFunc
+	version          int64 // zero unless the inventory changed
+	manualSettlement bool  // commit errors are uncertain even without a new checkpoint
 }
 
 func (s *Store) beginCheckpoint(ctx context.Context) (*checkpointWrite, error) {
@@ -158,7 +160,7 @@ func (s *Store) beginCheckpoint(ctx context.Context) (*checkpointWrite, error) {
 		cancel()
 		return nil, err
 	}
-	return &checkpointWrite{tx: tx, stop: stop, cancel: cancel}, nil
+	return &checkpointWrite{tx: tx, stop: stop, cancel: cancel, openDir: os.Open}, nil
 }
 
 func (w *checkpointWrite) close() {
@@ -174,7 +176,7 @@ func (w *checkpointWrite) commit(ctx context.Context) error {
 		return err
 	}
 	err := w.tx.Commit()
-	if err != nil && w.version != 0 {
+	if err != nil && (w.version != 0 || w.manualSettlement) {
 		return ErrUncertain
 	}
 	return err
@@ -209,6 +211,15 @@ func (w *checkpointWrite) publish(ctx context.Context) error {
 	if errors.Join(err, f.Close()) != nil {
 		return errors.New("cannot write inventory checkpoint")
 	}
+	// Acquire the handle while a refusal can still leave both versions intact.
+	var d *os.File
+	if runtime.GOOS != "windows" {
+		d, err = w.openDir(dir)
+		if err != nil {
+			return errors.New("cannot open inventory checkpoint directory")
+		}
+		defer d.Close()
+	}
 	// Disarm automatic rollback before the last cancellation check. If
 	// the callback already started we must not publish under any condition.
 	if !w.stop() {
@@ -220,15 +231,8 @@ func (w *checkpointWrite) publish(ctx context.Context) error {
 	if os.Rename(f.Name(), path) != nil {
 		return errors.New("cannot write inventory checkpoint")
 	}
-	if runtime.GOOS != "windows" {
-		d, err := os.Open(dir)
-		if err != nil {
-			return ErrUncertain
-		}
-		defer d.Close()
-		if d.Sync() != nil {
-			return ErrUncertain
-		}
+	if d != nil && d.Sync() != nil {
+		return ErrUncertain
 	}
 	return nil
 }

@@ -244,7 +244,7 @@ func (c *cli) handsOff(args []string) error {
 		if err != nil {
 			return inventoryFailure(output, "final", empty, err)
 		}
-		power, err := newMachinePower(set.Azure)
+		power, err := c.historyClient(set.Azure)
 		if err != nil {
 			return inventoryFailure(output, "final", empty, errors.New("cannot read Azure with the configured sign-in"))
 		}

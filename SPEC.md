@@ -2377,6 +2377,8 @@ For each new exclusion generate and save 32 random bytes before sending the requ
 
 **Owner command output, format 1.** Parse stdout as newline-delimited JSON objects. Diagnostics and the sanitized preview diff go to stderr. Keep proof values and digests out of both streams, audits and alerts. This contract covers `show`, `set`, `release`, `break-glass`, `verify-history` and `repair`.
 
+`settle-start` uses the same error receipts and exits. On success it returns one final object with `format_version: 1`, `phase: final`, `request_id`, `outcome: failed` (the start failed) and `applied` (false for preview, true after commit). Failure to prepare a checkpoint, including opening its directory for sync, refuses settlement before publication (exit 1). The start, verified history, inventory and audit remain unchanged. A failure syncing the directory after publication, committing SQLite even without a new checkpoint, or writing the receipt leaves the outcome uncertain (exit 7). Read `show` before retrying.
+
 | Field | Meaning |
 |---|---|
 | `format_version`, `phase`, `outcome` | Integer 1. Phase is `show`, `preview`, `commit`, `wait` or `final`. Outcomes and exit codes below. |

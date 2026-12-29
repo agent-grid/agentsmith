@@ -335,3 +335,75 @@ func TestExclusionCrash(t *testing.T) {
 		})
 	}
 }
+
+func TestExclusionSettlementCommand(t *testing.T) {
+	for _, at := range []string{"staging", "commit", "operation", "output"} {
+		t.Run(at, func(t *testing.T) {
+			dir, raw := historyPair(t)
+			first := historyRun(t, dir, nil, 0, raw, "set", "--apply")
+			st, err := openStore(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			previouslyVerified(t, st, "build-1", testVM(0))
+			op := ""
+			if at == "operation" {
+				op = "example" // a recorded operation keeps history, so no file is written
+			}
+			if _, err := st.DB.Exec(`INSERT INTO scaler_actions(at,machine_id,azure_id,action,kind,stage,sent_at,start_request,start_state,start_operation)
+ VALUES(1,'build-1',?,'start','auto','sent',1,'example','unknown',?)`, testVM(0), op); err != nil {
+				t.Fatal(err)
+			}
+			c := newTestCLI("")
+			c.historyPower = func(api.ScalerAzure) (machinePower, error) {
+				return &fakePower{vm: map[string]azureVM{testVM(0): {Power: vmDeallocated}}, state: azureOperationFailed}, nil
+			}
+			code, outcome := 7, "unknown"
+			switch at {
+			case "staging":
+				code, outcome = 1, "refused"
+				_, err = st.DB.Exec(`CREATE TRIGGER refuse_checkpoint BEFORE INSERT ON scaler_checkpoint
+ BEGIN SELECT RAISE(ABORT,'cannot stage checkpoint'); END`)
+			case "commit", "operation":
+				// Fail only at COMMIT, after the audit and any file publication.
+				_, err = st.DB.Exec(`CREATE TABLE fault(id TEXT REFERENCES machines(id) DEFERRABLE INITIALLY DEFERRED);
+ CREATE TRIGGER fail_commit AFTER INSERT ON audit_log WHEN NEW.action='scaler_start_failed'
+ BEGIN INSERT INTO fault VALUES('missing'); END`)
+			case "output":
+				c.stdout = lostReceipt{}
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = c.main([]string{"scaler", "handsoff", "settle-start", "--data-dir", dir, "--request-id", "example", "--confirm-failed", "--apply"})
+			if cliutil.Code(err) != code {
+				t.Fatalf("want exit %d, got %d: %v", code, cliutil.Code(err), err)
+			}
+			var line inventoryLine
+			if at != "output" && (json.Unmarshal(c.out.Bytes(), &line) != nil || line.Phase != "final" || line.Outcome != outcome) {
+				t.Fatalf("want final %s, got %s", outcome, c.out.String())
+			}
+			var audits, proofs int
+			if err := st.DB.QueryRow(`SELECT (SELECT count(*) FROM audit_log WHERE action='scaler_start_failed'),
+ (SELECT count(*) FROM scaler_history WHERE machine_id='build-1' AND verified_at=98000)`).Scan(&audits, &proofs); err != nil {
+				t.Fatal(err)
+			}
+			got, err := st.ReadHandsOff(t.Context())
+			switch at {
+			case "output":
+				if err != nil || got.Version != first.Version+1 || len(got.Starts) != 0 || got.Status[0].BlockedBy != "history_unverified" || audits != 1 || proofs != 0 {
+					t.Fatal("missing settlement after output failure", err)
+				}
+			case "commit":
+				if !errors.Is(err, store.ErrRollback) || !got.Unreadable || audits != 0 || proofs != 1 {
+					t.Fatal("expected a checkpoint ahead of the rolled-back database", err)
+				}
+			default:
+				if err != nil || got.Version != first.Version || len(got.Starts) != 1 || got.Starts[0].State != store.StartUnknown || got.Status[0].State != "protected_pending" || proofs != 1 || audits != 0 {
+					t.Fatal("rollback changed the start, inventory, proof or audit", err)
+				}
+			}
+		})
+	}
+}
