@@ -26,6 +26,10 @@ const (
 	maxRunners  = 50  // of one machine
 	minLeadS    = 90 * 60
 	maxLeadS    = 12 * 3600
+
+	// stopHold is the only hold label. The server's word is fixed too. With
+	// another one a runner that a person set aside could look held.
+	stopHold = "stop-hold"
 )
 
 // DefaultPath is the list, beside provision.json (SPEC.md §3.5).
@@ -108,10 +112,13 @@ func validLabel(s string) bool {
 	return s != "" && !strings.ContainsRune(s, utf8.RuneError) && len(s) <= 100 && !strings.ContainsFunc(s, func(r rune) bool { return r <= ' ' || r == ',' || r == 0x7f })
 }
 
+// systemTrust reads owners and modes. Tests replace it.
+var systemTrust = config.SystemTrust
+
 // checkPath is the root rule: the file and every folder on its path belong to
 // root, and nobody else can write them. Tests replace it.
 var checkPath = func(path string) error {
-	t := config.SystemTrust()
+	t := systemTrust()
 	t.EUID = 0
 	return t.CheckPath(path)
 }
@@ -199,8 +206,8 @@ func plainKeys(d *json.Decoder, fine func(key string) bool) error {
 
 func (f File) validate() error {
 	switch {
-	case !validLabel(f.HoldLabel):
-		return errors.New("hold_label is not a label")
+	case f.HoldLabel != stopHold:
+		return errors.New("hold_label is not " + stopHold)
 	case f.MaxHeld < 1 || f.MaxHeld > maxMachines:
 		return fmt.Errorf("max_held is not 1 to %d", maxMachines)
 	case f.LeadS < minLeadS || f.LeadS > maxLeadS:

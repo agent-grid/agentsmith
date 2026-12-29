@@ -278,6 +278,15 @@ func TestReadIsRetriedUntilAnAnswer(t *testing.T) {
 	}
 }
 
+// What a bad answer said is not mixed into the next one.
+func TestRetryForgetsTheBadAnswer(t *testing.T) {
+	f, c := newFake(t)
+	f.on("GET", testVM, inTurn(reply(200, vmBody(testVM, `{"a":1}`, "PowerState/running")), reply(200, fmt.Sprintf(`{"id":%q}`, testVM))))
+	if vm, err := c.Read(ctx, testVM); err != nil || vm.Power != Unknown || vm.UniqueID != "" || len(f.sent()) != 2 {
+		t.Fatalf("read = %+v, %v after %d requests", vm, err, len(f.sent()))
+	}
+}
+
 func TestReadRetriesEndWithTheContext(t *testing.T) {
 	f, c := newFake(t)
 	f.on("GET", testVM, reply(500, ``))

@@ -93,7 +93,7 @@ func (v *vault) sign(ctx context.Context, digest []byte) ([]byte, error) {
 			KeyID string `json:"kid"`
 			Value string `json:"value"`
 		}
-		if json.Unmarshal(answer, &out) != nil || !strings.EqualFold(out.KeyID, v.keyID) {
+		if decode(answer, &out) != nil || !strings.EqualFold(out.KeyID, v.keyID) {
 			return nil, errors.New("the vault gave no signature of the key")
 		}
 		signature, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(out.Value, "="))
@@ -123,4 +123,16 @@ func fetch(client *http.Client, req *http.Request) (int, http.Header, []byte, er
 		err = errors.New("too big")
 	}
 	return resp.StatusCode, resp.Header, body, err
+}
+
+// decode reads an answer in which no field is there twice: encoding/json would
+// take the last one, in whatever case.
+func decode(answer []byte, dst any) error {
+	if !json.Valid(answer) { // it also bounds how deep the answer goes
+		return errors.New("no JSON")
+	}
+	if err := plainKeys(json.NewDecoder(bytes.NewReader(answer)), func(string) bool { return true }); err != nil {
+		return err
+	}
+	return json.Unmarshal(answer, dst)
 }

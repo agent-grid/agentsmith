@@ -206,6 +206,13 @@ func TestDecideAnswers(t *testing.T) {
 		"two for a machine":    {func(h *Holds) { h.Holds = append(h.Holds, holdOf(m, 2, PhaseRelease)) }, BadAnswer},
 		"one id twice":         {func(h *Holds) { h.Holds = append(h.Holds, holdOf(f.Machines[1], 1, PhaseHold)) }, BadAnswer},
 		"no list":              {func(h *Holds) { h.Holds = nil }, BadAnswer},
+		"no runners":           {func(h *Holds) { h.Holds[0].Runners = nil }, BadAnswer},
+		"runner without id":    {func(h *Holds) { h.Holds[0].Runners[1].GitHubID = 0 }, BadAnswer},
+		"runner without name":  {func(h *Holds) { h.Holds[0].Runners[1].Name = "" }, BadAnswer},
+		"runner without scope": {func(h *Holds) { h.Holds[0].Runners[1].Scope = "" }, BadAnswer},
+		"scope of no form":     {func(h *Holds) { h.Holds[0].Runners[1].Scope = "acme/web/x" }, BadAnswer},
+		"no labels":            {func(h *Holds) { h.Holds[0].Runners[1].Labels = nil }, BadAnswer},
+		"an empty label":       {func(h *Holds) { h.Holds[0].Runners[1].Labels = []string{"linux", ""} }, BadAnswer},
 		"no hold label":        {func(h *Holds) { h.HoldLabel = "" }, HoldLabel},
 		"other case":           {func(h *Holds) { h.HoldLabel = "Stop-Hold" }, HoldLabel},
 		"other hold label":     {func(h *Holds) { h.HoldLabel = "other-hold" }, HoldLabel},
@@ -213,6 +220,7 @@ func TestDecideAnswers(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := holdOf(m, 1, PhaseHold)
 			h.Since = t0.Add(-2 * time.Minute)
+			h.Runners = slices.Clone(h.Runners)
 			a := answer(h)
 			c.change(a)
 			got := Decide(Input{File: f, Holds: a, Seen: allNormal(f), Now: t0})
@@ -599,7 +607,7 @@ func TestDecideCloudMinuteIsBetweenReads(t *testing.T) {
 func TestDecideMachineOfTheServer(t *testing.T) {
 	f := testFile(t)
 	h := holdOf(f.Machines[0], 1, PhaseHold)
-	h.Runners = nil
+	h.Runners = []Runner{}
 	for id, want := range map[string]string{"": BadAnswer, "a b": BadAnswer, "m9\n": BadAnswer, "ask_FAKE": NotListed} {
 		h.MachineID = id
 		got := Decide(Input{File: f, Holds: answer(h), Seen: allNormal(f), Now: t0})

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"maps"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -78,9 +79,25 @@ func (h *Holds) understood() bool {
 			(x.Phase != PhaseHold && x.Phase != PhaseStopSent && x.Phase != PhaseRelease) {
 			return false
 		}
+		// A runner without its scope or id could be one of ours unseen.
+		if x.Runners == nil || slices.ContainsFunc(x.Runners, func(r Runner) bool {
+			return r.GitHubID <= 0 || r.Name == "" || !anyScopeRE.MatchString(r.Scope) || r.Labels == nil || slices.Contains(r.Labels, "")
+		}) {
+			return false
+		}
 		machines[x.MachineID], numbers[n] = true, true
 	}
 	return true
+}
+
+// anyScopeRE also takes a repository, which the server may hold runners of.
+var anyScopeRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,99}(/[A-Za-z0-9._-]{1,100})?$`)
+
+// elapsed is the time from one look at our clock to a later one. The monotonic
+// clock stands still while the host sleeps, the other one can be set: the longer
+// time counts.
+func elapsed(from, to time.Time) time.Duration {
+	return max(to.Sub(from), to.Round(0).Sub(from.Round(0)))
 }
 
 // Codes of a Report.
@@ -131,6 +148,8 @@ type Input struct {
 	// taken out of the file too early.
 	Strays int
 	Power  map[string]Reading // by machine: the cloud's word, read this round. No entry: not known
+	// Asked is when Holds was asked for, so AsOf is no earlier. Zero: Now.
+	Asked time.Time
 	// Now is time.Now() as it is: with its monotonic reading the waits below
 	// don't end early when somebody sets the clock.
 	Now time.Time
@@ -289,21 +308,28 @@ func namesRunnerOf(h Hold, m Machine) bool {
 	})
 }
 
+// age is how long ago the holds were asked for.
+func (in Input) age(now time.Time) time.Duration {
+	if in.Asked.IsZero() {
+		return elapsed(in.Now, now)
+	}
+	return elapsed(in.Asked, now)
+}
+
 // inTime: a stop can still be sent under the hold, by the server's clock and
-// by ours.
-func (in Input) inTime(h Hold) bool {
-	return in.Holds.AsOf.Sub(h.Since) <= maxHoldAge && in.Now.Sub(h.Since) <= maxHoldAge
+// by ours. Its clock went on at least since it was asked.
+func (in Input) inTime(h Hold, now time.Time) bool {
+	return in.Holds.AsOf.Sub(h.Since)+in.age(now) <= maxHoldAge && now.Sub(h.Since) <= maxHoldAge
 }
 
 // stands reports whether a write may still be sent now: what it was decided
 // with is no older than an answer may be, and a stop can still follow a hold.
 func (in Input) stands(w Write, now time.Time) bool {
-	since := now.Round(0).Sub(in.Now.Round(0)) // by the wall clock: it goes on while the host sleeps
-	if since.Abs() > maxAnswerAge || in.Holds.recent(in.Now) && !in.Holds.recent(now) {
+	if in.age(now).Abs() > maxAnswerAge || in.Holds.recent(in.Now) && !in.Holds.recent(now) {
 		return false
 	}
 	return !w.Hold || in.Holds != nil && slices.ContainsFunc(in.Holds.Holds, func(h Hold) bool {
-		return h.MachineID == w.MachineID && in.Holds.AsOf.Add(since).Sub(h.Since) <= maxHoldAge && now.Sub(h.Since) <= maxHoldAge
+		return h.MachineID == w.MachineID && in.inTime(h, now)
 	})
 }
 
@@ -321,7 +347,7 @@ func Decide(in Input) Decision {
 	if in.Unfit {
 		report("", BadAnswer)
 		return out
-	} else if !in.Holds.recent(in.Now) {
+	} else if !in.Holds.recent(in.Now) || in.age(in.Now) > maxAnswerAge {
 		report("", NoAnswer)
 	} else {
 		// A server that is there but doesn't agree with us may be stopping any
@@ -360,7 +386,7 @@ func Decide(in Input) Decision {
 			continue
 		}
 		v := views[m.ID]
-		if h.Phase != PhaseHold || crossed[m.ID] || !sameRoster(m, h.Runners) || !v.read || v.differs || v.fixed || len(v.other) > 0 || !in.inTime(h) {
+		if h.Phase != PhaseHold || crossed[m.ID] || !sameRoster(m, h.Runners) || !v.read || v.differs || v.fixed || len(v.other) > 0 || !in.inTime(h, in.Now) {
 			continue
 		}
 		if v.taken {
@@ -374,11 +400,11 @@ func Decide(in Input) Decision {
 	for _, m := range in.File.Machines {
 		v := views[m.ID]
 		hold, open := holds[m.ID]
-		if crossed[m.ID] || open && !sameRoster(m, hold.Runners) {
-			report(m.ID, RosterDiffers)
+		if open && hold.Phase == PhaseStopSent {
 			continue
 		}
-		if open && hold.Phase == PhaseStopSent {
+		if crossed[m.ID] || open && !sameRoster(m, hold.Runners) {
+			report(m.ID, RosterDiffers)
 			continue
 		}
 		back := open && hold.Phase == PhaseRelease
@@ -420,7 +446,7 @@ func Decide(in Input) Decision {
 		case !open || v.differs || len(v.other) > 0 || len(v.held) == len(m.Runners):
 		case v.fixed:
 			report(m.ID, DefaultLabel)
-		case !in.inTime(hold):
+		case !in.inTime(hold, in.Now):
 			report(m.ID, HoldOld)
 		case !admitted[m.ID]:
 			report(m.ID, HeldEnough)

@@ -1,6 +1,7 @@
 package keeper
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -394,7 +395,6 @@ func TestChangedListWhileRunning(t *testing.T) {
 		"gone":          {func() (File, error) { return File{}, os.ErrNotExist }, ListRefused},
 		"refused":       {func() (File, error) { return File{}, errors.New("writable by group") }, ListRefused},
 		"switched off":  {func() (File, error) { f := good; f.Act = false; return f, nil }, RestartNeeded},
-		"hold label":    {func() (File, error) { f := good; f.HoldLabel = "x-hold"; return f, nil }, RestartNeeded},
 		"other sign-in": {func() (File, error) { f := good; f.GitHub.InstallationID++; return f, nil }, RestartNeeded},
 	} {
 		w.k.load = c.load
@@ -521,7 +521,7 @@ func TestNoWriteOnOldGround(t *testing.T) {
 				}
 			}
 			w.round()
-			if wrote := slices.Contains(w.puts(), put11); wrote != c.writes || !wrote && !slices.Contains(w.k.said, Report{"m1", WriteFailed}) {
+			if wrote := slices.Contains(w.puts(), put11); wrote != c.writes || !wrote && !slices.Contains(w.k.said, Report{"m1", WriteFailed}) && !slices.Contains(w.k.said, Report{"", ListRefused}) {
 				t.Fatalf("%v %v", w.puts(), w.k.said)
 			}
 		})
@@ -759,8 +759,18 @@ func TestAnswersOfTheDashboard(t *testing.T) {
 		"tool error":        {whole("1", `{"isError":true,"content":[]}`), false, false},
 		"rpc error":         {`{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"x"}}`, false, false},
 		"rpc error, no id":  {`{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"x"}}`, false, false},
-		"error of another":  {`{"jsonrpc":"2.0","id":2,"error":{"code":-32603}}`, false, true},
-		"error and result":  {`{"jsonrpc":"2.0","id":1,"error":{"code":1},"result":{"structuredContent":` + holds + `}}`, false, true},
+		"error of another":  {`{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"x"}}`, false, true},
+		"error and result":  {`{"jsonrpc":"2.0","id":1,"error":{"code":1,"message":"x"},"result":{"structuredContent":` + holds + `}}`, false, true},
+		"error, null":       {`{"jsonrpc":"2.0","id":1,"error":{"code":1,"message":"x"},"result":null}`, false, true},
+		"null and result":   {`{"jsonrpc":"2.0","id":1,"error":null,"result":{"structuredContent":` + holds + `}}`, false, true},
+		"error without id":  {`{"jsonrpc":"2.0","error":{"code":1,"message":"x"}}`, false, true},
+		"error, no message": {`{"jsonrpc":"2.0","id":1,"error":{"code":1}}`, false, true},
+		"message is number": {`{"jsonrpc":"2.0","id":1,"error":{"code":1,"message":2}}`, false, true},
+		"code in capitals":  {`{"jsonrpc":"2.0","id":1,"error":{"CODE":1,"message":"x"}}`, false, true},
+		"a request, too":    {strings.Replace(content(holds), `"id":1`, `"id":1,"method":"x"`, 1), false, true},
+		"error with holds":  {whole("1", `{"isError":true,"content":[],"structuredContent":`+holds+`}`), false, true},
+		"error, null holds": {whole("1", `{"isError":true,"content":[],"structuredContent":null}`), false, true},
+		"isError is null":   {whole("1", `{"isError":null,"structuredContent":`+holds+`}`), false, true},
 		"error of no code":  {`{"jsonrpc":"2.0","id":1,"error":{"message":"x"}}`, false, true},
 		"error of no form":  {`{"jsonrpc":"2.0","id":1,"error":"x"}`, false, true},
 		"no JSON":           {`<html>`, false, true},
@@ -844,6 +854,7 @@ func TestLengthOfThePause(t *testing.T) {
 		"a short retry":    {429, map[string]string{"Retry-After": "5"}, time.Minute},
 		"reset":            {403, map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset}, 90 * time.Second},
 		"the later one":    {429, map[string]string{"Retry-After": "10", "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset}, 90 * time.Second},
+		"retry at a time":  {403, map[string]string{"Retry-After": t0.Add(10 * time.Minute).UTC().Format(http.TimeFormat)}, 10 * time.Minute},
 		"quota is left":    {403, map[string]string{"X-RateLimit-Remaining": "7", "X-RateLimit-Reset": reset}, time.Minute},
 		"no usable reset":  {403, map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "x"}, time.Minute},
 		"over an hour":     {429, map[string]string{"Retry-After": "7200"}, 2 * time.Hour},
@@ -883,6 +894,10 @@ func TestContradictingPages(t *testing.T) {
 	w.link = `<https://api.github.com/x?page=2>; rel="next"`
 	if _, err := w.k.gh.list(t.Context()); err == nil {
 		t.Error("the count is reached, but there is another page")
+	}
+	w.link = `<https://api.github.com/x?page=2>; rel=next`
+	if _, err := w.k.gh.list(t.Context()); err == nil {
+		t.Error("the same without quotes")
 	}
 	w.link = `<https://api.github.com/x?page=1>; rel="prev"`
 	if _, err := w.k.gh.list(t.Context()); err != nil {
@@ -970,5 +985,251 @@ func TestDetailsAreLoggedOnce(t *testing.T) {
 	}
 	if n := strings.Count(w.log.String(), "holds not read"); n != 1 {
 		t.Fatalf("%d lines\n%s", n, w.log.String())
+	}
+}
+
+// matured is a machine that was held alone long enough: the next round lets it go.
+func matured(t *testing.T) *world {
+	t.Helper()
+	w := newWorld(t, true)
+	w.put(11, "stop-hold")
+	w.put(12, "stop-hold")
+	w.power[w.f.Machines[0].AzureID] = "running"
+	for range 40 { // up to 19.5 minutes
+		w.round()
+		w.advance(30 * time.Second)
+	}
+	if got := w.puts(); len(got) != 0 {
+		t.Fatalf("too early: %v", got)
+	}
+	return w
+}
+
+// A machine's hold that leaves out where a runner is registered, or says two
+// things at once, must not let the runner go: it may be that of a stop.
+func TestNothingIsWrittenOnAHalfAnswer(t *testing.T) {
+	t.Parallel()
+	at := func(d time.Duration) string { return t0.Add(20*time.Minute + d).Format(time.RFC3339) }
+	runner := func(id int, name, labels string) string {
+		return fmt.Sprintf(`{"github_id":%d,"name":%q,"scope":"acme","labels":%s}`, id, name, labels)
+	}
+	stop := func(runners string) string {
+		return `{"id":"2","machine_id":"m2","phase":"stop_sent","since":"` + at(-time.Minute) + `","runners":` + runners + `}`
+	}
+	release := `{"id":"1","machine_id":"m1","phase":"release","since":"` + at(-time.Minute) + `","runners":[` +
+		runner(11, "build-1-a", `["linux","x64"]`) + "," + runner(12, "build-1-b", `["linux"]`) + `]}`
+	foreign := runner(11, "build-1-a", `["linux","x64"]`)
+	answer := func(more, holds string) string {
+		return `{"jsonrpc":"2.0","id":1,"result":{` + more + `"structuredContent":{"as_of":"` + at(0) + `","complete":true,"hold_label":"stop-hold","holds":[` + holds + `]}}}`
+	}
+	for name, raw := range map[string]string{
+		"no scope":             answer("", stop("["+strings.Replace(foreign, `"scope":"acme",`, "", 1)+"]")),
+		"scope is null":        answer("", stop("["+strings.Replace(foreign, `"acme"`, "null", 1)+"]")),
+		"no github_id":         answer("", stop("["+strings.Replace(foreign, `"github_id":11,`, "", 1)+"]")),
+		"a null runner":        answer("", stop("[null]")),
+		"runners are null":     answer("", stop("null")),
+		"the same and release": answer("", release+","+stop("["+strings.Replace(foreign, `"scope":"acme",`, "", 1)+"]")),
+		"error with a stop":    answer(`"isError":true,`, stop("["+foreign+"]")),
+		"release, null error":  strings.Replace(answer("", release), `"id":1,`, `"id":1,"error":null,`, 1),
+		"release, null flag":   answer(`"isError":null,`, release),
+	} {
+		w := matured(t)
+		w.raw = raw
+		w.round()
+		if len(w.puts()) != 0 || len(w.k.alone) != 0 || !slices.Contains(w.k.said, Report{"", BadAnswer}) {
+			t.Errorf("%s: %v, %v, %d waits", name, w.puts(), w.k.said, len(w.k.alone))
+		}
+	}
+	// The check of the check: whole answers do let it go.
+	for name, raw := range map[string]string{"release": answer("", release), "none": answer("", "")} {
+		w := matured(t)
+		w.raw = raw
+		w.round()
+		if len(w.puts()) != 2 {
+			t.Errorf("%s: %v, %v", name, w.puts(), w.k.said)
+		}
+	}
+}
+
+// The answer is as old as the question: what the way took counts for the hold.
+func TestSlowAnswerAgesTheHold(t *testing.T) {
+	t.Parallel()
+	const s = time.Second
+	for name, c := range map[string]struct {
+		age, way time.Duration // of the hold when the server looked; of its answer
+		set      time.Duration // our clock is set back meanwhile
+		writes   bool
+	}{
+		"in time":            {890 * s, 4 * s, 0, true},
+		"over on the way":    {898 * s, 4 * s, 0, false},
+		"a very slow answer": {60 * s, 61 * s, 0, false},
+	} {
+		w := newWorld(t, true)
+		h := holdOf(w.f.Machines[0], 1, PhaseHold)
+		h.Since = w.now.Add(5*s - c.age) // our clock is 5 seconds behind
+		w.setHolds(h)
+		w.holds.(*Holds).AsOf = w.now.Add(5 * s)
+		w.before = func(what string) {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			switch what {
+			case "POST /mcp":
+				w.now = w.now.Add(c.way)
+			case get11:
+				w.now = w.now.Add(s)
+			}
+		}
+		w.round()
+		if got := slices.Contains(w.puts(), put11); got != c.writes {
+			t.Errorf("%s: wrote %t, %v", name, got, w.k.said)
+		}
+	}
+}
+
+// Right before a write the list turns out to be another one. The rest of the
+// round is off, and a wait goes on only when what it is about stayed the same.
+func TestListChangesBeforeAWrite(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		change func(*world)
+		code   Report
+		goesOn bool
+	}{
+		"gone":            {func(w *world) { w.loadErr = os.ErrNotExist }, Report{"", ListRefused}, false},
+		"switched off":    {func(w *world) { w.f.Act = false }, Report{"", RestartNeeded}, false},
+		"another sign-in": {func(w *world) { w.f.GitHub.InstallationID++ }, Report{"", RestartNeeded}, false},
+		"another VM":      {func(w *world) { w.f.Machines[0].AzureID += "9" }, Report{"m1", WriteFailed}, false},
+		"another label":   {func(w *world) { w.f.Machines[0].Runners[1].Labels = []string{"x"} }, Report{"m1", WriteFailed}, false},
+		"taken out":       {func(w *world) { w.f.Machines = w.f.Machines[1:] }, Report{"m1", WriteFailed}, false},
+		"another limit":   {func(w *world) { w.f.MaxHeld++ }, Report{"m1", WriteFailed}, true},
+	} {
+		w := matured(t)
+		good := w.f
+		first := true
+		w.before = func(what string) {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			switch {
+			case what == get11 && first:
+				first = false
+				w.f = testFile(t)
+				w.f.Act = true
+				c.change(w)
+			case strings.HasSuffix(what, "/runners/12"):
+				w.f, w.loadErr = good, nil
+			}
+		}
+		w.round()
+		if len(w.puts()) != 0 || !slices.Contains(w.k.said, c.code) {
+			t.Errorf("%s: %v, %v", name, w.puts(), w.k.said)
+		}
+		w.mu.Lock()
+		w.f, w.loadErr = good, nil
+		w.mu.Unlock()
+		for range 5 {
+			w.advance(30 * time.Second)
+			w.round()
+		}
+		if got := w.puts(); (len(got) != 0) != c.goesOn {
+			t.Errorf("%s: later %v", name, got)
+		}
+	}
+}
+
+// The host sleeps in the middle of a round: nobody looked in that time either.
+func TestGapInsideARound(t *testing.T) {
+	t.Parallel()
+	for _, what := range []string{"GET /orgs/acme/actions/runners", "POST /mcp", get11} {
+		for gap, goesOn := range map[time.Duration]bool{2*time.Minute - time.Second: true, 2 * time.Minute: false} {
+			w := matured(t)
+			first := true
+			w.before = func(now string) {
+				w.mu.Lock()
+				defer w.mu.Unlock()
+				if now == what && first {
+					first = false
+					w.now = w.now.Add(gap)
+				}
+			}
+			w.round()
+			for range 5 {
+				w.advance(30 * time.Second)
+				w.round()
+			}
+			if got := w.puts(); (len(got) != 0) != goesOn {
+				t.Errorf("%s in %s: %v", gap, what, got)
+			}
+		}
+	}
+}
+
+// A runner that GitHub refuses each time brings a pause each time. The others
+// were not tried in it, so they come first after it.
+func TestPauseKeepsTheTurnOfTheOthers(t *testing.T) {
+	t.Parallel()
+	for _, what := range []string{get11, put11} {
+		w := newWorld(t, true)
+		for _, id := range []int64{11, 12, 21} {
+			w.put(id, "stop-hold")
+		}
+		w.fail[what] = http.StatusForbidden
+		w.setHolds(holdOf(w.f.Machines[0], 1, PhaseRelease), holdOf(w.f.Machines[1], 2, PhaseRelease))
+		w.round()
+		if got := w.asked[len(w.asked)-1]; got != what || !slices.Contains(w.k.said, Report{"m2", WriteFailed}) {
+			t.Errorf("%s: went on with %s, %v", what, got, w.k.said)
+		}
+		w.advance(time.Minute)
+		w.round()
+		for _, id := range []int64{12, 21} {
+			if sameLabels(w.labels(id), []string{"stop-hold"}) {
+				t.Errorf("%s: %d is still held: %v", what, id, w.asked)
+			}
+		}
+	}
+}
+
+// While GitHub wants to be left alone, the vault is not asked either.
+func TestNoSignatureInAPause(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, true)
+	w.fail["POST /app/installations/456/access_tokens"] = http.StatusForbidden
+	signed := 0
+	sign := w.k.gh.sign
+	w.k.gh.sign = func(ctx context.Context, digest []byte) ([]byte, error) { signed++; return sign(ctx, digest) }
+	w.round()
+	w.advance(30 * time.Second)
+	w.round()
+	if signed != 1 {
+		t.Fatalf("%d signatures", signed)
+	}
+}
+
+// An answer that says two things says nothing.
+func TestAFieldTwiceIsNoAnswer(t *testing.T) {
+	t.Parallel()
+	var out struct{ Token string }
+	for raw, good := range map[string]bool{
+		`{"token":"a","new":{"x":1}}`: true, `{"token":"a","token":"b"}`: false, `{"token":"a","Token":"b"}`: false,
+		`{"x":[{"y":1,"y":2}]}`: false, `{"token":"a"} {}`: false, strings.Repeat("[", 1<<20): false,
+	} {
+		if err := decode([]byte(raw), &out); (err == nil) != good {
+			t.Errorf("%.40s: %v", raw, err)
+		}
+	}
+}
+
+// The preview reads the runner too, so it says only what would be written.
+func TestWatchOnlyReadsTheRunner(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, false)
+	w.setHolds(holdOf(w.f.Machines[0], 1, PhaseHold))
+	w.before = func(what string) {
+		if what == get11 {
+			w.put(11, "manual")
+		}
+	}
+	w.round()
+	if !slices.Contains(w.k.said, Report{"m1", LabelsChanged}) || strings.Contains(w.log.String(), "would set labels") || len(w.puts()) != 0 {
+		t.Fatalf("%v\n%s", w.k.said, w.log.String())
 	}
 }
