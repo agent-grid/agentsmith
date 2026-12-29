@@ -302,6 +302,66 @@ for docs in '' unknown; do
 	fi
 done
 
+# The release snapshot and the lane script's own tests may be left out only when
+# a push or a pull request changed none of the files they cover.
+(
+	cd "$tmp"
+	git -c init.defaultBranch=main init -q changes-repo || exit 1
+	cd changes-repo || exit 1
+	git config core.hooksPath /dev/null
+	git config user.name "Fixture"
+	git config user.email "fixture@example.com"
+	git commit -qm root --allow-empty || exit 1
+	check_changes() { # check_changes JOB WANT EVENT BASE [CHANGED_FILE]
+		step=$(JOB="$1" "$YQ" -r '.jobs[strenv(JOB)].steps[] | select(.id == "changes") | .run' "$ci")
+		actual=$(EVENT_NAME="$3" BASE_SHA="$4" GITHUB_OUTPUT="$tmp/changes-output" bash -e -c "
+			: >\"\$GITHUB_OUTPUT\"
+			$step" >/dev/null && cat "$tmp/changes-output")
+		if [ "$actual" != "run=$2" ]; then
+			echo "FAIL $1 on $3 after ${5:-no change}: expected run=$2, got $actual"
+			exit 1
+		fi
+	}
+	for job in race-server-rest race-server-third; do
+		if [ "$(JOB="$job" "$YQ" -r '.jobs[strenv(JOB)].steps[] | select(.id == "changes") | .env | .EVENT_NAME + " " + .BASE_SHA' "$ci")" != \
+			'${{ github.event_name }} ${{ github.event.pull_request.base.sha || github.event.before }}' ]; then
+			echo "FAIL $job compares with the wrong commit"
+			exit 1
+		fi
+		covered='.github/workflows/ci.yml go.mod'
+		case "$job" in
+		race-server-rest) covered="$covered .goreleaser.yaml Makefile packaging/README.md scripts/install.sh scripts/install.ps1
+			scripts/check-release.sh scripts/check-go-toolchain.sh scripts/ci-tool.sh LICENSE THIRD_PARTY_NOTICES.md README.md
+			.github/workflows/release.yml" ;;
+		race-server-third) covered="$covered scripts/test-go-race.sh scripts/test-go-race_test.sh scripts/server-race-shards.go
+			scripts/server-race-shards_test.go scripts/race-test-timings.go
+			scripts/regenerate-server-race-weights.py" ;;
+		esac
+		for changed in $covered internal/server/server.go; do
+			want=true
+			[ "$changed" != internal/server/server.go ] || want=false
+			mkdir -p "$(dirname "$changed")"
+			echo "$job" >"$changed"
+			git add . && git commit -qm add || exit 1
+			before=$(git rev-parse HEAD^)
+			git rm -q "$changed" && git commit -qm remove || exit 1
+			for event in push pull_request; do
+				# First the commit that removes the file, then the one that adds it.
+				check_changes "$job" "$want" "$event" "$(git rev-parse HEAD^)" "$changed"
+				git checkout -q HEAD^ && check_changes "$job" "$want" "$event" "$before" "$changed"
+				git checkout -q main
+			done
+		done
+		for event in push pull_request; do
+			check_changes "$job" true "$event" 0000000000000000000000000000000000000000
+			check_changes "$job" true "$event" ''
+		done
+		for event in schedule workflow_dispatch; do
+			check_changes "$job" true "$event" ''
+		done
+	done
+) || fail=1
+
 # Exercise the real classifier against tiny Git commits without scheduling CI.
 (
 	cd "$tmp"

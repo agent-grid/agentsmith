@@ -4,8 +4,9 @@ name: CI
 # Only releases have a runner label of their own.
 # All jobs but `test` start side by side: each heavy job classifies the pull
 # request itself, so none waits for another job first. On a docs-only pull
-# request the heavy jobs test nothing after that step. Runs on main, manual runs
-# and the daily run do everything.
+# request the heavy jobs test nothing after that step. The daily run and manual
+# runs do everything. A push to main leaves out only the release snapshot and the
+# lane script's own tests, when no file they cover changed.
 # A daily run on main, at the quietest hour, race-tests SQLite too.
 #
 # - race-server-first: Go checks, cross-builds and the first duration-weighted
@@ -404,8 +405,8 @@ jobs:
       - *paths
       - *setup-go
       - *fetch_node
-      # On a pull request or a push, run only when a release or installer file
-      # changed. The daily run and manual runs always run it.
+      # On a pull request or a push, run only when a file changed that the release
+      # is built from or checked with, other than the code itself. The daily run and manual runs always run it.
       - name: release files changed
         if: steps.paths.outputs.docs_only != 'true'
         id: changes
@@ -422,8 +423,10 @@ jobs:
             run=false
             while IFS= read -r path; do
               case "$path" in
-              .goreleaser.yaml | Makefile | packaging/* | scripts/install.sh | \
-                scripts/check-release.sh | scripts/ci-tool.sh | \
+              .goreleaser.yaml | Makefile | packaging/* | go.mod | \
+                scripts/install.sh | scripts/install.ps1 | \
+                scripts/check-release.sh | scripts/check-go-toolchain.sh | scripts/ci-tool.sh | \
+                LICENSE | THIRD_PARTY_NOTICES.md | README.md | \
                 .github/workflows/ci.yml | .github/workflows/release.yml)
                 run=true
                 ;;
@@ -476,6 +479,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The merge commit and its parents, one of which is the pull request's base.
+          # On main, a push of several commits lacks the one before it: the lane
+          # script's own tests then run.
           fetch-depth: 2
           persist-credentials: false
           clean: true

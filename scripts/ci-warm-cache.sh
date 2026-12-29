@@ -10,8 +10,8 @@
 # (_work/agentsmith/agentsmith) is the best place for the checkout.
 #
 # --release-builds adds the builds of the release snapshot. They take minutes and
-# help only the first race-server-rest job that makes one: on pushes to main, and
-# on the few pull requests that touch release files.
+# help only the first race-server-rest job that makes one: in the daily run and
+# manual runs, and on the few pull requests and pushes that touch release files.
 #
 # It never blocks a machine's setup: it stops after 15 minutes (20 with the
 # release builds), and any failure prints a warning and exits 0. What it built
