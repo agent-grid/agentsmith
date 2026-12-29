@@ -32,7 +32,7 @@ const laneProcesses = 2
 // about 30 s when Go takes them from its cache.
 var allowancesMS = []int{70_000, 60_000, 70_000, 170_000}
 
-// What a test without a weight counts for. About 94% of the measured tests take
+// What a test without a weight counts for. About 92% of the measured tests take
 // no longer.
 // The timing report names new tests that take longer (race-test-timings.go).
 const unmeasuredMS = 3_000
