@@ -294,21 +294,7 @@ func TestMissedStopInAnOutage(t *testing.T) {
 // decision, not after ten minutes.
 func TestDroppedStopIsRecorded(t *testing.T) {
 	l := idling(t)
-	tried := false
-	l.az.set(func() {
-		l.az.during = func(string) {
-			if !tried {
-				tried = true
-				l.lost()
-				l.e.advance(31 * time.Second)
-			}
-		}
-	})
-	for range 5 {
-		if l.minute(); tried {
-			break
-		}
-	}
+	l.dropStop()
 	l.minute()
 	l.wantSent()
 	l.wantMissed("dropped", 1, 0)
@@ -325,26 +311,9 @@ func TestDroppedStopThenOnAgain(t *testing.T) {
 			t.Parallel()
 			l := idling(t)
 			l.set(func(s *api.ScalerSettings) { l.setUp(s); s.StopEnabled, s.StartEnabled, s.IdleS = true, true, 120 })
-			tried := false
-			l.az.set(func() {
-				l.az.during = func(string) {
-					if !tried {
-						tried = true
-						l.lost()
-						l.e.advance(31 * time.Second)
-					}
-				}
-			})
-			for range 5 {
-				if l.minute(); tried {
-					break
-				}
-			}
+			l.dropStop()
 			c := &l.e.srv.scaler
 			key := refusedKey{l.id[0], true}
-			if why := l.e.srv.lastStop(l.id[0]).why.Reason; why != scaler.PowerUnknown {
-				t.Fatalf("the stop was refused as %q", why)
-			}
 			l.minutes(silent)
 			l.wantMissed("silent", silent, 0)
 			l.hub(func() { l.up[0], l.names[0], l.gh.gone[101] = true, "build-1-a", false })
@@ -373,6 +342,106 @@ func TestDroppedStopThenOnAgain(t *testing.T) {
 		})
 	}
 }
+
+// dropStop goes on until a stop of machine 1 is tried and dropped, as its power
+// is unknown by then.
+func (l *liveFixture) dropStop() {
+	l.t.Helper()
+	tried := false
+	l.az.set(func() {
+		l.az.during = func(string) {
+			if !tried {
+				tried = true
+				l.lost()
+				l.e.advance(31 * time.Second)
+			}
+		}
+	})
+	for range 10 {
+		if l.minute(); tried {
+			break
+		}
+	}
+	c := &l.e.srv.scaler
+	c.actMu.Lock()
+	defer c.actMu.Unlock()
+	if why := c.refused[refusedKey{l.id[0], true}].why.Reason; why != scaler.PowerUnknown {
+		l.t.Fatalf("the stop was refused as %q", why)
+	}
+}
+
+// back: machine 1 reports again, and GitHub has its runner online.
+func (l *liveFixture) back() {
+	l.hub(func() { l.up[0], l.names[0], l.gh.gone[101] = true, "build-1-a", false })
+}
+
+// soon is a decision d later.
+func (l *liveFixture) soon(d time.Duration) {
+	l.t.Helper()
+	l.e.advance(d)
+	l.beat()
+	l.sync()
+	l.sample()
+	l.e.srv.Wait()
+}
+
+// Its stop was dropped, it reported, and it went silent again while the refusal of
+// that try still stood. That is no other stop, so it is still one row. When the new
+// silence lasts, that is another missed stop.
+func TestDroppedStopThenSilentAgain(t *testing.T) {
+	l := idling(t)
+	l.dropStop()
+	l.soon(5 * time.Second)
+	l.wantMissed("dropped", 1, 0)
+	before := l.unknownFrom()
+	l.back()
+	l.soon(5 * time.Second)
+	if from := l.unknownFrom(); !from.IsZero() {
+		t.Fatalf("it reports, but is unknown since %s", from)
+	}
+	l.lost()
+	l.soon(35 * time.Second)
+	if from := l.unknownFrom(); !from.After(before) {
+		t.Fatalf("silent again, but unknown since %s, before since %s", from, before)
+	}
+	if !stopMissed(l.last(), l.id[0]) {
+		t.Fatal("the refusal of the try doesn't stand any more")
+	}
+	l.wantMissed("silent again", 1, 0)
+	l.minutes(8)
+	l.wantMissed("not long enough", 1, 0)
+	l.minutes(4)
+	l.wantMissed("another silence", 2, 1)
+	l.minutes(3)
+	l.wantMissed("and it goes on", 2, 1)
+	l.wantSent()
+}
+
+// Another try that is dropped too is another missed stop.
+func TestDroppedStopTwice(t *testing.T) {
+	l := idling(t)
+	l.set(func(s *api.ScalerSettings) { l.setUp(s); s.StopEnabled, s.StartEnabled, s.IdleS = true, true, 120 })
+	l.dropStop()
+	l.minute()
+	l.wantMissed("the first", 1, 0)
+	l.back()
+	l.dropStop()
+	l.minute()
+	l.wantMissed("the second", 2, 0)
+	l.minutes(3)
+	l.wantMissed("later", 2, 0)
+	l.wantSent()
+}
+
+func (l *liveFixture) last() (last scalerLast) {
+	l.t.Helper()
+	if _, err := l.e.st.ScalerState(l.t.Context(), &last); err != nil {
+		l.t.Fatal(err)
+	}
+	return last
+}
+
+func (l *liveFixture) unknownFrom() time.Time { return l.last().PowerUnknown[l.id[0]] }
 
 // Draining: a person knows about it.
 func TestMissedStopOfADrainedMachine(t *testing.T) {
