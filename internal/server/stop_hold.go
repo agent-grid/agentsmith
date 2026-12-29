@@ -184,7 +184,11 @@ func (s *Server) endHold(ctx context.Context, h *store.ScalerHold, why holdWhy) 
 	}
 	if err == nil {
 		h.Phase, h.PhaseAt, h.Reason = store.HoldRelease, now, reason
-		s.stopTried(h.MachineID, why, true)
+		if why.Why == holdTooLong && s.heldUpElsewhere(h.ID, now) {
+			s.stopHeldUp(h.MachineID)
+		} else {
+			s.stopTried(h.MachineID, why, true)
+		}
 		s.Log.Info("scaler hold ended", "hold", h.ID, "machine_id", h.MachineID, "why", why.Why, "detail", why.Detail)
 	}
 	return err
@@ -315,6 +319,7 @@ type holdTried struct {
 	times int       // in a row, without a hold between them
 	slow  bool      // one was held for it, or sent
 	alone bool      // the read for it and others was cut (nextToHold)
+	other time.Time // when a hold last came to nothing for what GitHub or the server did (stopHeldUp)
 }
 
 // Why a stop comes to nothing without anything being wrong with the machine. A
@@ -323,6 +328,8 @@ var (
 	allReasons  = []string{holdEnough, holdSwitchedOff, holdQueueSlow}
 	workReasons = []string{holdJobWaits, holdApproval, holdJobEnded, holdRunDeleted, holdRunnerBusy}
 	elsewhere   = []string{holdStopped, holdClockBack, refusedLogin, scaler.MinOn, scaler.LastOn, scaler.HistoryUnknown}
+	// lastReasons stay until somebody changes something, and each costs a read.
+	lastReasons = []string{holdRepoRunner, holdOwnLabels, holdGroupOpen, holdNotWatched, scaler.NoJobLabels, scaler.HeldAlready}
 	// ownReasons are why a decision drops a stop for what the machine itself is like.
 	ownReasons = []string{scaler.BusyUnknown, scaler.OffersUnknown, scaler.Draining, scaler.Reserved, scaler.Held}
 )
@@ -330,17 +337,65 @@ var (
 // stopTried notes that a stop of the machine came to nothing, unless that was not
 // about the machine. slow: a hold or the stop itself did. That costs a quarter of an
 // hour and counts at once, but not when work came. A quick refusal counts from the
-// second in a row (triedFor): a job or a failed read can come at any moment.
+// second in a row (triedFor): a job or a failed read can come at any moment. One
+// for lastReasons counts like a slow failure: many such machines would otherwise be
+// first again before each had its turn.
 func (s *Server) stopTried(machine string, why holdWhy, slow bool) {
-	if slices.Contains(allReasons, why.Why) || slices.Contains(elsewhere, why.Why) || slow && slices.Contains(workReasons, why.Why) ||
-		why.Why == holdNotWanted && !slices.Contains(ownReasons, why.Detail) {
-		return
-	}
 	c := &s.scaler.holds
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	s.noteTried(machine, why, slow, false)
+}
+
+// noteTried is stopTried under mu. cut: the read for it did not get to everything.
+func (s *Server) noteTried(machine string, why holdWhy, slow, cut bool) {
+	if slices.Contains(allReasons, why.Why) || slices.Contains(elsewhere, why.Why) || slow && slices.Contains(workReasons, why.Why) ||
+		why.Why == holdNotWanted && !slices.Contains(ownReasons, why.Detail) || azureOut(why) {
+		return
+	}
+	c := &s.scaler.holds
 	t := c.tried[machine]
-	c.tried[machine] = holdTried{at: s.Now(), times: t.times + 1, slow: t.slow || slow}
+	t.at, t.times = s.Now(), t.times+1
+	t.slow = t.slow || slow || slices.Contains(lastReasons, why.Why)
+	t.alone = t.alone || cut
+	c.tried[machine] = t
+}
+
+// azureOut: Azure, or the server's access to it, failed for every machine alike.
+func azureOut(why holdWhy) bool {
+	return (why.Why == refusedAzure || why.Why == guardUnreadable) && slices.Contains([]string{"", azureCredential, azureUnavailable, azureRateLimited}, why.Detail)
+}
+
+// heldUpElsewhere: the hold got no further because GitHub could not be read, or for
+// something with the server.
+func (s *Server) heldUpElsewhere(id int64, now time.Time) bool {
+	c := &s.scaler.holds
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	w := c.watch[id]
+	if w == nil {
+		return false
+	}
+	why := w.waitsFor(now)
+	if why.Why == "" { // the time ran again, but too late
+		why = w.again
+	}
+	return slices.Contains([]string{holdReadFailed, holdReadGap, holdClockBack, holdRestarted, refusedTooMuch}, why.Why)
+}
+
+// stopHeldUp notes a hold that came to nothing for that. The first in turnsKept does
+// not count for whose turn it is. The next does: it may be about this machine after
+// all, such as a repository that can't always be read, and the others wait.
+func (s *Server) stopHeldUp(machine string) {
+	c := &s.scaler.holds
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now, t := s.Now(), c.tried[machine]
+	if !t.other.IsZero() && now.Sub(t.other) < turnsKept {
+		t.at, t.times, t.slow = now, t.times+1, true
+	}
+	t.other = now
+	c.tried[machine] = t
 }
 
 // holdTurns says for which machines a hold is asked for, and when a stop of each
@@ -704,13 +759,15 @@ func (s *Server) followHolds(ctx context.Context) error {
 			why = holdWhy{holdSwitchedOff, ""}
 		case slow:
 			why = holdWhy{holdQueueSlow, ""}
+		case m.ID == 0 && m.ofRepo() != "": // known without a read
+			why = holdWhy{holdRepoRunner, m.ofRepo()}
 		case m.ID != 0 && now.Sub(m.Since) >= store.HoldSendFor:
 			why = holdWhy{holdTooLong, s.holdWaitsFor(m.ID, now).Why}
 		case m.ID != 0 && store.Ahead(m.Since, now):
 			why = holdWhy{holdClockBack, ""}
 		}
 		if why.Why != "" && m.ID == 0 {
-			s.cantHold(m.MachineID, why)
+			s.cantHold(m.MachineID, why, false)
 			continue
 		}
 		if why.Why != "" {
@@ -738,7 +795,7 @@ func (s *Server) followHolds(ctx context.Context) error {
 			return err
 		}
 		c.mu.Lock()
-		if w := c.watch[m.ID]; over && !w.woken {
+		if w := c.watch[m.ID]; w != nil && over && !w.woken {
 			w.woken = true
 			s.wakeScaler()
 		}
@@ -760,7 +817,9 @@ func (s *Server) nextToHold(asks, held []heldMachine, places int) (next []heldMa
 	for i, m := range asks {
 		if len(next) >= places {
 			for _, m := range asks[i:] {
-				s.refuseHold(m.MachineID, holdWhy{holdEnough, ""})
+				if s.refuseHold(m.MachineID, holdWhy{holdEnough, ""}); places <= 0 {
+					delete(c.want, m.MachineID) // it is no longer before those that were not asked for
+				}
 			}
 			break
 		}
@@ -773,6 +832,16 @@ func (s *Server) nextToHold(asks, held []heldMachine, places int) (next []heldMa
 		}
 	}
 	return next
+}
+
+// ofRepo is the first runner of the machine that belongs to a repository, "" for none.
+func (m heldMachine) ofRepo() string {
+	for _, l := range m.Roster {
+		if strings.Contains(l.Scope, "/") {
+			return l.Name
+		}
+	}
+	return ""
 }
 
 // openHolds is how many of the machines have a hold that is not closed. Until
@@ -822,11 +891,12 @@ func stopsReally(set api.ScalerSettings, machine string) bool {
 }
 
 // cantHold remembers why the machine is not held. It is asked for again later.
-func (s *Server) cantHold(machine string, why holdWhy) {
-	s.stopTried(machine, why, false)
+// cut as in noteTried.
+func (s *Server) cantHold(machine string, why holdWhy, cut bool) {
 	c := &s.scaler.holds
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	s.noteTried(machine, why, false, cut)
 	c.withdraw(machine)
 	s.refuseHold(machine, why)
 }
@@ -857,6 +927,7 @@ func (s *Server) readForHolds(ctx context.Context, machines []heldMachine, watch
 		r.cut = r.cut || why.Why == refusedTooMuch
 	}
 	cancel()
+	r.waits = slices.ContainsFunc(machines, func(m heldMachine) bool { return m.Phase == store.HoldWanted })
 	runs := map[string]map[int64]holdRun{}
 	maps.Copy(runs, r.runs)
 	for repo := range r.failed { // what it saw is judged, but the next read has to see it again
@@ -902,16 +973,12 @@ func (s *Server) askHold(ctx context.Context, m heldMachine, r *holdRead, watche
 	why := v.end
 	why.set(v.on.Why, v.on.Detail)
 	why.set(v.block.Why, v.block.Detail)
+	if r.cut && r.waits { // the next reads would be cut too, and the wait of the other one never end
+		why.set(refusedTooMuch, "")
+	}
 	c := &s.scaler.holds
 	if why.Why != "" {
-		s.cantHold(m.MachineID, why)
-		if r.cut && (why.Why == holdReadFailed || why.Why == refusedTooMuch) {
-			c.mu.Lock()
-			t := c.tried[m.MachineID]
-			t.alone = true
-			c.tried[m.MachineID] = t
-			c.mu.Unlock()
-		}
+		s.cantHold(m.MachineID, why, r.cut && (why.Why == holdReadFailed || why.Why == refusedTooMuch))
 		return nil
 	}
 	var checked holdWanted
@@ -933,7 +1000,7 @@ func (s *Server) askHold(ctx context.Context, m heldMachine, r *holdRead, watche
 		return errCantHold
 	})
 	if errors.Is(err, errCantHold) {
-		s.cantHold(m.MachineID, why)
+		s.cantHold(m.MachineID, why, false)
 		return nil
 	}
 	c.mu.Lock()
@@ -943,10 +1010,11 @@ func (s *Server) askHold(ctx context.Context, m heldMachine, r *holdRead, watche
 	due := c.isDue(m.MachineID)
 	if err == nil {
 		delete(c.refused, m.MachineID)
-		if t := c.tried[m.MachineID]; t.slow {
-			t.alone = false
-			c.tried[m.MachineID] = t
-		} else { // what was quickly refused before is over
+		t := c.tried[m.MachineID]
+		if t.alone = false; !t.slow { // what was quickly refused before is over
+			t = holdTried{other: t.other}
+		}
+		if c.tried[m.MachineID] = t; t == (holdTried{}) {
 			delete(c.tried, m.MachineID)
 		}
 		c.watch[h.ID] = &holdWatch{began: h.PhaseAt, why: holdWhy{holdLabelsOn, ""}, gone: map[string]time.Time{}}

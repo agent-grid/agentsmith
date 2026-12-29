@@ -56,13 +56,24 @@ func wantState(t *testing.T, s *Store, id, state, reason, by string) StopRequest
 // A start needs the hold of its machine closed, whatever the machine looks like.
 func TestStartNeedsClosedHold(t *testing.T) {
 	s, hold, now := stopFixture(t)
+	var a api.ScalerAction
 	start := func() error {
-		a := api.ScalerAction{At: now, MachineID: "m1", AzureID: "vm-1", Action: "start", Takes: []string{"1"}}
+		a = api.ScalerAction{At: now, MachineID: "m1", AzureID: "vm-1", Action: "start", Takes: []string{"1"}}
 		return s.SendScalerAction(t.Context(), now, &a, ScalerCheck{})
 	}
 	if err := start(); !errors.Is(err, ErrHoldOpen) {
 		t.Fatalf("while it is wanted: %v", err)
 	}
+	phase := func(p string) {
+		if _, err := s.DB.Exec(`UPDATE scaler_holds SET phase = ? WHERE id = ?`, p, hold); err != nil {
+			t.Fatal(err)
+		}
+	}
+	phase(HoldSent)
+	if err := start(); !errors.Is(err, ErrHoldOpen) {
+		t.Fatalf("while a stop is sent: %v", err)
+	}
+	phase(HoldWanted)
 	if err := s.ReleaseHold(t.Context(), hold, now, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +84,17 @@ func TestStartNeedsClosedHold(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := start(); err != nil {
-		t.Errorf("once it is closed: %v", err)
+		t.Fatalf("once it is closed: %v", err)
+	}
+	for _, p := range []string{HoldWanted, HoldSent, HoldRelease} { // none can come while a start is under way
+		phase(p)
+		if again := a; !errors.Is(s.SendScalerAction(t.Context(), now, &again, ScalerCheck{}), ErrHoldOpen) {
+			t.Errorf("the start was tried again beside a hold in %s", p)
+		}
+	}
+	phase(HoldClosed)
+	if again := a; errors.Is(s.SendScalerAction(t.Context(), now, &again, ScalerCheck{}), ErrHoldOpen) {
+		t.Error("a closed hold keeps the start from being tried again")
 	}
 }
 

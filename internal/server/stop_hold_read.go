@@ -65,6 +65,7 @@ type holdRead struct {
 	runs    map[string]map[int64]holdRun // by repository
 	failed  map[string]holdWhy
 	cut     bool // it ended before everything was asked: too many requests, or no time
+	waits   bool // it was for a hold that waits for its proof too
 }
 
 // isRunner: a is l as its machine's agent reports it.
