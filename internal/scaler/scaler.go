@@ -372,9 +372,9 @@ type End struct {
 // Input is what one decision is made from. Demand is confirmed by its source;
 // with Stale it is not recent, and nothing is decided.
 type Input struct {
-	// waitApprovals: no start ends for a job that waits for an approval
-	// (canStopWithout, which asks what else holds the machine).
-	waitApprovals   bool
+	// over has the starts that no longer wait for a job held for an approval
+	// (Decide).
+	over            []int64
 	HandsOffVersion int64
 	Now             time.Time
 	Stale           bool
@@ -534,8 +534,41 @@ type Decision struct {
 	On       int // listed machines on, or not known to be off
 }
 
-// Decide is the whole decision.
+// Decide is the whole decision. An approval can take days, so a released start
+// does not wait for one if that alone keeps its machine on. Whether it does
+// depends on every other start and stop: such a start is over only in a decision
+// that really stops its machine.
 func Decide(in Input) Decision {
+	out := decide(in)
+	if in.Stale || !in.Settings.Stops {
+		return out
+	}
+	for _, o := range in.Open {
+		if o.Stop || o.Failed || !o.Released || out.ended(o.ID) ||
+			!slices.ContainsFunc(in.Demand, func(w Demand) bool { return w.Held && slices.Contains(o.Takes, w.ID) }) {
+			continue
+		}
+		next := in
+		next.over = append(slices.Clone(in.over), o.ID)
+		// One more that is over must not keep the machine of an earlier one on.
+		if try := decide(next); !slices.ContainsFunc(in.Open, func(x Open) bool {
+			return slices.Contains(next.over, x.ID) && !(try.ended(x.ID) && try.stops(x.Machine))
+		}) {
+			in, out = next, try
+		}
+	}
+	return out
+}
+
+func (d Decision) ended(id int64) bool {
+	return slices.ContainsFunc(d.Ended, func(e End) bool { return e.ID == id })
+}
+
+func (d Decision) stops(machine string) bool {
+	return slices.ContainsFunc(d.Actions, func(a Action) bool { return a.Stop && a.Machine == machine })
+}
+
+func decide(in Input) Decision {
 	d := newDecider(in)
 	if in.Stale {
 		d.out.Stale = true
@@ -612,16 +645,6 @@ func Recheck(in Input, id string, stop bool, req string) Refusal {
 	return Refusal{}
 }
 
-// canStopWithout: the machine of the start o would be stopped now if o were over.
-func (in Input) canStopWithout(o Open) bool {
-	if in.waitApprovals || !in.Settings.Stops {
-		return false
-	}
-	in.waitApprovals = true
-	in.Open = slices.DeleteFunc(slices.Clone(in.Open), func(x Open) bool { return x.ID == o.ID })
-	return Recheck(in, o.Machine, true, "").Reason == "" && !slices.ContainsFunc(in.Machines, func(m Machine) bool { return m.ID == o.Machine && m.CantStop != "" })
-}
-
 type decider struct {
 	in         Input
 	out        Decision
@@ -671,8 +694,7 @@ func (d *decider) settle() {
 		// the assignments of a released start limit each job to one alternative.
 		unsure := d.in.Stale || slices.ContainsFunc(d.in.Demand, func(w Demand) bool {
 			return (w.StopOnly && !w.Held || o.Released && !d.in.Woken[w.ID]) && slices.Contains(o.Takes, w.ID) && !slices.Contains(covered, w.ID) &&
-				// An approval can take days: no machine is kept on just for it.
-				!(w.Held && d.in.canStopWithout(o))
+				!(w.Held && slices.Contains(d.in.over, o.ID))
 		})
 		// Some of its listeners are back and others are not. Those that are keep
 		// their jobs.
@@ -882,6 +904,7 @@ func (m Machine) wasBack(o Open) bool {
 // back, on its machine.
 func (in Input) WasBack(o Open) bool {
 	return slices.ContainsFunc(in.Machines, func(m Machine) bool {
+		m, _ = m.After(in.Known[m.ID])
 		return m.Listed && m.ID == o.Machine && m.Power == On && m.wasBack(o)
 	})
 }

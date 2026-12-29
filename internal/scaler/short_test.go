@@ -369,6 +369,21 @@ func TestStartWithARunnerOnNoList(t *testing.T) {
 	}
 }
 
+// secondLike adds machine c with start 8, like a and start 7, for jobs of its own.
+func secondLike(in *Input) {
+	o, m, w := in.Open[0], in.Machines[0], in.Demand[0]
+	o.ID, o.Machine, o.Takes, m.ID, w.ID = 8, "c", []string{"3", "4"}, "c", "4"
+	in.Open, in.Machines, in.Demand = append(in.Open, o), append(in.Machines, m), append(in.Demand, w)
+	in.Replace["4"] = "c"
+}
+
+// idleFor is a machine idle for an hour, with one free slot for route.
+func idleFor(id string, price float64, route string) Machine {
+	return with(idle(id, price, time.Hour), func(m *Machine) {
+		m.Slots[0].Serves, m.Covers = map[string]bool{route: true}, []string{route}
+	})
+}
+
 // A released start waits for the alternative of its other job. For an approval,
 // which can take days, it does not keep an idle machine on.
 func TestReleasedStartDoesNotWaitForAnApproval(t *testing.T) {
@@ -400,10 +415,39 @@ func TestReleasedStartDoesNotWaitForAnApproval(t *testing.T) {
 		}, nil},
 		{"an approval, stops switched off", Demand{StopOnly: true, Held: true}, func(in *Input) { in.Settings.Stops = false }, nil},
 		{"an approval, a second start like it", Demand{StopOnly: true, Held: true}, func(in *Input) {
-			o, m := in.Open[0], in.Machines[0]
-			o.ID, o.Machine, m.ID = 8, "c", "c"
-			in.Open, in.Machines = append(in.Open, o), append(in.Machines, m)
+			secondLike(in)
 		}, []string{EndOn, EndOn, "stop a", "stop c"}},
+		{"an approval, and min_on keeps this one, not a dearer one", Demand{StopOnly: true, Held: true}, func(in *Input) {
+			in.Settings.MinOn[docs] = 1
+			in.Machines = append(in.Machines, idleFor("c", 2, docs))
+		}, []string{"stop c"}},
+		{"an approval, and min_on keeps a cheaper one", Demand{StopOnly: true, Held: true}, func(in *Input) {
+			in.Settings.MinOn[docs] = 1
+			in.Machines = append(in.Machines, idleFor("c", 0.5, docs))
+		}, []string{EndOn, "stop a"}},
+		{"an approval, and min_on needs one of two such starts", Demand{StopOnly: true, Held: true}, func(in *Input) {
+			in.Settings.MinOn[docs] = 1
+			secondLike(in)
+		}, []string{EndOn, "stop a"}},
+		{"an approval, the last one on after another stop", Demand{StopOnly: true, Held: true}, func(in *Input) {
+			in.Settings.Starts, in.Machines[0].Covers = false, []string{docs}
+			in.Machines = append(in.Machines, idleFor("c", 2, docs))
+		}, []string{"stop c"}},
+		{"an approval, its replacement starts for other work", Demand{StopOnly: true, Held: true}, func(in *Input) {
+			in.Machines[0].Covers = []string{docs}
+			in.Machines[1].Slots = []Slot{{Serves: map[string]bool{docs: true, "acme/web: arm": true}}}
+			in.Open = append(in.Open, Open{ID: 8, Machine: "a", Failed: true, Ended: late})
+			in.Demand = append(in.Demand, Demand{ID: "3", Requires: "acme/web: arm", Since: t0.Add(-time.Hour)})
+		}, []string{"start b"}},
+		{"an approval, its replacement stays free", Demand{StopOnly: true, Held: true}, func(in *Input) {
+			in.Machines[0].Covers = []string{docs}
+			in.Open = append(in.Open, Open{ID: 8, Machine: "a", Failed: true, Ended: late})
+		}, []string{EndOn, "stop a"}},
+		{"an approval, and a third job not read again", Demand{StopOnly: true, Held: true}, func(in *Input) {
+			in.Machines[0] = shared(in.Machines[0], true) // any other is held for a long wait
+			in.Open[0].Takes = append(in.Open[0].Takes, "3")
+			in.Demand = append(in.Demand, Demand{ID: "3", Requires: "acme/web: gpu", Since: t0.Add(-time.Hour), StopOnly: true})
+		}, nil},
 		{"not read again, idle", Demand{StopOnly: true}, nil, nil},
 		{"waits for a runner, idle", Demand{}, func(in *Input) { in.Machines = in.Machines[:1] }, nil},
 	} {
@@ -423,13 +467,26 @@ func TestReleasedStartDoesNotWaitForAnApproval(t *testing.T) {
 				got = append(got, e.How)
 			}
 			for _, a := range d.Actions {
-				if a.Stop {
-					got = append(got, "stop "+a.Machine)
-				}
+				got = append(got, map[bool]string{true: "stop ", false: "start "}[a.Stop]+a.Machine)
 			}
 			if slices.Sort(got); !slices.Equal(got, c.want) {
 				t.Errorf("got %q, want %q", got, c.want)
 			}
 		})
+	}
+}
+
+// WasBack knows the same of a machine as the decision: a list that is too old to
+// be believed after a stop shows no return.
+func TestWasBackKnowsThePower(t *testing.T) {
+	now := t0.Add(time.Minute)
+	in := twoFor(now, false, false, listener("free", ci))
+	in.Machines[0].AgentAt, in.Machines[0].OnlineAt = t0.Add(-time.Hour), now
+	if !in.WasBack(in.Open[0]) {
+		t.Fatal("the return on the list is not seen")
+	}
+	in.Known = map[string]Known{"a": {Started: now.Add(time.Second)}}
+	if in.WasBack(in.Open[0]) {
+		t.Error("a list from before the machine was started again shows a return")
 	}
 }
