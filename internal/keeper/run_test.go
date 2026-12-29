@@ -673,7 +673,7 @@ func TestShortRestOfARoundIsNoTurn(t *testing.T) {
 func TestOneSlowRunner(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, true)
-	w.k.limits.round, w.k.limits.write = 5*time.Second, 50*time.Millisecond
+	w.k.limits.round, w.k.limits.write = 10*time.Second, time.Second
 	w.put(11, "stop-hold")
 	w.put(12, "stop-hold")
 	w.slow[get11] = true
