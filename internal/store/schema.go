@@ -851,4 +851,9 @@ CREATE INDEX alarms_over ON alarms(over_at);
 	`
 ALTER TABLE dropped_runners ADD COLUMN machine_id TEXT NOT NULL DEFAULT '';
 `,
+	// v48: 1 for a managed runner registered without GitHub's default labels
+	// (§3.2). 0 from before this version and from an older agent.
+	`
+ALTER TABLE runners ADD COLUMN no_default_labels INTEGER NOT NULL DEFAULT 0;
+`,
 }

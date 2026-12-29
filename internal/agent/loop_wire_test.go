@@ -102,3 +102,30 @@ func TestFlaggedServiceHeartbeatWireIdentity(t *testing.T) {
 		}
 	}
 }
+
+// The report says when a runner has none of GitHub's default labels. An older
+// server knows no such field: it reads the rest as before, and a runner with the
+// defaults is reported byte for byte as before.
+func TestNoDefaultLabelsOnTheWire(t *testing.T) {
+	for _, bare := range []bool{false, true} {
+		data, err := json.Marshal(runnerForWire(runner.Local{RunnerState: api.RunnerState{RootHash: "aaaaaaaaaaaa", Name: "linux-x64-1", Managed: true, Labels: []string{"size-s"}, NoDefaultLabels: bare}}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := `{"root_hash":"aaaaaaaaaaaa","name":"linux-x64-1","listener":false,"busy":false,"managed":true,"labels":["size-s"]}`
+		if bare {
+			want = `{"root_hash":"aaaaaaaaaaaa","name":"linux-x64-1","listener":false,"busy":false,"managed":true,"labels":["size-s"],"no_default_labels":true}`
+		}
+		if string(data) != want {
+			t.Errorf("sent %s\nwant %s", data, want)
+		}
+		var old struct { // the fields a server from before this one reads
+			RootHash string   `json:"root_hash"`
+			Managed  bool     `json:"managed"`
+			Labels   []string `json:"labels"`
+		}
+		if err := json.Unmarshal(data, &old); err != nil || old.RootHash != "aaaaaaaaaaaa" || !old.Managed || len(old.Labels) != 1 {
+			t.Errorf("an older server reads %+v, %v", old, err)
+		}
+	}
+}

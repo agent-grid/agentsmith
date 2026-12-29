@@ -44,7 +44,19 @@ type releaseAsset struct {
 // runner; nil means pick the next free ones among the names this agent
 // knows. A new runner carries GitHub's default labels (self-hosted, OS,
 // arch) plus only rule labels (as-<slug>, or agentsmith from old servers).
+//
+// Orders and join tokens come here. An order can't ask for a runner without the
+// default labels; a join token's runner that does is refused.
 func Add(ctx context.Context, home string, spec api.RunnerSpec, indexes []int, token, checksum string, out io.Writer) ([]api.AddedRunner, error) {
+	if spec.NoDefaultLabels {
+		return nil, cliutil.Usagef("%s", runnername.NoDefaultLabelsRefused)
+	}
+	return addLocal(ctx, home, spec, indexes, token, checksum, out)
+}
+
+// addLocal is Add for the command on the machine itself, where
+// spec.NoDefaultLabels leaves out GitHub's default labels.
+func addLocal(ctx context.Context, home string, spec api.RunnerSpec, indexes []int, token, checksum string, out io.Writer) ([]api.AddedRunner, error) {
 	if os.Geteuid() == 0 {
 		return nil, errors.New("runner add must run as the runner's non-root user, not root; rerun it as that user")
 	}
@@ -110,7 +122,17 @@ func Add(ctx context.Context, home string, spec api.RunnerSpec, indexes []int, t
 	if err := verifyRelease(archive, expected); err != nil {
 		return nil, err
 	}
-	var added []api.AddedRunner
+	return installAll(ctx, home, archive, version, spec, indexes, count, prefix, token, out)
+}
+
+// installAll installs count runners from the verified archive and returns the
+// ones it saved.
+func installAll(ctx context.Context, home, archive, version string, spec api.RunnerSpec, indexes []int, count int, prefix, token string, out io.Writer) (added []api.AddedRunner, err error) {
+	defer func() {
+		if spec.NoDefaultLabels && len(added) > 0 {
+			fmt.Fprint(out, ownLabelsNote(spec.Labels))
+		}
+	}()
 	for i := 0; i < count; i++ {
 		var name string
 		if indexes != nil {
@@ -129,7 +151,7 @@ func Add(ctx context.Context, home string, spec api.RunnerSpec, indexes []int, t
 		if err != nil {
 			return added, fmt.Errorf("runner %d of %d: %w", i+1, count, err)
 		}
-		added = append(added, api.AddedRunner{Name: name, Repo: spec.Repo, Labels: spec.Labels, Version: version})
+		added = append(added, api.AddedRunner{Name: name, Repo: spec.Repo, Labels: spec.Labels, Version: version, NoDefaultLabels: spec.NoDefaultLabels})
 	}
 	return added, nil
 }
@@ -184,16 +206,34 @@ func containsFold(list []string, s string) bool {
 }
 
 // validateLabels: a new runner keeps GitHub's default labels and adds only
-// rule labels (SPEC.md §3.2). Saved records of existing runners are never
-// checked against this.
+// rule labels and its role (SPEC.md §3.2). Without the defaults its labels are
+// all it has, so the role is named by hand, never a silent ci. Saved records of
+// existing runners are never checked against this.
 func validateLabels(spec api.RunnerSpec) error {
 	if spec.NoDefaultLabels {
-		return errors.New("new runners keep GitHub's default labels (self-hosted, OS, arch); --no-default-labels is no longer supported")
+		for _, l := range spec.Labels {
+			if runnername.GitHubLabel(l) {
+				return fmt.Errorf("%q is one of GitHub's default labels, which --no-default-labels leaves out; pick a role label such as size-s", l)
+			}
+		}
 	}
-	if err := runnername.ValidateLabels(spec.Labels); err != nil {
+	err := runnername.ValidateLabels(spec.Labels)
+	switch {
+	case err != nil && spec.NoDefaultLabels:
+		return fmt.Errorf("%w (with --no-default-labels a runner has only the labels you name: exactly one role label such as size-s, and any as-<slug> rule labels)", err)
+	case err != nil:
 		return fmt.Errorf("%w (new runners keep self-hosted, OS and arch, plus exactly one role label, ci unless you name another such as size-m, and any as-<slug> rule labels)", err)
+	case spec.NoDefaultLabels && runnername.Role(spec.Labels) == "":
+		return errors.New("--no-default-labels needs the runner's role label by name, for example --labels size-s: without GitHub's default labels it has only the labels you name")
 	}
 	return nil
+}
+
+// ownLabelsNote says what a runner without GitHub's default labels can do.
+func ownLabelsNote(labels []string) string {
+	return fmt.Sprintf("Labels: %s, and none of GitHub's default labels.\n"+
+		"Only jobs whose runs-on names nothing beyond these labels can run there, for example runs-on: %s. A job that asks for self-hosted as well never does.\n",
+		strings.Join(labels, ", "), runnername.Role(labels))
 }
 
 var releaseVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
@@ -345,7 +385,7 @@ func installRunner(ctx context.Context, home, archive, version string, spec api.
 		return "", errors.Join(configErr, os.RemoveAll(root))
 	}
 	if err := config.Update(home, func(cfg *config.Config) error {
-		cfg.Managed = append(cfg.Managed, config.Managed{Name: name, Repo: spec.Repo, Version: version, Labels: spec.Labels})
+		cfg.Managed = append(cfg.Managed, config.Managed{Name: name, Repo: spec.Repo, Version: version, Labels: spec.Labels, NoDefaultLabels: spec.NoDefaultLabels})
 		return nil
 	}); err != nil {
 		printRegistrationRecovery(out, spec.Repo, name)
@@ -363,6 +403,9 @@ func printRegistrationRecovery(out io.Writer, repo, name string) {
 // a runner with the same name, ours or anyone's, is never taken over.
 func configArgs(name string, spec api.RunnerSpec) []string {
 	args := []string{"--unattended", "--url", "https://github.com/" + spec.Repo, "--name", name, "--work", "_work"}
+	if spec.NoDefaultLabels {
+		args = append(args, "--no-default-labels")
+	}
 	if len(spec.Labels) > 0 {
 		args = append(args, "--labels", strings.Join(spec.Labels, ","))
 	}

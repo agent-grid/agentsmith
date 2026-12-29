@@ -504,6 +504,7 @@ func TestSchemasMatchTypes(t *testing.T) {
 		"sync_github_now":     {SyncStartSchema, SyncStart{}},
 		"get_machine":         {MachineDetailSchema, MachineDetail{}},
 		"job":                 {JobRowSchema, JobRow{}},
+		"list_jobs":           {JobListSchema, JobList{}},
 		"get_job":             {JobDetailSchema, JobDetail{}},
 		"get_routing":         {RoutingSchema, Routing{}},
 		"job_demand":          {JobDemandSchema, JobDemand{}},

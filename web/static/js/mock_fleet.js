@@ -5,11 +5,12 @@ import { mockAdmission } from './admission.js';
 //   fleet      eligible machines, one same-owner and one other-owner trust line
 //   fleetlive  a request in progress whose lines advance on each poll
 //   fleetdone  runners online and the first job landed
+//   fleetbare  the only runner has none of GitHub's default labels
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
 import { ApiError } from './api.js';
-import { provisionSizeTemplate, releaseLane } from './labels.js';
+import { provisionSizeTemplate, releaseLane, roleError } from './labels.js';
 
-export const FLEET_MODES = ['fleet0', 'fleet', 'fleetlive', 'fleetdone'];
+export const FLEET_MODES = ['fleet0', 'fleet', 'fleetlive', 'fleetdone', 'fleetbare'];
 
 const iso = t => new Date(t).toISOString();
 const MACHINES = [
@@ -53,12 +54,19 @@ function runnersFor(mode) {
     const r = (id, machine, name) => ({ machine_id: id, machine, name, managed: true, status: 'online', busy: false, labels: ['self-hosted', 'Linux', 'X64', 'ci'] });
     return [r('m_mock000000000001', 'build-1', 'linux-x64-1'), r('m_mock000000000001', 'build-1', 'linux-x64-2'), r('m_mock000000000001', 'build-1', 'linux-x64-3'), r('m_mock000000000002', 'build-2', 'linux-x64-4')];
   }
+  if (mode === 'fleetbare') return [{ machine_id: MACHINES[2].id, machine: 'box-1', name: 'linux-x64-1', managed: true, status: 'online', busy: false, labels: [DEMO_SIZE] }];
   if (mode !== 'fleetdone') return [];
   return [
     { machine_id: MACHINES[0].id, machine: 'mini-1', name: 'macos-arm64-1', managed: true, status: 'online', busy: false, labels: ['self-hosted', 'macOS', 'ARM64', DEMO_SIZE] },
     { machine_id: MACHINES[0].id, machine: 'mini-1', name: 'macos-arm64-2', managed: true, status: 'online', busy: true, labels: ['self-hosted', 'macOS', 'ARM64', DEMO_SIZE] },
     { machine_id: MACHINES[1].id, machine: 'mini-2', name: 'macos-arm64-3', managed: true, status: 'offline', busy: false, labels: ['self-hosted', 'macOS', 'ARM64', DEMO_SIZE] },
   ];
+}
+
+// linesFor are the runs-on lines that reach these runners, as the server makes
+// them: none for one without a role (?mock= has at most one role per runner).
+export function linesFor(runners) {
+  return [...new Set(runners.filter(r => r.labels.some(l => !roleError(l)) && !r.labels.some(releaseLane)).map(r => `[${r.labels.join(', ')}]`))];
 }
 
 // The capability line per OS/arch pool, as the server builds it.
@@ -183,13 +191,15 @@ export function handleFleet(method, p, body, mode, q) {
       return st.request;
     }
     if (m[3] === 'test-workflow' && method === 'GET') {
-      const line = `[self-hosted, macOS, ARM64, ${st.request?.labels?.[0] || DEMO_SIZE}]`;
+      const own = runnersFor(mode);
+      const lines = own.length ? linesFor(own) : (st.request ? st.request.runs_on : []);
+      const pool = own.some(r => /^linux/.test(r.name)) ? { os: 'linux', arch: 'amd64' } : { os: 'darwin', arch: 'arm64' };
       return {
         path: '.github/workflows/agentsmith-hello.yml', exists: mode === 'fleetdone',
         run_url: `https://github.com/${repo}/actions/workflows/agentsmith-hello.yml`,
-        yaml: `name: agentsmith hello\non: workflow_dispatch\njobs:\n  hello:\n    runs-on: ${line}\n    steps:\n      - run: uname -a && echo "runner: $RUNNER_NAME"\n`,
+        yaml: !lines.length ? '' : `name: agentsmith hello\non: workflow_dispatch\njobs:\n  hello:\n    runs-on: ${lines[0]}\n    steps:\n      - run: uname -a && echo "runner: $RUNNER_NAME"\n`,
         busiest: { workflow: 'CI', job: 'test', labels: ['ubuntu-latest'], url: `https://github.com/${repo}/actions/runs/1` },
-        runs_on: [line], pools: [{ os: 'darwin', arch: 'arm64', runners: 2 }],
+        runs_on: lines, pools: lines.length ? [{ ...pool, runners: own.length || 1 }] : [],
       };
     }
   }
@@ -217,6 +227,7 @@ export function setupFor(mode) {
   switch (mode) {
     case 'empty': return { github: false, machine: false, runners: false, job: false, provision_allowed: false, done: false };
     case 'fleet0': return { github: true, machine: true, runners: false, job: false, provision_allowed: false, done: false };
+    case 'fleetbare': return { github: true, machine: true, runners: true, job: false, provision_allowed: true, done: false };
     case 'fleet': case 'fleetlive': return { github: true, machine: true, runners: false, job: false, provision_allowed: true, done: false };
     default: return { github: true, machine: true, runners: true, job: true, provision_allowed: true, done: true };
   }

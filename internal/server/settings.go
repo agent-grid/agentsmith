@@ -997,7 +997,7 @@ func (s *Server) revokeJoinCode(ctx context.Context, id int64, actor string) (st
 // then applies the server's checks (specProblem); the agent checks again.
 func checkRunnerLabels(spec api.RunnerSpec) error {
 	if spec.NoDefaultLabels {
-		return inputErrorf("new runners keep GitHub's default labels (self-hosted, OS, arch); no_default_labels is no longer supported")
+		return inputErrorf(runnername.NoDefaultLabelsRefused)
 	}
 	if err := runnername.ValidateLabels(spec.Labels); err != nil {
 		return inputErrorf("runner labels: %v", err)

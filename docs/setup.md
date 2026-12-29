@@ -453,7 +453,7 @@ Or another role:
 
 A job runs on a runner that has every label it lists.
 
-- **Labels:** GitHub's defaults `self-hosted`, the OS (`linux`, `macOS`) and the architecture (`x64`, `ARM64`), plus exactly one role: `ci`, or the one passed with `--labels` (such as `size-m`; `as-<slug>` rule labels too). `--no-default-labels` is no longer accepted.
+- **Labels:** GitHub's defaults `self-hosted`, the OS (`linux`, `macOS`) and the architecture (`x64`, `ARM64`), plus exactly one role: `ci`, or the one passed with `--labels` (such as `size-m`; `as-<slug>` rule labels too). With `runner add --no-default-labels` on the machine itself a runner has only the labels you name. Jobs reach it only with a `runs-on` that names nothing beyond them, such as `runs-on: size-s`.
 - **Roles:** a machine accepts only the roles its allowlist names (step 8). Label design: [Set up your runner fleet](fleet-setup.md#2-labels).
 
 > [!WARNING]
@@ -558,8 +558,8 @@ agentsmith version [--features]
 | `mcp` | Stdio bridge from an AI agent's MCP client to the dashboard's `/mcp`. The token comes from `--token-file`, `AGENTSMITH_MCP_TOKEN` or the file `mcp login` saved (`0600`, tied to that dashboard). |
 | `agent [run]` | Runs the agent: stats, runner discovery, heartbeats, managed-runner keeper. |
 | `agent provision allow\|deny OWNER\|OWNER/REPO`, `agent provision list` | The root-owned allowlist of repos (or whole owners) whose runner orders this machine accepts (SPEC.md §3.5). `allow` and `deny` need root. |
-| `runner list` | Lists the runners on this machine. |
-| `runner add --repo o/r [--labels size-s] [--count N] [--token -]` | Downloads, verifies and registers a managed runner named `<os>-<arch>-<n>`, with GitHub's default labels. Refuses to run as root. |
+| `runner list` | Lists the runners on this machine, with the labels of the managed ones. |
+| `runner add --repo o/r [--labels size-s] [--no-default-labels] [--count N] [--token -]` | Downloads, verifies and registers a managed runner named `<os>-<arch>-<n>`, with GitHub's default labels unless `--no-default-labels` is given. Refuses to run as root. |
 | `runner remove NAME [--token -] [--force]` | Stops, unregisters (with a removal token) and deletes a managed runner. Refuses while it is busy unless `--force`. |
 | `runner observe ROOT --name NAME [--repo o/r] [--id N]` | Names a runner the agent cannot identify on its own; `--id` is its GitHub runner id. |
 | `runner unobserve ROOT` | Removes one observe entry, leaving the runner and its files alone. Keep the entry while the runner's folder exists; remove the folder first. |

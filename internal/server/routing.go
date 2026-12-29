@@ -17,6 +17,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/routing"
+	"github.com/agent-grid/agentsmith/internal/runnername"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
@@ -67,6 +68,9 @@ type routeRunner struct {
 	// renamed: the list has its name, but not surely as this runner: under another
 	// id, as it may have registered again, or for more than one without an id.
 	renamed bool
+	// maybeOld: the repo's list has its name under another id, from before it was
+	// registered again, and the agent does not say that its labels are all it has.
+	maybeOld bool
 	// listed: GitHub's list of its scope has it, online and busy as it was then.
 	listed, ghOnline, ghBusy bool
 }
@@ -102,17 +106,14 @@ type routeFleet struct {
 	unplaced [][]string // labels of GitHub-listed runners no machine reports
 }
 
-// defaultRunnerLabels are the labels GitHub gives a self-hosted runner
-// unless it is registered without them. Only for a runner AgentSmith
-// registered, which always has them (SPEC.md §3.2): never a guess for others.
-func defaultRunnerLabels(h api.Host) []string {
-	out := []string{"self-hosted"}
-	for _, l := range []string{runnerOSLabel(h.OS), runnerArchLabel(h.Arch)} {
-		if l != "" {
-			out = append(out, l)
-		}
+// managedLabels are the labels of a runner AgentSmith registered, for when
+// GitHub's are not read: those it was given, with GitHub's defaults unless it was
+// registered without them (SPEC.md §3.2). Never a guess for others.
+func managedLabels(h api.Host, noDefaults bool, given []string) []string {
+	if noDefaults {
+		return slices.Clone(given)
 	}
-	return out
+	return addLabels(runnername.GitHubLabels(h.OS, h.Arch), given)
 }
 
 // loadFleet reads every live machine and its runners. A repo runner's
@@ -216,7 +217,7 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 			var labels, repos []string
 			var group string
 			var accessAt time.Time
-			var listed, online, busy, renamed bool
+			var listed, online, busy, renamed, maybeOld bool
 			scope, name := strings.ToLower(r.Scope), strings.ToLower(r.Name)
 			agents[i] = agentRunner{scope: scope, id: ids[i].id, name: name}
 			if n, byID := ghID[scope][ids[i].id]; byID && sameName(n, name) {
@@ -228,6 +229,12 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 				agents[i].placed = g.ID
 				labels = g.Labels
 				listed, online, busy = true, strings.EqualFold(g.Status, "online"), g.Busy
+				if ids[i].id != 0 && g.ID != ids[i].id {
+					// Registered again since the list was read: those labels were the
+					// old registration's. AgentSmith knows the new one's if it made it.
+					known = !r.Managed
+					maybeOld = !r.Managed || !r.NoDefaultLabels
+				}
 			} else if scope != "" && !strings.Contains(scope, "/") {
 				// An org runner: GitHub's labels for its group membership.
 				g := match.member(ids[i])
@@ -252,14 +259,14 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 			if !known {
 				labels = slices.Clone(r.Labels) // what the agent reports is true, not all
 				if r.Managed {
-					labels = append(defaultRunnerLabels(m.Host), labels...)
+					labels = managedLabels(m.Host, r.NoDefaultLabels, r.Labels)
 				} else if unknown, err = why.reason(ctx, scope, len(ids[i].owner) > 0); err != nil {
 					return nil, listing, err
 				}
 			}
 			rm.runners = append(rm.runners, routeRunner{snapshotAt: r.SnapshotAt, rootHash: r.RootHash, name: r.Name, scope: r.Scope, reported: reg.reported[i], managed: r.Managed,
 				listener: r.Listener, busy: r.Busy, stopped: r.Stopped, labels: labels, unknown: unknown, repos: repos, group: group, accessAt: accessAt, hinted: hinted[i], githubID: ids[i].id, ghLabels: ghLabels,
-				listed: listed, renamed: renamed, ghOnline: online, ghBusy: busy})
+				listed: listed, renamed: renamed, maybeOld: maybeOld, ghOnline: online, ghBusy: busy})
 		}
 		out = append(out, rm)
 	}

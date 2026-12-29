@@ -5,12 +5,15 @@ package server
 
 import (
 	"context"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/routing"
 	"github.com/agent-grid/agentsmith/internal/runnername"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
@@ -94,17 +97,8 @@ func (s *Server) handleTestWorkflow(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	if out.Pools, err = s.repoPools(ctx, repo); err != nil {
-		s.internalError(w, r, err)
-		return
-	}
-	var ms []api.ProvisionMachineState
-	for _, p := range out.Pools {
-		ms = append(ms, api.ProvisionMachineState{OS: p.OS, Arch: p.Arch})
-	}
-	// The role of the repo's latest request (ci by default): the line is
-	// never bare defaults, which would also match a release runner.
-	labels := []string{runnername.DefaultRole}
+	// A runner with the role of the repo's latest request is suggested by it.
+	var roles []string
 	if reqs, err := s.Store.RecentProvisionRequests(ctx, repo, time.Time{}); err != nil {
 		s.internalError(w, r, err)
 		return
@@ -115,53 +109,80 @@ func (s *Server) handleTestWorkflow(w http.ResponseWriter, r *http.Request) {
 				latest = q
 			}
 		}
-		// Only label words that pass the rules reach the copyable YAML.
-		var valid []string
-		for _, l := range latest.Labels {
-			if runnername.Label(l) {
-				valid = append(valid, l)
-			}
-		}
-		if len(valid) > 0 {
-			labels = valid
-		}
+		roles = latest.Labels
 	}
-	out.RunsOn = runsOn(ms, labels)
-	line := "[self-hosted, " + strings.Join(labels, ", ") + "]"
-	if len(out.RunsOn) > 0 {
-		line = out.RunsOn[0]
+	if out.RunsOn, out.Pools, err = s.repoLines(ctx, repo, roles); err != nil {
+		s.internalError(w, r, err)
+		return
 	}
-	out.YAML = helloYAML(line)
+	// No line rather than one that no runner takes: its job would wait forever.
+	if out.RunsOn = nonNil(out.RunsOn); len(out.RunsOn) > 0 {
+		out.YAML = helloYAML(out.RunsOn[0])
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
-// repoPools groups the repo's fleet runners (scoped to the repo) by their
-// machine's OS and arch: the capability pools a job can ask for.
-func (s *Server) repoPools(ctx context.Context, repo string) ([]api.RunnerPool, error) {
-	machines, err := s.Store.ListMachines(ctx)
+// repoLines are the runs-on values that reach the repo's own runners (scoped to
+// the repo), each once: those an online one takes first. Every line is made of
+// labels one of them has; a runner none can be made for gives none. pools are
+// all these runners by their machine's OS and arch.
+func (s *Server) repoLines(ctx context.Context, repo string, roles []string) (lines []string, pools []api.RunnerPool, err error) {
+	fleet, err := s.loadRouteFleet(ctx, repo)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	host := map[string]api.Host{}
-	for _, m := range machines {
-		host[m.ID] = m.Host
-	}
-	runners, err := s.registeredRows(ctx)
-	if err != nil {
-		return nil, err
-	}
-	count := map[[2]string]int{}
-	for _, r := range runners {
-		h, ok := host[r.MachineID]
-		if !ok || !strings.EqualFold(r.Scope, repo) {
-			continue
+	count, online := map[[2]string]int{}, map[string]bool{}
+	for _, m := range fleet.machines {
+		h := m.row.Host
+		for _, r := range m.runners {
+			if !strings.EqualFold(r.scope, repo) {
+				continue
+			}
+			count[[2]string{strings.ToLower(h.OS), strings.ToLower(h.Arch)}]++
+			// An older agent can't say that a runner has no default labels, so for one
+			// registered again no line until GitHub's list has it.
+			if l := runnerLine(h, r.labels, roles); l != "" && !r.maybeOld {
+				online[l] = online[l] || m.serving() && r.listener
+			}
 		}
-		count[[2]string{strings.ToLower(h.OS), strings.ToLower(h.Arch)}]++
 	}
-	out := []api.RunnerPool{}
+	lines = slices.SortedFunc(maps.Keys(online), func(a, b string) int {
+		if online[a] != online[b] {
+			if online[a] {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a, b)
+	})
+	pools = []api.RunnerPool{}
 	for k, n := range count {
-		out = append(out, api.RunnerPool{OS: k[0], Arch: k[1], Runners: n})
+		pools = append(pools, api.RunnerPool{OS: k[0], Arch: k[1], Runners: n})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].OS+out[i].Arch < out[j].OS+out[j].Arch })
-	return out, nil
+	sort.Slice(pools, func(i, j int) bool { return pools[i].OS+pools[i].Arch < pools[j].OS+pools[j].Arch })
+	return lines, pools, nil
+}
+
+// runnerLine is the runs-on value for a runner with these labels: its role,
+// one of roles when it has that, after GitHub's default labels when it has them
+// all. "" without a role, as bare defaults would also match a release runner,
+// and for a release runner. Only GitHub's own words and labels that pass the
+// rules get into it, because people copy it into a workflow.
+func runnerLine(h api.Host, labels, roles []string) string {
+	if routing.Reserved(labels) {
+		return ""
+	}
+	has := func(want ...string) bool { ok, _ := routing.Match(labels, want); return ok }
+	known := slices.Concat(roles, []string{runnername.DefaultRole}, labels)
+	role := runnername.Legacy // of a runner from before roles, when it has no other
+	if i := slices.IndexFunc(known, func(l string) bool { return has(l) && runnername.RoleLabel(l) == nil }); i >= 0 {
+		role = known[i]
+	} else if !has(role) {
+		return ""
+	}
+	line := []string{role}
+	if d := runnername.GitHubLabels(h.OS, h.Arch); len(d) == 3 && has(d...) {
+		line = append(d, role)
+	}
+	return "[" + strings.Join(line, ", ") + "]"
 }

@@ -906,7 +906,7 @@ func (s *Server) roleProblem(ctx context.Context, label, repo string, watched []
 // default role.
 func (s *Server) specProblem(ctx context.Context, spec *api.RunnerSpec, watched []string) (string, error) {
 	if spec.NoDefaultLabels {
-		return "new runners keep GitHub's default labels (self-hosted, OS, arch); no_default_labels is no longer supported", nil
+		return runnername.NoDefaultLabelsRefused, nil
 	}
 	if err := runnername.ValidateLabels(spec.Labels); err != nil {
 		return "runner labels: " + err.Error(), nil
@@ -974,29 +974,9 @@ func (s *Server) assignRunnerIndexes(ctx context.Context, repo string, chosen []
 // runnerOSLabel and runnerArchLabel are GitHub's default runner labels,
 // "" for anything else: host.os and host.arch are agent text, and these go
 // into runs-on lines and workflow YAML that people copy.
-func runnerOSLabel(goos string) string {
-	switch strings.ToLower(goos) {
-	case "darwin":
-		return "macOS"
-	case "linux":
-		return "Linux"
-	case "windows":
-		return "Windows"
-	}
-	return ""
-}
+func runnerOSLabel(goos string) string { return runnername.OSLabel(goos) }
 
-func runnerArchLabel(goarch string) string {
-	switch strings.ToLower(goarch) {
-	case "arm64":
-		return "ARM64"
-	case "amd64":
-		return "X64"
-	case "arm":
-		return "ARM"
-	}
-	return ""
-}
+func runnerArchLabel(goarch string) string { return runnername.ArchLabel(goarch) }
 
 // provisionView builds a request's state, deriving online from runner
 // snapshots and GitHub's runner list.
