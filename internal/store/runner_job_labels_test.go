@@ -34,6 +34,7 @@ func TestRunnerJobLabels(t *testing.T) {
 		{"m_1", "completed", "skipped", `["skipped"]`, 7, time.Hour, time.Hour},
 		{"m_1", "completed", "success", `["old"]`, 7, 800 * time.Hour, 799 * time.Hour},
 		{"m_1", "completed", "success", `[]`, 7, time.Hour, time.Hour},
+		{"m_1", "completed", "success", `null`, 7, time.Hour, time.Hour}, // GitHub sent no labels field
 		{"m_2", "completed", "success", `["other-machine"]`, 8, time.Hour, time.Hour},
 	} {
 		if _, err := st.DB.Exec(`INSERT INTO jobs (id, run_id, repo, name, status, conclusion, created_at, started_at, runner_id, runner_name, machine_id, labels_json)
