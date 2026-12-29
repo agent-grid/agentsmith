@@ -428,7 +428,19 @@ func TestReleasedStartDoesNotWaitForAnApproval(t *testing.T) {
 		{"an approval, and min_on needs one of two such starts", Demand{StopOnly: true, Held: true}, func(in *Input) {
 			in.Settings.MinOn[docs] = 1
 			secondLike(in)
+			in.Machines[0].USDPerHour = usd(2)
 		}, []string{EndOn, "stop a"}},
+		{"an approval, and min_on needs one of two such starts, the other dearer", Demand{StopOnly: true, Held: true}, func(in *Input) {
+			in.Settings.MinOn[docs] = 1
+			secondLike(in)
+			in.Machines[2].USDPerHour = usd(2)
+		}, []string{EndOn, "stop c"}},
+		{"an approval, its runner gone, and stopped only to make room", Demand{StopOnly: true, Held: true}, func(in *Input) {
+			arm := map[string]bool{"acme/web: arm": true}
+			in.Settings.MaxOn, in.Machines[0].Slots = 1, in.Machines[0].Slots[:1]
+			in.Machines[1].Slots, in.Machines[1].RoomServes = []Slot{{Serves: arm}}, arm
+			in.Demand = append(in.Demand, Demand{ID: "3", Requires: "acme/web: arm", Since: t0.Add(-time.Hour)})
+		}, nil},
 		{"an approval, the last one on after another stop", Demand{StopOnly: true, Held: true}, func(in *Input) {
 			in.Settings.Starts, in.Machines[0].Covers = false, []string{docs}
 			in.Machines = append(in.Machines, idleFor("c", 2, docs))
