@@ -25,6 +25,10 @@ func IdleFrom(since, reported time.Time) Idle {
 	return Idle{Since: TimePtr(&since), ReportedAt: TimePtr(&reported)}
 }
 
+// RunnerListText is for get_machine's description.
+const RunnerListText = "runners is as of runners_as_of, which can be older than last_seen_at: a report can come without a list of runners. " +
+	"With runners_current false, don't take busy: false as true now. "
+
 // IdleText is for the tools' descriptions.
 const IdleText = "To stop idle machines use idle: since and reported_at, or unknown with a reason. " +
 	"Never stop a machine whose idle is missing, or unknown for any reason, also one you don't know, or whose reported_at is over 30 s before as_of (the server's clock, not yours). " +
