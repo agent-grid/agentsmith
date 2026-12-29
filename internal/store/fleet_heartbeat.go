@@ -292,14 +292,14 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 			   quiet_since = CASE WHEN excluded.idle_at IS NULL THEN runners.quiet_since
 			     WHEN runners.busy = 0 AND runners.idle_at = runners.last_seen_at AND runners.last_seen_at >= ? AND runners.quiet_since BETWEEN ? AND ? THEN runners.quiet_since
 			     ELSE excluded.idle_since END,
-			   busy_since = CASE WHEN runners.busy = 1 AND excluded.busy = 1 AND runners.last_seen_at >= ? AND runners.busy_since BETWEEN ? AND ? THEN runners.busy_since
+			   busy_since = CASE WHEN runners.busy = 1 AND excluded.busy = 1 AND runners.last_seen_at BETWEEN ? AND ? AND runners.busy_since BETWEEN ? AND ? THEN runners.busy_since
 			     ELSE excluded.busy_since END,
 			   idle_at = COALESCE(excluded.idle_at, runners.idle_at)`,
 			machineID, r.RootHash, r.Name, r.Scope, gid, r.Listener, r.Busy, r.Managed, r.Failing,
 			r.Version, string(lj), Unix(now), Unix(now), r.Drain, nullTimePtr(r.SignalledAt), r.Interrupted, r.IdentitySource, r.ServiceScopeHint,
 			exposedColumn(r), r.ServiceState, r.NoDefaultLabels, idle, idle, idle, busy, goesOn, booted, Unix(now), // idle since a time to come: the clock was set back
 			reported, booted, Unix(now), // a gap between reports ends no quiet time, a boot does
-			goesOn, booted, Unix(now)) // busy since: as idle since
+			goesOn, Unix(now.Add(ClockSlack)), booted, Unix(now)) // busy since: as idle since, but not from a last report to come either
 		if err != nil {
 			return false, err
 		}

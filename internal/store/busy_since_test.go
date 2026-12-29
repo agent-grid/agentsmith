@@ -87,6 +87,8 @@ func TestBusySince(t *testing.T) {
 		{"no boot since", 130, true, 15, 120},
 		{"another runner", 140, true, 25, 140},
 		{"the clock was set back", 125, true, 0, 125},
+		{"goes on", 150, true, 0, 125},
+		{"set back to after it began", 130, true, 0, 130},
 	} {
 		if c.what == "another runner" {
 			name = "build-1-b"

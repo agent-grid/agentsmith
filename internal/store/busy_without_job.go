@@ -18,6 +18,7 @@ const busyMargin = time.Minute
 // A runner of a repository that is not watched never counts. One whose scope is
 // not a repository does, though its job can be of such a repository.
 // A runner with neither name nor id never counts: no job can be told to be its.
+// Nor does one of a machine that was revoked.
 // It is a number for the reader and decides nothing.
 func (s *Store) BusyWithoutJob(ctx context.Context, at time.Time) (n int, err error) {
 	watched, err := s.watchedRepos(ctx)
@@ -29,11 +30,11 @@ func (s *Store) BusyWithoutJob(ctx context.Context, at time.Time) (n int, err er
 	for _, r := range watched {
 		args = append(args, r)
 	}
-	err = s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM runners r
+	err = s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM runners r JOIN machines m ON m.id = r.machine_id AND m.revoked_at IS NULL
 		WHERE r.busy = 1 AND r.listener = 1 AND r.busy_since <= ? AND r.last_seen_at BETWEEN ? AND ?
 		AND (r.name <> '' OR r.github_runner_id IS NOT NULL)
 		AND (NOT `+runnerScopeKnown("r")+` OR LOWER(r.scope) IN (`+strings.TrimSuffix(strings.Repeat("?,", len(watched)), ",")+`))
-		AND NOT EXISTS (SELECT 1 FROM jobs j WHERE (j.status = 'in_progress' OR j.completed_at > ?) AND `+runnerMatchesJob("r")+`)`,
+		AND NOT EXISTS (SELECT 1 FROM jobs j WHERE (j.status = 'in_progress' OR j.completed_at > ?) AND `+runnerOfJob("r")+`)`,
 		append(args, before)...).Scan(&n)
 	return n, err
 }

@@ -145,6 +145,44 @@ func TestBusyWithoutJob(t *testing.T) {
 	}
 }
 
+// A runner registered again under its old name has another GitHub id: the old
+// one's job doesn't explain it. The name tells only where an id is missing.
+func TestBusyWithoutJobByIDBeforeName(t *testing.T) {
+	for _, c := range []struct {
+		name           string
+		runner         int64 // its GitHub id, 0 when not known
+		jobRunner      any
+		jobName        string
+		ended, counted int
+	}{
+		{"the old runner's job in progress", 200, 100, "build-1-a", 0, 1},
+		{"the old runner's job just ended", 200, 100, "build-1-a", 115, 1},
+		{"its own job", 200, 200, "build-1-a", 0, 0},
+		{"its own job under another name", 200, 200, "build-1-b", 0, 0},
+		{"the runner's id missing", 0, 100, "build-1-a", 0, 0},
+		{"the job's id missing", 200, nil, "build-1-a", 0, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := busyTest(t)
+			e.beats(10, 120, api.RunnerState{RootHash: "000000000001", Name: "build-1-a", Scope: "acme/web", GitHubRunnerID: c.runner, Listener: true, Busy: true})
+			e.job(1, c.ended, c.jobName)
+			e.exec(`UPDATE jobs SET runner_id = ?`, c.jobRunner)
+			e.read(2 * time.Minute)
+			e.want(c.name, c.counted)
+		})
+	}
+}
+
+// The runners of a revoked machine don't count, though their last report is new.
+func TestBusyWithoutJobOfARevokedMachine(t *testing.T) {
+	e := busyTest(t)
+	e.beats(10, 120, api.RunnerState{RootHash: "000000000001", Name: "build-1-a", Scope: "acme/web", Listener: true, Busy: true})
+	e.read(2 * time.Minute)
+	e.want("not revoked", 1)
+	e.exec(`UPDATE machines SET revoked_at = ?`, e.now.Unix())
+	e.want("revoked", 0)
+}
+
 // Each read moves T past the last report. While that report is current the
 // runner still counts, or the number would drop after every read until the next
 // heartbeat. Once the machine is offline its report says nothing.
