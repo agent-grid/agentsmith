@@ -259,9 +259,10 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 	refuse := func(ref api.ScalerRefusal, row api.ScalerAction) {
 		next.Refusals = append(next.Refusals, ref)
 		told := slices.Contains(last.Refusals, ref)
-		if missedStop(ref) {
+		// The time is over when the machine is on again and the refusal still stands.
+		if from, ok := unknown[ref.MachineID]; ok && missedStop(ref) {
 			_, told = missedFrom[ref.MachineID]
-			missedFrom[ref.MachineID] = unknown[ref.MachineID]
+			missedFrom[ref.MachineID] = from
 		}
 		if !told {
 			row.Refused, row.Detail, row.EndedAt = ref.Reason, ref.Detail, &now
