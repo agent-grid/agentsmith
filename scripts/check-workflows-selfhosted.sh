@@ -78,6 +78,7 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 		| (($file == "ci.yml" and (.key == "race-server-first"
 			or .key == "race-server-rest" or .key == "race-server-third"
 			or .key == "race-server-fourth" or .key == "race-server-fifth" or .key == "race-server-sixth"
+			or .key == "race-server-seventh" or .key == "race-server-eighth"
 			or .key == "policy"
 			or .key == "test" or .key == "ui"))
 			or ($file == "bench-self-hosted.yml" and .key == "benchmark")
