@@ -131,7 +131,7 @@ A hold can come at any moment, also between your look and your edit. And a machi
 6. Now nobody moves this machine's shutdown time on: Azure turns it off at the time it has, also under a job. Let something else move it on if the machine is to stay on.
 7. Switch automatic stops on again.
 
-Leave the machine's schedule in Azure on as long as the dashboard has the machine in its settings and not set aside. With starts on and `guard_lead_s` set, the dashboard doesn't start a machine without a usable shutdown time, and doesn't let you switch stops on again while there is one. 
+Leave the machine's schedule in Azure on as long as the dashboard has the machine in its settings and not set aside. With starts on and `guard_lead_s` set, the dashboard doesn't start a machine without a usable shutdown time, and doesn't let you switch stops on again while there is one.
 To have the dashboard start and stop the machine again:
 
 1. Put it back into the keeper's list, and wait until the check ends with exit 0 and doesn't say that the dashboard has decided nothing.
