@@ -648,7 +648,7 @@ func (s *Server) guardAlerts(ctx context.Context, set api.ScalerSettings, now ti
 		switch {
 		case r.Aside && off: // whatever its time, Azure has nothing to turn off
 		case r.Fault == azureCredential: // azure_sign_in says so
-		case r.Fault != "" && failing >= scalerOdd:
+		case r.Fault != "" && (failing >= scalerOdd || now.Sub(heard) >= guardStuck):
 			cause, since, at = r.Fault, r.FaultSince, asOf(r)
 		case r.Fault == "" && r.Wrong != guardNoID && now.Sub(heard) >= guardStuck:
 			cause, since, failing = "stuck", heard, now.Sub(heard)
@@ -658,7 +658,7 @@ func (s *Server) guardAlerts(ctx context.Context, set api.ScalerSettings, now ti
 		if cause != "" {
 			into(unread, cause, id, since)
 			earliest(&unreadAt, since)
-			critical := cause == "lost"
+			critical := r.Lost && !r.Aside
 			switch {
 			case r.Aside:
 				unreadAside.add(id, name(id), since)

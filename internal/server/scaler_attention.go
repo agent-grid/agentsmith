@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
-	"github.com/agent-grid/agentsmith/internal/azurepower"
 	"github.com/agent-grid/agentsmith/internal/mcp"
 	"github.com/agent-grid/agentsmith/internal/scaler"
 	"github.com/agent-grid/agentsmith/internal/store"
@@ -50,7 +49,7 @@ var cantRead = map[string]string{
 
 // azureSilent: code says nothing about what was asked for.
 func azureSilent(code string) bool {
-	return code == azureUnavailable || code == azurepower.CodeRateLimited
+	return code == azureUnavailable || code == azureRateLimited
 }
 
 func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerAlert, error) {

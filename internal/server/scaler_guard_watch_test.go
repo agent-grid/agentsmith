@@ -621,6 +621,32 @@ func TestGuardWatchUnread(t *testing.T) {
 		w.run(18)
 		w.want("a renewal was seen", "")
 	})
+	t.Run("the record makes no sense, and the reads fail", func(t *testing.T) {
+		t.Parallel()
+		w := newWatch(t, api.ScalerDryRun, 100, 4200)
+		w.run(33)
+		w.exec(`UPDATE state SET value_json = '{"x": 1}' WHERE key = 'scaler_guard_watch'`)
+		w.restart()
+		w.failing("unavailable")
+		for range 4 {
+			w.run(5)
+			w.want(fmt.Sprintf("minute %d", w.minute), "guard_unread! 1 2")
+		}
+	})
+	t.Run("the watch stood still, then reads fail", func(t *testing.T) {
+		t.Parallel()
+		w := newWatch(t, api.ScalerDryRun, 360, 19800)
+		w.run(33)
+		w.blind = true
+		w.run(60)
+		w.want("no reads", "guard_unread! 1 2")
+		w.blind = false
+		w.failing("unavailable")
+		for range 15 {
+			w.run(1)
+			w.want(fmt.Sprintf("minute %d", w.minute), "guard_unread! 1 2")
+		}
+	})
 	t.Run("the store can't be read", func(t *testing.T) {
 		t.Parallel()
 		w := newWatch(t, api.ScalerDryRun, 100, 4200)

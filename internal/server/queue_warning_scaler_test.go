@@ -105,8 +105,8 @@ func TestAHeldStartIsSaidAtOnceWhileReadsFail(t *testing.T) {
 	if a, n := l.refusedRow("jobs_stale"); n != 1 || a.Action != "start" || len(a.Takes) != 1 || len(a.Demand) != 1 || a.Takes[0] != a.Demand[0] {
 		t.Errorf("want a single held start for the waiting job, got %d, %+v", n, a)
 	}
-	if len(st.Alerts) == 1 {
-		if a := st.Alerts[0]; !strings.Contains(a.Text, "It holds back 1 machine.") || !strings.Contains(a.Text, "GitHub could not be read for acme/web.") {
+	if w := l.warnings(); len(w) == 1 {
+		if a := w[0]; !strings.Contains(a.Text, "It holds back 1 machine.") || !strings.Contains(a.Text, "GitHub could not be read for acme/web.") {
 			t.Errorf("alert %+v; want the held machines and the repository", a)
 		}
 	}
