@@ -408,6 +408,7 @@ func (s *Server) toolListJobs(ctx context.Context, raw json.RawMessage) (any, in
 
 // listedLabels is a job's labels as get_job gives them, and how many
 // different ones that leaves out (over the cap, or with nothing to show).
+// Labels that are the same once cleaned are one label.
 // Empty means that the job names none: when none of its labels can be shown,
 // labels is nil.
 func listedLabels(in []string) (labels []string, more int) {
@@ -415,9 +416,11 @@ func listedLabels(in []string) (labels []string, more int) {
 	if len(in) == 0 {
 		labels = []string{}
 	}
-	in = slices.Clone(in)
-	slices.Sort(in)
-	return labels, len(slices.Compact(in)) - len(labels)
+	asked := map[string]bool{}
+	for _, l := range in {
+		asked[cmp.Or(mcp.Clean(l), l)] = true // nothing left of it: it counts as it came
+	}
+	return labels, len(asked) - len(labels)
 }
 
 func (s *Server) toolGetJob(ctx context.Context, raw json.RawMessage) (any, int, error) {

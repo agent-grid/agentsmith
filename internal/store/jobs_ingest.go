@@ -318,7 +318,8 @@ const upsertPollJobSQL = `INSERT INTO jobs(id,run_id,run_attempt,repo,workflow_n
 	ran_on=CASE WHEN jobs.runner_id IS excluded.runner_id AND jobs.runner_name=excluded.runner_name THEN jobs.ran_on ELSE '' END,
 	machine_id=CASE WHEN jobs.runner_id IS excluded.runner_id AND jobs.runner_name=excluded.runner_name THEN jobs.machine_id END,
 	runner_id=excluded.runner_id,runner_name=excluded.runner_name,runner_group_name=excluded.runner_group_name,
-	labels_json=excluded.labels_json,html_url=excluded.html_url,synced_at=excluded.synced_at,
+	labels_json=CASE WHEN excluded.labels_json='null' THEN jobs.labels_json ELSE excluded.labels_json END,
+	html_url=excluded.html_url,synced_at=excluded.synced_at,
 	first_waiting_at=COALESCE(jobs.first_waiting_at,excluded.first_waiting_at),
 	first_started_seen_at=COALESCE(jobs.first_started_seen_at,excluded.first_started_seen_at),
 	released_at=CASE WHEN excluded.status IN ('waiting','pending') THEN NULL
@@ -481,7 +482,8 @@ func firstText(values ...string) string {
 }
 
 // jobLabels is [] for an empty list and null for none at all (nil): GitHub's
-// answer had no labels, so what the job asks for is not known.
+// answer had no labels field, so what the job asks for is not known. The
+// upsert never replaces known labels by null.
 func jobLabels(values []string) string {
 	raw, _ := json.Marshal(values)
 	return string(raw)
