@@ -311,14 +311,15 @@ func TestHoldIsClosedWithNothingToSpare(t *testing.T) {
 	}
 }
 
-// Only the lists of the runners that wait for their labels are read in any case.
+// Only the lists of the runners that wait for their labels are read in any case,
+// whichever other hold needs the same one.
 func TestHoldReadsClosingListsOnly(t *testing.T) {
 	h := newHeldFixture(t)
 	h.spent(106, -1, time.Hour)
 	at := func(phase, scope string) heldMachine {
 		return heldMachine{ScalerHold: store.ScalerHold{ID: 1, Phase: phase, Since: h.e.now(), Roster: []scaler.Listener{{Scope: scope, ID: 101, Name: "build-1-a"}}}}
 	}
-	r := h.e.srv.readHolds(t.Context(), h.client(), 2, []heldMachine{at(store.HoldRelease, "acme"), at(store.HoldWanted, holdWeb)}, nil)
+	r := h.e.srv.readHolds(t.Context(), h.client(), 2, []heldMachine{at(store.HoldWanted, "acme"), at(store.HoldRelease, "acme"), at(store.HoldWanted, "acme"), at(store.HoldWanted, holdWeb)}, nil)
 	if _, read := r.runners["acme"]; !read || len(r.runners) != 1 || !maps.Equal(r.failed, map[string]holdWhy{holdWeb: {refusedTooMuch, ""}}) {
 		t.Errorf("read %v, failed %v", r.runners, r.failed)
 	}
