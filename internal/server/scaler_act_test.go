@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/github"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
@@ -749,6 +750,56 @@ func TestScalerLostJob(t *testing.T) {
 		if a := l.auto()[0]; a.Ended != "off" || a.LostJob != "acme/web#1" {
 			t.Errorf("late %v: row %+v", late, a)
 		}
+	}
+}
+
+// The machine is removed before GitHub's data brings the job that was lost at its
+// stop: it is found all the same, by the runner's id and name together.
+func TestScalerLostJobOfARemovedMachine(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		removed bool
+		runner  string
+		id      int64
+		want    string
+	}{
+		{"still there", false, "build-1-a", 101, "job_lost 1"},
+		{"removed", true, "build-1-a", 101, "job_lost 1"},
+		{"another runner with its name", true, "build-1-a", 999, ""},
+		{"another runner with its id", true, "other", 101, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			l := idling(t)
+			hub := l.polled()
+			l.az.set(func() { l.az.quiet = true })
+			l.untilSent("deallocate 1")
+			started := l.e.now()
+			l.e.advance(5 * time.Second)
+			l.off(0)
+			l.look()
+			l.minute()
+			if a := l.auto()[0]; a.Ended != "off" {
+				t.Fatalf("row %+v", a)
+			}
+			if c.removed {
+				if err := l.e.st.RevokeMachine(t.Context(), l.id[0], l.e.now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			run := github.Run{ID: 70, Name: "CI", Event: "push", Status: "in_progress", Attempt: 1, Created: started, Updated: started}
+			job := github.Job{ID: 700, Name: "build", Status: "in_progress", Created: started, Started: &started, RunnerID: &c.id, RunnerName: c.runner, Labels: []string{"self-hosted", "linux", "size-s"}}
+			hub.mu.Lock()
+			hub.runs["acme/web"] = append(hub.runs["acme/web"], &hubRun{run: run, jobs: []github.Job{job}})
+			hub.mu.Unlock()
+			l.fastRead()
+			l.minute()
+			l.minute()
+			want := []string{}
+			if c.want != "" {
+				want = append(want, c.want)
+			}
+			l.wantAlerts(want...)
+		})
 	}
 }
 
