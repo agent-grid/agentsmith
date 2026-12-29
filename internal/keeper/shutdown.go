@@ -176,7 +176,7 @@ func (k *keeper) renew(ctx context.Context, in Input) []Report {
 	late := func(m Machine) time.Duration { return elapsed(k.renewals[m.AzureID].due, now) }
 	due := slices.DeleteFunc(slices.Clone(in.File.Machines), func(m Machine) bool { return late(m) < 0 })
 	slices.SortStableFunc(due, func(a, b Machine) int { return cmp.Compare(late(b), late(a)) })
-	if len(due) > 0 && in.deciding(now) {
+	if len(due) > 0 {
 		// The labels took their time. With a new answer there is enough for these.
 		if why := unusable(k.decide(ctx, &in)); len(why) > 0 {
 			return why

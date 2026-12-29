@@ -50,7 +50,7 @@ type keeper struct {
 	alone    map[string]Alone
 	lastLook time.Time
 	renewals map[string]renewal  // by cloud id
-	tried    map[int64]time.Time // by runner: the last try to write
+	failed   map[int64]time.Time // by runner: the last try to write, when it failed
 	said     []Report
 	// The details of the last round and of this one, to log each only once.
 	told, telling map[string]bool
@@ -283,24 +283,25 @@ func heldElsewhere(f File, all map[int64]Runner) []int64 {
 	return out
 }
 
-// write does the writes one after the other: the way back before the holds, and
-// first what was not tried for the longest time, so that a runner which is slow
-// each time keeps no other one waiting. A hold that fails on one runner ends
-// there for its machine; the way back goes on with the other runners.
+// write does the writes one after the other, in one queue: who failed goes behind
+// all that did not since, whatever it is, so whoever waits gets to the front.
+// Among those without a failure the way back comes before the holds. A hold that
+// fails on one runner ends there for its machine; the way back goes on with the
+// other runners.
 func (k *keeper) write(ctx context.Context, in Input, writes []Write) []Report {
 	ctx, cancel := context.WithTimeout(ctx, k.limits.writes)
 	defer cancel()
 	slices.SortStableFunc(writes, func(a, b Write) int {
-		if a.Hold != b.Hold {
-			if b.Hold {
-				return -1
-			}
-			return 1
+		if c := k.failed[a.Runner.GitHubID].Compare(k.failed[b.Runner.GitHubID]); c != 0 || a.Hold == b.Hold {
+			return c
 		}
-		return k.tried[a.Runner.GitHubID].Compare(k.tried[b.Runner.GitHubID])
+		if b.Hold {
+			return -1
+		}
+		return 1
 	})
-	if k.tried == nil {
-		k.tried = map[int64]time.Time{}
+	if k.failed == nil {
+		k.failed = map[int64]time.Time{}
 	}
 	var reports []Report
 	stopped := map[string]bool{}
@@ -318,8 +319,10 @@ func (k *keeper) write(ctx context.Context, in Input, writes []Write) []Report {
 			if r.Code, over = k.writeOne(ctx, in, w); r.Code == ListRefused || r.Code == RestartNeeded {
 				r.Machine = ""
 			}
-			if i == 0 || fair && !over {
-				k.tried[w.Runner.GitHubID] = began
+			if r.Code == "" {
+				delete(k.failed, w.Runner.GitHubID)
+			} else if i == 0 || fair && !over {
+				k.failed[w.Runner.GitHubID] = began
 			}
 		}
 		if r.Code == "" {

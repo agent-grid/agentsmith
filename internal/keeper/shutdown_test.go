@@ -390,7 +390,7 @@ func TestTheDecisionAgesByBothClocks(t *testing.T) {
 			w.mu.Lock()
 			defer w.mu.Unlock()
 			if what == c.where && first {
-				first = false
+				first = what == "POST /mcp" // slow each time
 				w.now = w.now.Add(c.way)
 			}
 		}
@@ -733,7 +733,7 @@ func TestTheSecondAnswerEndsAWait(t *testing.T) {
 			w.advance(15 * time.Second)
 			w.round()
 		}
-		if back := len(w.puts()) == 2; back != c.back {
+		if n := len(w.puts()); c.back && n != 2 || !c.back && n != 0 {
 			t.Errorf("%s: %v", name, w.puts())
 		}
 	}
@@ -750,6 +750,35 @@ func TestSlowReleaseLeavesAHoldItsTime(t *testing.T) {
 	w.behind(map[string]time.Duration{get11: 15 * time.Second, "GET /orgs/acme/actions/runners/21": 10 * time.Second})
 	if w.round(); !sameLabels(w.labels(21), []string{"stop-hold"}) {
 		t.Fatalf("%v, %v", w.asked, w.k.said)
+	}
+}
+
+// Two releases of a machine that take all the time of each round, and two holds,
+// the first of them just as slow: the last one gets its turn, too.
+func TestSlowReleasesKeepNoHoldWaiting(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, true)
+	m, third := w.f.Machines[0], w.f.Machines[1]
+	third.ID, third.AzureID = "m3", strings.Replace(third.AzureID, "build-2", "build-3", 1)
+	third.Runners = []Runner{{GitHubID: 31, Name: "build-3-a", Scope: "acme", Labels: []string{"linux"}}}
+	w.f.Machines = append(slices.Clone(w.f.Machines), third)
+	w.f.MaxHeld = 3
+	w.k.first = w.f
+	w.runners = append(w.runners, gh(third.Runners[0]))
+	w.setClock(third, "1400")
+	w.k.limits.writes, w.k.limits.write = 2*time.Second, time.Second
+	w.put(11, "stop-hold")
+	w.put(12, "stop-hold")
+	w.setHolds(holdOf(m, 1, PhaseRelease), holdOf(w.f.Machines[1], 2, PhaseHold), holdOf(third, 3, PhaseHold))
+	for _, id := range []string{"11", "12", "21"} {
+		w.slow["GET /orgs/acme/actions/runners/"+id] = true
+	}
+	for range 4 {
+		w.round()
+		w.advance(15 * time.Second)
+	}
+	if !sameLabels(w.labels(31), []string{"stop-hold"}) {
+		t.Fatalf("never its turn: %v", w.asked)
 	}
 }
 
@@ -786,5 +815,50 @@ func TestOrderAfterASleep(t *testing.T) {
 	w.setHolds()
 	if w.round(); len(w.azure) < 2 || w.azure[0] != "GET "+schedulePath(longest) || !slices.Contains(w.azure, "GET "+schedulePath(first)) {
 		t.Fatalf("%v", w.azure)
+	}
+}
+
+// A write that went well leaves nothing behind: the way back of that runner
+// comes before a new hold.
+func TestAWriteThatWentWellIsNoFailure(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, true)
+	w.f.MaxHeld, w.k.first.MaxHeld = 2, 2
+	m, other := w.f.Machines[0], w.f.Machines[1]
+	w.setHolds(holdOf(m, 1, PhaseHold))
+	w.fail[put11] = http.StatusInternalServerError
+	w.round()
+	delete(w.fail, put11)
+	w.advance(15 * time.Second)
+	w.round()
+	if !sameLabels(w.labels(11), []string{"stop-hold"}) {
+		t.Fatalf("not held: %v", w.asked)
+	}
+	w.advance(15 * time.Second)
+	w.setHolds(holdOf(m, 1, PhaseRelease), holdOf(other, 2, PhaseHold))
+	before := len(w.puts())
+	w.round()
+	if got := w.puts()[before:]; len(got) != 3 || !strings.Contains(got[2], "/21/") {
+		t.Fatalf("%v", got)
+	}
+}
+
+// The server's decision gets too old while labels are written, and by then it
+// has made a new one.
+func TestANewDecisionInTheSecondAnswer(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, true)
+	m := w.f.Machines[0]
+	w.setClock(m, "0400")
+	w.put(11, "stop-hold")
+	w.setHolds(holdOf(m, 1, PhaseRelease))
+	w.holds.(*Holds).LastDecisionAt = t0.Add(time.Second - maxDecisionAge)
+	w.before = func(what string) {
+		if what == get11 {
+			w.advance(2 * time.Second)
+		}
+	}
+	if w.round(); w.moves() != 1 {
+		t.Fatalf("%d writes, %v", w.moves(), w.k.said)
 	}
 }
