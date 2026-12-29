@@ -372,6 +372,9 @@ type End struct {
 // Input is what one decision is made from. Demand is confirmed by its source;
 // with Stale it is not recent, and nothing is decided.
 type Input struct {
+	// waitApprovals: no start ends for a job that waits for an approval
+	// (canStopWithout, which asks what else holds the machine).
+	waitApprovals   bool
 	HandsOffVersion int64
 	Now             time.Time
 	Stale           bool
@@ -609,6 +612,16 @@ func Recheck(in Input, id string, stop bool, req string) Refusal {
 	return Refusal{}
 }
 
+// canStopWithout: the machine of the start o would be stopped now if o were over.
+func (in Input) canStopWithout(o Open) bool {
+	if in.waitApprovals || !in.Settings.Stops {
+		return false
+	}
+	in.waitApprovals = true
+	in.Open = slices.DeleteFunc(slices.Clone(in.Open), func(x Open) bool { return x.ID == o.ID })
+	return Recheck(in, o.Machine, true, "").Reason == "" && !slices.ContainsFunc(in.Machines, func(m Machine) bool { return m.ID == o.Machine && m.CantStop != "" })
+}
+
 type decider struct {
 	in         Input
 	out        Decision
@@ -656,10 +669,10 @@ func (d *decider) settle() {
 		}
 		// An old read can still list a job that a listener has by now. And only
 		// the assignments of a released start limit each job to one alternative.
-		// An approval can take days: an idle machine is not kept on for it.
-		idle, _ := CantStop(m, d.in.Settings, d.in.Now)
 		unsure := d.in.Stale || slices.ContainsFunc(d.in.Demand, func(w Demand) bool {
-			return (w.StopOnly && !w.Held || o.Released && !d.in.Woken[w.ID] && !(w.Held && idle)) && slices.Contains(o.Takes, w.ID) && !slices.Contains(covered, w.ID)
+			return (w.StopOnly && !w.Held || o.Released && !d.in.Woken[w.ID]) && slices.Contains(o.Takes, w.ID) && !slices.Contains(covered, w.ID) &&
+				// An approval can take days: no machine is kept on just for it.
+				!(w.Held && d.in.canStopWithout(o))
 		})
 		// Some of its listeners are back and others are not. Those that are keep
 		// their jobs.
@@ -863,6 +876,14 @@ func (in Input) mayBeTaken(m Machine, o Open) bool {
 func (m Machine) wasBack(o Open) bool {
 	after := cmp.Or(o.Sent, o.At)
 	return slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.Serves[o.Requires] && s.ListAt.After(after) && m.back(s, after) })
+}
+
+// WasBack: a list from after the start o was sent has a listener for its route
+// back, on its machine.
+func (in Input) WasBack(o Open) bool {
+	return slices.ContainsFunc(in.Machines, func(m Machine) bool {
+		return m.Listed && m.ID == o.Machine && m.Power == On && m.wasBack(o)
+	})
 }
 
 // Back: the listener that start id was made for is or was back, whether or not

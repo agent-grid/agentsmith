@@ -881,22 +881,22 @@ func (f scalerFacts) machine(rm routeMachine, listed bool) scaler.Machine {
 		// longer has it: GitHub can give it nothing. Asked only of the peers
 		// of a shared start and of what a starting machine has to spare. A stop
 		// still needs the registration itself.
-		absent := read && list.fresh && !list.old && !r.listed
+		absent, at := read && list.fresh && !list.old && !r.listed, list.at.Truncate(time.Second)
 		switch {
 		case r.stopped:
 			slot.Gone = true
 		case !rm.current:
-			slot.Gone = absent && list.at.After(called)
+			slot.Gone = absent && at.After(called)
 		case r.listener:
-			slot.Gone = absent && idle && list.at.After(idleSince)
+			slot.Gone = absent && idle && at.After(idleSince)
 		default:
 			slot.Gone = absent
 		}
-		if absent && slot.Gone && !r.renamed {
-			slot.AbsentAt = list.at.Truncate(time.Second)
+		if absent && slot.Gone && !r.renamed && (r.githubID != 0 || r.name != "") && (rm.current || at.After(called)) {
+			slot.AbsentAt = at
 		}
 		m.Slots = append(m.Slots, slot)
-		if at := list.at.Truncate(time.Second); r.listed && r.ghOnline && at.After(m.OnlineAt) {
+		if r.listed && r.ghOnline && at.After(m.OnlineAt) {
 			m.OnlineAt = at
 		}
 		online = online || current && r.ghOnline

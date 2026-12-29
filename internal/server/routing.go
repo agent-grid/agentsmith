@@ -63,8 +63,8 @@ type routeRunner struct {
 	unknown string
 	// ghLabels are labels when GitHub gave them, else nil.
 	ghLabels []string
-	// renamed: the list has its name under another id, so it may have registered
-	// again and its id says nothing.
+	// renamed: the list has its name, but not surely as this runner: under another
+	// id, as it may have registered again, or for more than one without an id.
 	renamed bool
 	// listed: GitHub's list of its scope has it, online and busy as it was then.
 	listed, ghOnline, ghBusy bool
@@ -234,7 +234,7 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 				if known && g.state != nil {
 					listed, online, busy = true, g.state.Online, g.state.Busy
 				}
-				renamed = !listed && ids[i].id != 0 && reg.groups.names[ids[i].owner][ids[i].name] != 0
+				renamed = !listed && reg.groups.hasName(ids[i].owner, ids[i].name)
 				// Access is only ever taken from fresh evidence: stale
 				// membership or repo access leaves the runner possible.
 				if g.fresh {

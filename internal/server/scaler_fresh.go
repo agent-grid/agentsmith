@@ -127,14 +127,15 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 		return
 	}
 	// A list from after the start proves a return at any age, but only a start
-	// that stays open needs it.
-	for id := range d.Returned {
-		if !slices.ContainsFunc(ended, func(e scaler.End) bool { return e.ID == id }) {
-			if returned == nil {
-				returned = map[int64]bool{}
-			}
-			returned[id] = true
+	// that stays open needs it. By an old list it may be over: that ends nothing.
+	for _, o := range in.Open {
+		if o.Stop || o.Failed || !d.Returned[o.ID] && !in.WasBack(o) || slices.ContainsFunc(ended, func(e scaler.End) bool { return e.ID == o.ID }) {
+			continue
 		}
+		if returned == nil {
+			returned = map[int64]bool{}
+		}
+		returned[o.ID] = true
 	}
 	d.Ended, d.Short, d.Misses, d.Returned = ended, short, misses, returned
 	if len(returned) > 0 { // for when the lists are read again below

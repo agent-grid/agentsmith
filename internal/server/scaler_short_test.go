@@ -345,14 +345,18 @@ func TestReturnIsKeptWithAnOldList(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(d.Ended) != 0 || d.Returned[id] != (was != nil) {
+		if len(d.Ended) != 0 || !d.Returned[id] {
 			t.Errorf("kept %v: ended %+v, then kept %v", was, d.Ended, d.Returned)
 		}
 	}
 	// By the old list it is back, which is kept also when the lists are read
 	// again in the same decision and no longer have it.
-	for name, client := range map[string]bool{"they can't be read": false, "read again": true} {
-		l, _, _ := halfBack(t, func(*api.ScalerSettings) {}) // at work on the first job, so the start stays open
+	for name, client := range map[string]bool{"they can't be read": false, "read again": true, "it would be over, read again": true} {
+		l, first, _ := halfBack(t, func(*api.ScalerSettings) {})
+		if strings.HasPrefix(name, "it would") {
+			l.exec(`UPDATE jobs SET status = 'completed', conclusion = 'success', completed_at = ? WHERE id = ?`, l.e.now().Unix(), first)
+			l.hub(func() { l.agent[0], l.runner[0].Busy = false, false })
+		}
 		l.quiet(40 * time.Second)
 		l.sync()
 		l.quiet(scalerListAge + time.Second)
@@ -405,8 +409,11 @@ func TestReturnCountsWithoutPowerModeOff(t *testing.T) {
 // The second runner is on no list any more: the start is over at the deadline
 // and its job gets another machine. Under another id it may be back.
 func TestStartWithARunnerThatIsGone(t *testing.T) {
-	for name, id := range map[string]int64{"gone": -1, "its name under another id": 301} {
+	for name, id := range map[string]int64{"gone": -1, "its name under another id": 301, "its name in capitals": 302} {
 		l, first, second := halfBack(t, func(*api.ScalerSettings) {})
+		if id == 302 { // as its agent has it
+			l.exec(`CREATE TRIGGER capitals AFTER UPDATE ON runners WHEN NEW.name = 'build-1-b' BEGIN UPDATE runners SET name = 'BUILD-1-B' WHERE machine_id = NEW.machine_id AND root_hash = NEW.root_hash; END`)
+		}
 		l.minute()
 		l.hub(func() { l.listed = id })
 		for range 12 {
@@ -487,16 +494,20 @@ func TestSlotAbsentAt(t *testing.T) {
 		upAt   time.Time // since when its agent shows the listener up and idle
 		want   bool
 	}{
-		"no listener":                 {nil, time.Time{}, true},
-		"listener up before":          {func(r *routeRunner, _ *listRead) { r.listener = true }, at.Add(-time.Minute), true},
-		"listener up after the list":  {func(r *routeRunner, _ *listRead) { r.listener = true }, at.Add(time.Second), false},
-		"listener up, not since when": {func(r *routeRunner, _ *listRead) { r.listener = true }, time.Time{}, false},
-		"listed":                      {func(r *routeRunner, _ *listRead) { r.listed = true }, time.Time{}, false},
-		"another id":                  {func(r *routeRunner, _ *listRead) { r.renamed = true }, time.Time{}, false},
-		"stopped, no list":            {func(r *routeRunner, l *listRead) { r.stopped, l.fresh = true, false }, time.Time{}, false},
-		"an old list":                 {func(_ *routeRunner, l *listRead) { l.old = true }, time.Time{}, false},
+		"no listener":                            {nil, time.Time{}, true},
+		"listener up before":                     {func(r *routeRunner, _ *listRead) { r.listener = true }, at.Add(-time.Minute), true},
+		"listener up after the list":             {func(r *routeRunner, _ *listRead) { r.listener = true }, at.Add(time.Second), false},
+		"listener up in its second":              {func(r *routeRunner, _ *listRead) { r.listener = true }, at, false},
+		"no id and no name":                      {func(r *routeRunner, _ *listRead) { r.githubID = 0 }, time.Time{}, false},
+		"no id":                                  {func(r *routeRunner, _ *listRead) { r.githubID, r.name = 0, "build-1-a" }, time.Time{}, true},
+		"listener up, not since when":            {func(r *routeRunner, _ *listRead) { r.listener = true }, time.Time{}, false},
+		"listed":                                 {func(r *routeRunner, _ *listRead) { r.listed = true }, time.Time{}, false},
+		"another id":                             {func(r *routeRunner, _ *listRead) { r.renamed = true }, time.Time{}, false},
+		"stopped, no list":                       {func(r *routeRunner, l *listRead) { r.stopped, l.fresh = true, false }, time.Time{}, false},
+		"silent, stopped, called after the list": {func(r *routeRunner, _ *listRead) { r.stopped = true }, time.Time{}, false},
+		"an old list":                            {func(_ *routeRunner, l *listRead) { l.old = true }, time.Time{}, false},
 	} {
-		called, r, list := at.Add(time.Minute), routeRunner{scope: "acme", rootHash: "one", githubID: 7}, listRead{at: at, fresh: true}
+		called, r, list := at.Add(time.Minute), routeRunner{scope: "acme", rootHash: "one", githubID: 7}, listRead{at: at.Add(900 * time.Millisecond), fresh: true}
 		if c.change != nil {
 			c.change(&r, &list)
 		}
@@ -504,7 +515,7 @@ func TestSlotAbsentAt(t *testing.T) {
 		if !c.upAt.IsZero() {
 			f.idle[[2]string{"m1", "one"}] = c.upAt
 		}
-		rm := routeMachine{row: store.MachineRow{ID: "m1", LastSeenAt: &called}, current: true, runners: []routeRunner{r}}
+		rm := routeMachine{row: store.MachineRow{ID: "m1", LastSeenAt: &called}, current: !strings.HasPrefix(name, "silent"), runners: []routeRunner{r}}
 		if got := f.machine(rm, true).Slots[0].AbsentAt; got.Equal(at) != c.want || !c.want && !got.IsZero() {
 			t.Errorf("%s: absent at %v, want %v", name, got, c.want)
 		}

@@ -383,6 +383,27 @@ func TestReleasedStartDoesNotWaitForAnApproval(t *testing.T) {
 		{"an approval, idle for less", Demand{StopOnly: true, Held: true}, func(in *Input) { in.Machines[0].IdleFrom = t0.Add(time.Second) }, nil},
 		{"an approval, at work", Demand{StopOnly: true, Held: true}, func(in *Input) { in.Machines[0].Busy = Working }, nil},
 		{"an approval, set aside", Demand{StopOnly: true, Held: true}, func(in *Input) { in.Machines[0].HandsOff = true }, nil},
+		{"an approval, and min_on needs it", Demand{StopOnly: true, Held: true}, func(in *Input) { in.Settings.MinOn[docs] = 1 }, nil},
+		{"an approval, the queue not read in full", Demand{StopOnly: true, Held: true}, func(in *Input) { in.StopsHeld = "read_failed" }, nil},
+		{"an approval, history not known", Demand{StopOnly: true, Held: true}, func(in *Input) { in.HistoryUnknown = true }, nil},
+		{"an approval, the last one on", Demand{StopOnly: true, Held: true}, func(in *Input) { in.Settings.Starts, in.Machines[0].Covers = false, []string{docs} }, nil},
+		{"an approval, the last one on, and it can start again", Demand{StopOnly: true, Held: true}, func(in *Input) {
+			in.Machines = in.Machines[:1]
+			in.Machines[0].Covers = []string{docs}
+		}, []string{EndOn, "stop a"}},
+		{"an approval, its last stop refused", Demand{StopOnly: true, Held: true}, func(in *Input) { in.Machines[0].CantStop = "tag_missing" }, nil},
+		{"an approval, its last stop failed", Demand{StopOnly: true, Held: true}, func(in *Input) {
+			in.Open = append(in.Open, Open{ID: 8, Machine: "a", Stop: true, Failed: true, Ended: late})
+		}, nil},
+		{"an approval, the other job waits", Demand{StopOnly: true, Held: true}, func(in *Input) {
+			in.Demand = append(in.Demand, Demand{ID: "1", Requires: ci, Since: t0.Add(-time.Hour)})
+		}, nil},
+		{"an approval, stops switched off", Demand{StopOnly: true, Held: true}, func(in *Input) { in.Settings.Stops = false }, nil},
+		{"an approval, a second start like it", Demand{StopOnly: true, Held: true}, func(in *Input) {
+			o, m := in.Open[0], in.Machines[0]
+			o.ID, o.Machine, m.ID = 8, "c", "c"
+			in.Open, in.Machines = append(in.Open, o), append(in.Machines, m)
+		}, []string{EndOn, EndOn, "stop a", "stop c"}},
 		{"not read again, idle", Demand{StopOnly: true}, nil, nil},
 		{"waits for a runner, idle", Demand{}, func(in *Input) { in.Machines = in.Machines[:1] }, nil},
 	} {
@@ -406,7 +427,7 @@ func TestReleasedStartDoesNotWaitForAnApproval(t *testing.T) {
 					got = append(got, "stop "+a.Machine)
 				}
 			}
-			if !slices.Equal(got, c.want) {
+			if slices.Sort(got); !slices.Equal(got, c.want) {
 				t.Errorf("got %q, want %q", got, c.want)
 			}
 		})

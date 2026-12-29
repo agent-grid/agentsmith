@@ -91,6 +91,16 @@ func (g runnerGroupsInventory) member(owner string, id int64, name string) runne
 	return m
 }
 
+// hasName: GitHub lists a runner of owner with that name, whatever its id.
+func (g runnerGroupsInventory) hasName(owner, name string) bool {
+	for n := range g.names[owner] {
+		if strings.EqualFold(n, name) {
+			return true
+		}
+	}
+	return false
+}
+
 // sameName is what a match by runner id needs too: where GitHub and the agent
 // both have a name for it, the same one. A repo's runner ids and its org's
 // are separate numbers and can coincide (#186).

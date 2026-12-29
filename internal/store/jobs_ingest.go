@@ -918,7 +918,8 @@ func scanRepoRuns(rows *sql.Rows) ([]RepoRun, error) {
 	return out, rows.Err()
 }
 
-// EndedRuns lists, the one that ended first first and at most limit, the finished
+// EndedRuns lists, the one that ended first first and at most limit (all when it
+// is negative), the finished
 // runs of repos with an open job left whose jobs were not read since
 // (endedUnread). One whose read failed is left to the full sync, which retries it.
 func (s *Store) EndedRuns(ctx context.Context, repos []string, limit int) ([]RepoRun, error) {
