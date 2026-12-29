@@ -182,7 +182,11 @@ The warning `hold_not_set` means that 2 minutes after the dashboard asked for a 
 
 A job that waits and could run on the machine ends the hold, so with one pool of equal runners machines are stopped only when nothing waits. See SPEC.md §3.10 "The hold before a stop".
 
-**In a busy hour the dashboard may put stops off.** Its checks before a stop use only those GitHub requests that reading the waiting jobs and starting machines can't need. When none are left, the settings card says "there is too much to read at GitHub at once" and the 5 minutes begin again. After 15 minutes without a stop the machine gets its old labels back, and its turn comes again later. No job is lost and no start waits for this; the machine only stays on longer. If the card says so in quiet hours too, look under Settings → GitHub: another tool may use up the requests of the same GitHub App, or **GitHub App: requests per hour** is set too low. With fewer than about 530 an hour no machine is stopped at all.
+**In a busy hour the dashboard may put stops off.** Its checks before a stop get only those GitHub requests that are left when the reads of the waiting jobs and the starts have theirs. When there are none, the settings card says "there is too much to read at GitHub at once" and the 5 minutes begin again. After 15 minutes without a stop the machine gets its old labels back, and its turn comes again later. No job is lost and no start waits for this; the machine only stays on longer. If the card says so in quiet hours too, there are three possible causes:
+
+- Another tool uses up the requests of the same GitHub App. The Overview shows how many are left.
+- **GitHub App: requests per hour** (Settings → GitHub) is set too low. With fewer than about 520 an hour no machine is stopped.
+- Too many repositories may use the machine's runners. With more than about a dozen it is never stopped.
 
 ## Limit starts on a shared Linux machine
 
