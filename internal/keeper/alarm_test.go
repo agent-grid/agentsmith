@@ -180,9 +180,13 @@ func TestPingFailureOutlivesABadList(t *testing.T) {
 func TestNoPingWhileAWaitBeginsAgain(t *testing.T) {
 	t.Parallel()
 	for name, disturb := range map[string]func(*world){
-		"nothing":        nil,
-		"another form":   func(w *world) { w.raw = "{}" },
-		"other label":    func(w *world) { h := *w.holds.(*Holds); h.HoldLabel = "x"; w.holds = &h },
+		"nothing":      nil,
+		"another form": func(w *world) { w.raw = "{}" },
+		"other label":  func(w *world) { h := *w.holds.(*Holds); h.HoldLabel = "x"; w.holds = &h },
+		"other label, and a hold": func(w *world) {
+			w.setHolds(holdOf(w.f.Machines[1], 1, PhaseStopSent))
+			w.holds.(*Holds).HoldLabel = "x"
+		},
 		"list refused":   func(w *world) { w.loadErr = os.ErrNotExist },
 		"restart needed": func(w *world) { w.f.Act = false },
 		"nobody looked":  func(w *world) { w.advance(maxGap + time.Second) },
@@ -199,6 +203,23 @@ func TestNoPingWhileAWaitBeginsAgain(t *testing.T) {
 			m := w.f.Machines[1]
 			m.ID = "m9"
 			w.f.Machines = []Machine{w.f.Machines[0], m}
+		},
+		// Beside a hold that names only m1's own runners. That one explains nothing of 21.
+		"runner under a held machine": func(w *world) {
+			w.setHolds(holdOf(w.f.Machines[0], 1, PhaseStopSent))
+			m := w.f.Machines[0]
+			m.Runners = append(slices.Clone(m.Runners), w.f.Machines[1].Runners...)
+			w.f.Machines = []Machine{m}
+		},
+		"a hold with other runners": func(w *world) {
+			h := holdOf(w.f.Machines[1], 1, PhaseStopSent)
+			h.Runners[0].GitHubID = 77
+			w.setHolds(h)
+		},
+		"another machine's hold names it": func(w *world) {
+			h := holdOf(w.f.Machines[0], 1, PhaseStopSent)
+			h.Runners = append(h.Runners, w.f.Machines[1].Runners...)
+			w.setHolds(h)
 		},
 		"GitHub leaves it out": func(w *world) {
 			w.runners = slices.DeleteFunc(slices.Clone(w.runners), func(r ghRunner) bool { return r.ID == 21 })
@@ -240,7 +261,7 @@ func TestNoPingWhileAWaitBeginsAgain(t *testing.T) {
 			}
 			continue
 		}
-		if after := last.Sub(t0); len(w.puts()) != 0 || after < 23*time.Minute || after >= 25*time.Minute {
+		if after := last.Sub(t0); len(w.puts()) != 0 || after < 24*time.Minute || after >= 25*time.Minute {
 			t.Errorf("%s: %v, the last ping after %s", name, w.puts(), after)
 		}
 		disturb = nil
@@ -262,6 +283,11 @@ func TestWhatTheAlarmRemembers(t *testing.T) {
 		first, then func(*world) // at the start, and after 15 minutes
 		pings       bool         // at the end, after 30
 	}{
+		"then a hold that doesn't name it": {func(*world) {}, func(w *world) {
+			h := holdOf(w.f.Machines[1], 1, PhaseStopSent)
+			h.Runners[0].Scope = "other"
+			w.setHolds(h)
+		}, false},
 		"then a hold explains it": {func(*world) {}, func(w *world) { w.setHolds(holdOf(w.f.Machines[1], 1, PhaseStopSent)) }, true},
 		"then it is gone": {func(*world) {}, func(w *world) {
 			w.f.Machines = w.f.Machines[:1]

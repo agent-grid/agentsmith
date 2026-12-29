@@ -266,7 +266,8 @@ func (c *common) ask(ctx context.Context, in *Input) {
 
 // explained reports whether no runner is held for too long without a hold that
 // explains it. While the server is silent nothing does. What counts is what
-// GitHub shows (all, nil when it wasn't read), whatever the list says of it.
+// GitHub shows (all, nil when it wasn't read), whatever the list says of it: a
+// hold explains only the runners that it names itself.
 func (k *keeper) explained(in Input, all map[int64]Runner) bool {
 	if all != nil {
 		of := map[int64]string{}
@@ -275,15 +276,24 @@ func (k *keeper) explained(in Input, all map[int64]Runner) bool {
 				of[r.GitHubID] = m.ID
 			}
 		}
+		var holds []Hold
+		if in.unusable() == "" {
+			holds = in.Holds.Holds
+		}
+		loose := func(r Runner) bool {
+			return in.File.marked(r) && !slices.ContainsFunc(holds, func(h Hold) bool {
+				return h.MachineID == of[r.GitHubID] && slices.ContainsFunc(h.Runners, func(own Runner) bool { return sameID(own, r) })
+			})
+		}
 		maps.DeleteFunc(k.lost, func(id int64, _ time.Time) bool {
 			r, seen := all[id]
 			if !seen { // GitHub may have left it out: only one that nobody lists is gone
 				return of[id] == ""
 			}
-			return !in.File.marked(r) || in.asks(of[id])
+			return !loose(r)
 		})
 		for id, r := range all {
-			if in.File.marked(r) && !in.asks(of[id]) && k.lost[id].IsZero() {
+			if loose(r) && k.lost[id].IsZero() {
 				if k.lost == nil {
 					k.lost = map[int64]time.Time{}
 				}

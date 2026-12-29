@@ -62,6 +62,7 @@ func TestParse(t *testing.T) {
 		"lead_s too short":       {`"lead_s": 7200`, `"lead_s": 5399`},
 		"lead_s too long":        {`"lead_s": 7200`, `"lead_s": 43201`},
 		"no machine id":          {`"machine_id": "m1"`, `"machine_id": ""`},
+		"machine id none":        {`"machine_id": "m1"`, `"machine_id": "None"`},
 		"machine twice":          {`"machine_id": "m2"`, `"machine_id": "m1"`},
 		"cloud id twice":         {`build-2", "runners"`, `BUILD-1", "runners"`},
 		"not one VM":             {`build-1", "runners"`, `build-1/start", "runners"`},

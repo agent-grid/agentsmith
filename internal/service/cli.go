@@ -314,10 +314,8 @@ func launchd(action string, u unit, target *user.User, uid uint32) error {
 	path := filepath.Join(dir, u.launchLabel()+".plist")
 	ctl, plutil := serviceCommand("/bin/launchctl"), serviceCommand("/usr/bin/plutil")
 	if action == "install" {
-		if u.accounts != nil {
-			if err := u.accounts(plutil); err != nil {
-				return err
-			}
+		if err := u.checkAccounts(plutil); err != nil {
+			return err
 		}
 		if err := makeLogs(u, target, uid); err != nil {
 			return err
@@ -489,37 +487,68 @@ func applySystemd(ctl serviceControl, action, path string, u unit, stdout io.Wri
 		_, err = ctl("daemon-reload")
 		return err
 	case "install":
-		previous, err := os.ReadFile(path)
-		hadPrevious := err == nil
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		if err := writeUnit(path, renderSystemd(u)); err != nil {
-			return err
-		}
-		_, err = ctl("daemon-reload")
-		if u.accounts != nil {
-			if err == nil {
-				err = u.accounts(ctl)
+		if u.role == "keeper" {
+			if err := replaceChecked(ctl, path, u); err != nil {
+				return err
 			}
-			if err != nil { // nothing was started: put back what was there
-				restore := os.Remove
-				if hadPrevious {
-					restore = func(path string) error { return writeUnit(path, previous) }
-				}
-				restoreErr := restore(path)
-				_, reloadErr := ctl("daemon-reload")
-				return errors.Join(err, restoreErr, reloadErr)
+		} else {
+			if err := writeUnit(path, renderSystemd(u)); err != nil {
+				return err
 			}
-		}
-		if err != nil {
-			return err
+			if _, err := ctl("daemon-reload"); err != nil {
+				return err
+			}
 		}
 		if _, err := ctl("enable", name); err != nil {
 			return err
 		}
-		_, err = ctl("restart", name)
+		_, err := ctl("restart", name)
 		return err
+	}
+	return nil
+}
+
+// replaceChecked writes the definition, has systemd read it and looks at the
+// accounts that are then in effect. Nothing is started here. When anything fails,
+// what was there before is there again: the same file or link, or none.
+func replaceChecked(ctl serviceControl, path string, u unit) error {
+	aside, err := os.MkdirTemp(filepath.Dir(path), ".agentsmith-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(aside)
+	old := filepath.Join(aside, "old")
+	err = os.Link(path, old)
+	missing := errors.Is(err, os.ErrNotExist)
+	if err != nil && !missing {
+		return err
+	}
+	if err := writeUnit(path, renderSystemd(u)); err != nil {
+		return err
+	}
+	if _, err = ctl("daemon-reload"); err == nil {
+		err = u.checkAccounts(ctl)
+	}
+	if err == nil {
+		return nil
+	}
+	var backErr error
+	if missing {
+		backErr = os.Remove(path)
+	} else {
+		backErr = os.Rename(old, path)
+	}
+	_, reloadErr := ctl("daemon-reload")
+	return errors.Join(err, backErr, reloadErr)
+}
+
+// checkAccounts: a keeper is never installed without this look.
+func (u unit) checkAccounts(ctl serviceControl) error {
+	if u.accounts != nil {
+		return u.accounts(ctl)
+	}
+	if u.role == "keeper" {
+		return errors.New("the accounts of the services were not looked at")
 	}
 	return nil
 }

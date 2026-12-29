@@ -231,7 +231,7 @@ func (f File) validate() error {
 	}
 	for i, m := range f.Machines {
 		switch {
-		case !machineRE.MatchString(m.ID):
+		case !machineRE.MatchString(m.ID), strings.EqualFold(m.ID, "none"): // the check says "none"
 			return fmt.Errorf("machine %d has no valid machine_id", i+1)
 		case twice("machine", m.ID):
 			return fmt.Errorf("machine %s is there twice", m.ID)

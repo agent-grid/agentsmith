@@ -17,7 +17,7 @@ type unit struct {
 	home        string
 	dataDir     string
 	system      bool
-	accounts    func(serviceControl) error // of the services, right before a start; may be nil
+	accounts    func(serviceControl) error // looks at those of the services before a keeper starts
 }
 
 func (u unit) args() []string {

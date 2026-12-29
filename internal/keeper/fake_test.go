@@ -270,7 +270,7 @@ func (w *world) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		return
 	case r.URL.Path == "/ping/FAKE-ID":
 		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "" || len(body) != 0 {
-			w.t.Errorf("a ping with %v %s", r.Header, body)
+			w.t.Errorf("a ping by %s, signed in: %t, %d bytes", r.Method, r.Header.Get("Authorization") != "", len(body))
 		}
 		w.mu.Lock()
 		defer w.mu.Unlock()

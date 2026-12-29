@@ -17,7 +17,7 @@ func TestServiceReinstallAndIdempotentUninstall(t *testing.T) {
 		for _, platform := range []string{"launchd", "systemd"} {
 			t.Run(platform+"/"+role, func(t *testing.T) {
 				path := filepath.Join(t.TempDir(), "unit")
-				u := unit{role: role, binary: "/opt/agentsmith", accountHome: "/home/runner", home: "/home/runner/state", dataDir: "/home/runner/data"}
+				u := unit{role: role, binary: "/opt/agentsmith", accountHome: "/home/runner", home: "/home/runner/state", dataDir: "/home/runner/data", system: true, accounts: func(serviceControl) error { return nil }}
 				var calls []string
 				var absent bool
 				ctl := func(args ...string) ([]byte, error) {
@@ -285,24 +285,37 @@ func TestKeeperAccountInEffect(t *testing.T) {
 		"the reload fails":           {"reload", absent, absent, false},
 		"systemd doesn't answer":     {loaded("keeper"), "fail", absent, false},
 	} {
-		for _, previous := range []string{"", "old definition"} {
-			path := filepath.Join(t.TempDir(), "unit")
-			if previous != "" {
-				if err := os.WriteFile(path, []byte(previous), 0o644); err != nil {
-					t.Fatal(err)
+		for _, previous := range []string{"", "private", "link"} {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "unit")
+			var err error
+			switch previous {
+			case "private":
+				err = os.WriteFile(path, []byte(previous), 0o600)
+			case "link":
+				if runtime.GOOS != "linux" {
+					continue // systemd is only there, and another link() can follow
 				}
+				err = os.Symlink("nowhere", path)
 			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, _ := os.Lstat(path)
 			var calls []string
 			ctl := func(args ...string) ([]byte, error) {
 				if args[0] != "show" {
 					calls = append(calls, args[0])
-					if c.keeper == "reload" && len(calls) == 1 {
+					if c.keeper == "reload" { // also the one after it is put back
 						return nil, errors.New("fixture")
 					}
 					return nil, nil
 				}
 				if len(calls) != 1 {
 					t.Errorf("%s: asked after %v, not right after the reload", name, calls)
+				}
+				if want := []string{"show", "--property=LoadState", "--property=User"}; !reflect.DeepEqual(args[:len(args)-1], want) {
+					t.Errorf("asked %v", args)
 				}
 				says := map[string]string{"agentsmith-keeper.service": c.keeper, "agentsmith-server.service": c.server, "agentsmith-agent.service": c.agent}[args[len(args)-1]]
 				if says == "fail" {
@@ -311,16 +324,39 @@ func TestKeeperAccountInEffect(t *testing.T) {
 				return []byte(says), nil
 			}
 			u := unit{role: "keeper", system: true, account: "keeper", binary: "/opt/agentsmith", accounts: systemdAccounts(target, fakeLookup)}
-			err := applySystemd(ctl, "install", path, u, io.Discard)
-			data, _ := os.ReadFile(path)
-			want, is := []string{"daemon-reload", "enable", "restart"}, string(renderSystemd(u))
+			err = applySystemd(ctl, "install", path, u, io.Discard)
+			want := []string{"daemon-reload", "enable", "restart"}
 			if !c.good {
-				want, is = []string{"daemon-reload", "daemon-reload"}, previous
+				want = []string{"daemon-reload", "daemon-reload"}
 			}
-			if (err == nil) != c.good || !reflect.DeepEqual(calls, want) || string(data) != is {
-				t.Errorf("%s, before %q: %v, %v, %q", name, previous, err, calls, data)
+			if (err == nil) != c.good || !reflect.DeepEqual(calls, want) {
+				t.Errorf("%s, before %q: %v, %v", name, previous, err, calls)
+			}
+			after, statErr := os.Lstat(path)
+			left, _ := os.ReadDir(dir)
+			if c.good {
+				if data, err := os.ReadFile(path); err != nil || string(data) != string(renderSystemd(u)) || len(left) != 1 {
+					t.Errorf("%s, before %q: %q %v, %d files", name, previous, data, err, len(left))
+				}
+			} else if previous == "" {
+				if !errors.Is(statErr, os.ErrNotExist) || len(left) != 0 {
+					t.Errorf("%s: %v, %d files", name, statErr, len(left))
+				}
+			} else if statErr != nil || !os.SameFile(before, after) || before.Mode() != after.Mode() || len(left) != 1 {
+				t.Errorf("%s, before %q: not the same file: %v, %d files", name, previous, statErr, len(left))
 			}
 		}
+	}
+}
+
+// Without the look at the accounts there is no keeper.
+func TestNoKeeperWithoutTheLook(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "unit")
+	var calls []string
+	ctl := func(args ...string) ([]byte, error) { calls = append(calls, args[0]); return nil, nil }
+	err := applySystemd(ctl, "install", path, unit{role: "keeper", system: true, binary: "/opt/agentsmith"}, io.Discard)
+	if err == nil || !reflect.DeepEqual(calls, []string{"daemon-reload", "daemon-reload"}) {
+		t.Errorf("%v %v", err, calls)
 	}
 }
 
@@ -346,6 +382,9 @@ func TestKeeperAccountLaunchd(t *testing.T) {
 			}
 		}
 		err := launchdAccounts(dir, target, fakeLookup)(func(args ...string) ([]byte, error) {
+			if want := []string{"-extract", "UserName", "raw", "-o", "-", filepath.Join(dir, "dev.agentsmith."+c.role+".plist")}; !reflect.DeepEqual(args, want) {
+				t.Errorf("asked %v", args)
+			}
 			if c.says == "" {
 				return nil, errors.New("fixture")
 			}
