@@ -368,6 +368,9 @@ func (s *Server) toolListJobs(ctx context.Context, raw json.RawMessage) (any, in
 		return nil, 0, err
 	}
 	out.JobsFrozenSince, out.OpenJobs = status.JobsFrozenSince(), mcpOpenJobs(status, s.Now(), q.To)
+	if err := s.addBusyWithoutJob(ctx, &out.OpenJobs); err != nil {
+		return nil, 0, err
+	}
 	records, err := s.Store.QueryJobs(ctx, q)
 	if err != nil {
 		return nil, 0, err
@@ -618,6 +621,9 @@ func (s *Server) toolQueueTimes(ctx context.Context, raw json.RawMessage) (any, 
 		return nil, 0, err
 	}
 	out.JobsFrozenSince, out.OpenJobs = status.JobsFrozenSince(), mcpOpenJobs(status, s.Now(), s.Now())
+	if err := s.addBusyWithoutJob(ctx, &out.OpenJobs); err != nil {
+		return nil, 0, err
+	}
 	queued, err := s.Store.QueuedSummary(ctx, openJobsFrom(now, status), a.Repo, a.Workflow, repos...)
 	if err != nil {
 		return nil, 0, err

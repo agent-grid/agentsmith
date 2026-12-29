@@ -197,6 +197,9 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 		SampleWindow:  ov.SampleWindow,
 		HistoryStart:  mcp.TimePtr(ov.HistoryStart),
 	}
+	if err := s.addBusyWithoutJob(ctx, &out.OpenJobs); err != nil {
+		return nil, 0, err
+	}
 	if t := ov.MachineTiming; t != nil {
 		out.MachineTiming = &mcp.MachineTimingSummary{Starts: mcpTimingStats(t.Starts), Stops: mcpTimingStats(t.Stops)}
 	}
@@ -355,6 +358,16 @@ func mcpOpenJobs(g api.GitHubStatus, now, until time.Time) mcp.OpenJobs {
 		}
 	}
 	return out
+}
+
+// addBusyWithoutJob adds busy_without_job to o, as of the complete_as_of that o
+// gives; without one it is left out. Only the MCP tools ask for it: what reads
+// the GitHub status otherwise, the scaler and the alarms too, does without.
+func (s *Server) addBusyWithoutJob(ctx context.Context, o *mcp.OpenJobs) (err error) {
+	if o.CompleteAsOf != nil {
+		o.BusyWithoutJob, err = s.Store.BusyWithoutJob(ctx, time.Time(*o.CompleteAsOf))
+	}
+	return err
 }
 
 // slowedNote says in words that the next sync comes later than the interval,

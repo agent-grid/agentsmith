@@ -448,7 +448,7 @@ func TestExclusionUpgrade(t *testing.T) {
 	if err := s.PutSetting(ctx, handsOffVersion, p.Version); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.DB.Exec("DROP TABLE scaler_history; DROP TABLE scaler_exclusions; DROP TABLE scaler_checkpoint; DROP TABLE alarms; ALTER TABLE dropped_runners DROP COLUMN machine_id; ALTER TABLE runners DROP COLUMN no_default_labels; DELETE FROM schema_migrations WHERE version>=45"); err != nil {
+	if _, err := s.DB.Exec("DROP TABLE scaler_history; DROP TABLE scaler_exclusions; DROP TABLE scaler_checkpoint; DROP TABLE alarms; ALTER TABLE dropped_runners DROP COLUMN machine_id; ALTER TABLE runners DROP COLUMN no_default_labels; ALTER TABLE runners DROP COLUMN busy_since; DELETE FROM schema_migrations WHERE version>=45"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.migrate(ctx); err != nil {
