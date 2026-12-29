@@ -611,10 +611,6 @@ func (s *Server) toolGetMachine(ctx context.Context, raw json.RawMessage) (any, 
 	if err != nil {
 		return nil, 0, err
 	}
-	lists, err := s.Store.RunnerLists(ctx, s.Now()) // before the runners
-	if err != nil {
-		return nil, 0, err
-	}
 	all, err := s.mcpMachines(ctx)
 	if err != nil {
 		return nil, 0, err
@@ -623,7 +619,10 @@ func (s *Server) toolGetMachine(ctx context.Context, raw json.RawMessage) (any, 
 	if err != nil {
 		return nil, 0, err
 	}
-	list := lists[m.m.ID]
+	var list store.RunnerList
+	if list, m.runners, err = s.Store.RunnerList(ctx, m.m.ID, s.Now()); err != nil {
+		return nil, 0, err
+	}
 	now := s.mcpNow()
 	bucket := mcpSeriesBucket(a.Window)
 	// Start on a bucket boundary so the window holds whole buckets only.

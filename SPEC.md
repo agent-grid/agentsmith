@@ -3951,12 +3951,18 @@ The tools call the same store queries and analytics as the UI API (§5.2, §6), 
 | `burst_status` | — | The on-demand VMs that exist, by state, the pause, why none can start, and the last 24 hours' VM-hours and estimated cost (§3.8 In the API). `vms` is cut to fit, with `truncated`; `states` counts them all |
 | `what_needs_attention` | — | The ranked list below |
 
-**Runner list time.** The runners in `get_machine` are from the last list applied. A heartbeat whose scan failed (`runners_ok: false`) moves `last_seen_at` and leaves them, so an old `busy: false` can stand beside a new `last_seen_at`. Two fields tell:
+**Runner list time.** The runners in `get_machine` are from the last list applied. A heartbeat without a list (`runners_ok: false`: the scan failed or was incomplete, there are over 128 runners, or the list is too large to send) moves `last_seen_at` and leaves them, so an old `busy: false` can stand beside a new `last_seen_at`. Two fields date the list:
 
-- `runners_current`, always there: the machine is online (§9.1) and its last heartbeat brought this list. It is false after a failed scan, after a list older than the stored one, while the machine is silent or refused, and for one that never sent a list.
-- `runners_as_of`: when the server received that list. It is on the server's clock, like `as_of`, whatever the agent's clock says (`sent_at` is not used), so the two can be compared. It is absent when not known: no list yet; a list without runners that is no longer current; or a time ahead of the server's clock, from before that was set back.
-
-A reader that acts on `busy: false` needs both: `runners_current` true, and `runners_as_of` recent enough before `as_of`. A missing field says no.
+- **`runners_current`**, always there: the machine is online (§9.1) and its last heartbeat brought this list. It is false:
+  - after a heartbeat without a list, also of a healthy machine for as long as it has too many runners to send;
+  - after a list older than the stored one. When the agent's clock is set back, that lasts until it passes the last list's `sent_at` again;
+  - when the server had to rewrite the list's `sent_at` (missing, or over 5 minutes ahead, §3.4): it can't tell then which of two lists is newer. So a machine whose clock is that far ahead is never current here;
+  - while the machine is silent or refused, after the server's clock was set back until the next list, and when there was never a list.
+- **`runners_as_of`**: when the server received that list, by its own clock like `as_of`, never by the agent's, so the two can be compared. Ordinary time sync can put it up to 5 s after `as_of`. It is absent when not known: no list yet, a list without runners that is no longer current, or one from before the server's clock was set back.
+- **Limit.** They date the list and prove nothing more.
+  - `runners_as_of` is when the list arrived. The agent looked before that, up to about 17 s by its own time limits (5 s to scan and measure, 2 s for the services, 10 s to send). A proxy that holds the request adds to it. A reader that needs the state after some moment wants a list that arrived at least that much later, or waits for one more list.
+  - `busy: false` is not always "no job": the agent may not see into a runner (`not_proven`, below), and a job may have started since or be on its way. A program that stops machines follows `idle` too, and checks for work again right before the stop.
+  - When the server's clock is set back by less than the list's age, nothing shows it, and the list looks newer by that much, as `last_seen_at` does.
 
 **Idle since.** `idle` on every machine row and on every runner of `get_machine` says since when it is idle, for a program that stops idle machines. It comes from the agents' reports, not from GitHub. It is always there (missing: an older server), in one of two forms: `{"since": …, "reported_at": …}`, or `{"unknown": "<reason>"}`. A reader that finds no `idle`, or a reason it does not know, must not stop the machine. When several reasons hold, a machine gives the first in this order; only `no_runners` stands alone:
 
@@ -4817,7 +4823,7 @@ Kept apart from the drain fields of #78: the two sets share no key and neither r
 | Dashboard | Offline at once (rule below) with `agent.rejected` set; the row reads "Upgrade required", not "Offline". |
 | Recovery | The first accepted heartbeat clears the refusal. An agent that kept running (the server moved) delivers its queued samples, the last 10 minutes at most. An agent that was upgraded restarted and lost its queue, so the whole refusal stays a gap. |
 
-**One rule for "current".** A machine is current when its last accepted heartbeat is at most 30 s old, not over 5 s in the future (the server's clock was set back; the next heartbeat replaces it, and the next fast queue read makes it one of 31 s ago, so that it is not current again later; that is no silence that ends an `until: reboot` drain, §3.4), **and** no refusal was recorded at or after it. `Machine.status`, the machine counts and the runner counts use this one rule on Machines, machine detail and Overview. So a machine refused one second after a busy heartbeat is offline with no online or busy runners at once.
+**One rule for "current".** A machine is current when its last accepted heartbeat is at most 30 s old, not over 5 s in the future (the server's clock was set back; the next heartbeat replaces it, and the next fast queue read makes it one of 31 s ago, so that it is not current again later, and forgets when its runners were last reported; that is no silence that ends an `until: reboot` drain, §3.4), **and** no refusal was recorded at or after it. `Machine.status`, the machine counts and the runner counts use this one rule on Machines, machine detail and Overview. So a machine refused one second after a busy heartbeat is offline with no online or busy runners at once.
 
 - **History is separate.** Samples already stored keep counting for their own time. From the refusal on the machine is unobserved: it lowers `coverage_pct` and adds no capacity.
 - **Competing receipts.** Each heartbeat is applied in one transaction, and only while the credential is live.

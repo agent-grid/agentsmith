@@ -979,7 +979,7 @@ var MachineDetailSchema = Obj(map[string]Schema{
 	}, "root_hash", "managed", "listener", "busy", "idle"), ""),
 	"recent_jobs":     Arr(JobRowSchema, "The machine's last 5 jobs."),
 	"runners_total":   Int("Every runner on the machine; runners is one page of them."),
-	"runners_as_of":   timeS("When the server received the list that runners is from, on the server's clock, like as_of. Absent when that is not known, as for a machine that never sent a list."),
+	"runners_as_of":   timeS("When the server received the list that runners is from, on the server's clock, like as_of. The agent looked some seconds earlier. Absent when that is not known, as for a machine that never sent a list."),
 	"runners_current": Bool("The machine is online and its last report brought this list. False: runners is only what was last known."),
 	"next_cursor":     Str("More runners: call get_machine again with this cursor."),
 }, "as_of", "window", "machine", "host", "series", "runners", "recent_jobs", "runners_total", "runners_current")

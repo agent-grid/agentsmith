@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -42,7 +41,7 @@ func (f *idleFixture) wantList(name, want string) {
 // heartbeat whose scan failed moves last_seen_at and leaves the runners.
 func TestMCPRunnerListTime(t *testing.T) {
 	// The times are the server's, whatever the agent's clock says.
-	for _, ahead := range []time.Duration{0, 10 * time.Minute, -10 * time.Minute} {
+	for _, ahead := range []time.Duration{0, 4 * time.Minute, -10 * time.Minute} {
 		t.Run(fmt.Sprint("agent clock ahead by ", ahead), func(t *testing.T) {
 			f := newIdleFixture(t)
 			f.agent = ahead
@@ -89,19 +88,62 @@ func TestMCPRunnerListTimeOutOfOrder(t *testing.T) {
 	f.wantList("an older list", "as of 10, not current, seen 20")
 }
 
-// A time from before the server's clock was set back is not given: it would
-// look like a new one.
-func TestMCPRunnerListTimeClockSetBack(t *testing.T) {
+// A sent_at that the server had to rewrite orders nothing, so a list that was
+// held up on the way can take the place of a newer one: none is current then.
+func TestMCPRunnerListTimeRewritten(t *testing.T) {
 	f := newIdleFixture(t)
+	f.at(10).beat("a!") // a usable one first
+	f.agent = 10 * time.Minute
+	f.at(20).beat("a!")
+	f.wantList("too far ahead", "as of 20, not current, seen 20")
+	f.at(22).beat("a") // scanned before the last one
+	f.wantList("one that was held up", "as of 22, not current, seen 22")
+	// The server had the same wrong clock, and only it was set back.
+	f = newIdleFixture(t)
 	f.at(3600).beat("a")
-	f.at(0)
-	f.wantList("ahead of the clock", "as of none, not current, seen 3600")
-	if err := f.e.st.ForgetReadsAhead(context.Background()); err != nil {
-		t.Fatal(err)
+	f.agent = time.Hour
+	f.at(0).beat("a")
+	f.wantList("only the server's clock set back", "as of 0, not current, seen 0")
+
+	f = newIdleFixture(t)
+	f.at(10)
+	hb := api.Heartbeat{Host: testHost("build-1"), RunnersOK: true}
+	if code, out := f.e.heartbeat(f.m.AgentToken, hb); code != 200 {
+		t.Fatalf("heartbeat: %d %s", code, out)
 	}
-	f.noList = true
-	f.at(10).beat()
-	f.wantList("a failed scan since", "as of none, not current, seen 10")
+	f.wantList("no sent_at", "as of 10, not current, seen 10")
+}
+
+// A time from before the server's clock was set back is not given, then or
+// once the clock gets there: it would look like a new one.
+func TestMCPRunnerListTimeClockSetBack(t *testing.T) {
+	forget := func(f *idleFixture) {
+		if err := f.e.st.ForgetReadsAhead(t.Context()); err != nil { // as each fast queue read does
+			t.Fatal(err)
+		}
+	}
+	// The agent's clock was wrong with the server's, or was right.
+	for _, ahead := range []time.Duration{0, -time.Hour} {
+		f := newIdleFixture(t)
+		f.agent = ahead
+		f.at(3600).beat("a")
+		f.at(0)
+		f.wantList("ahead of the clock", "as of none, not current, seen 3600")
+		forget(f)
+		f.wantList("forgotten", "as of none, not current, seen -31")
+		f.at(-2)
+		f.wantList("set back again", "as of none, not current, seen -31")
+		f.noList = true
+		f.at(10).beat()
+		f.wantList("a failed scan since", "as of none, not current, seen 10")
+		f.at(3605).beat()
+		f.wantList("the clock is there again", "as of none, not current, seen 3605")
+		f.want("the clock is there again", "no_report", "a: no_report")
+		f.noList = false
+		f.at(3610).beat("a")
+		f.wantList("a list again", "as of 3610, current, seen 3610")
+		f.want("a list again", "since 3610, reported 3610")
+	}
 }
 
 // An agent that is refused reports nothing: its last list is not current.
