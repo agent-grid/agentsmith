@@ -173,6 +173,38 @@ func (s *Store) RenameMachineIf(ctx context.Context, id, name, passwordHash stri
 	return tx.Commit()
 }
 
+// RemovedMachine is a machine that was removed, with its last display name.
+type RemovedMachine struct {
+	Name string
+	At   time.Time
+}
+
+// RemovedMachines are those of ids that were removed.
+func (s *Store) RemovedMachines(ctx context.Context, ids []string) (map[string]RemovedMachine, error) {
+	names := map[string]RemovedMachine{}
+	if len(ids) == 0 {
+		return names, nil
+	}
+	list, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, display_name, revoked_at FROM machines WHERE revoked_at IS NOT NULL AND id IN (SELECT value FROM json_each(?))`, string(list))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, name string
+		var at int64
+		if err := rows.Scan(&id, &name, &at); err != nil {
+			return nil, err
+		}
+		names[id] = RemovedMachine{name, Time(at)}
+	}
+	return names, rows.Err()
+}
+
 // RevokeMachine revokes a machine whatever its drain state (Revoke with
 // Force), as the dashboard.
 func (s *Store) RevokeMachine(ctx context.Context, id string, now time.Time) error {

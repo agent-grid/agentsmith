@@ -190,9 +190,9 @@ func TestDecideAnswers(t *testing.T) {
 		change func(*Holds)
 		code   string // "" : a good answer
 	}{
-		"60 s old":             {func(h *Holds) { h.AsOf = t0.Add(-60 * time.Second) }, ""},
-		"61 s old":             {func(h *Holds) { h.AsOf = t0.Add(-61 * time.Second) }, NoAnswer},
-		"from the future":      {func(h *Holds) { h.AsOf = t0.Add(61 * time.Second) }, NoAnswer},
+		"30 s old":             {func(h *Holds) { h.AsOf = t0.Add(-30 * time.Second) }, ""},
+		"31 s old":             {func(h *Holds) { h.AsOf = t0.Add(-31 * time.Second) }, NoAnswer},
+		"from the future":      {func(h *Holds) { h.AsOf = t0.Add(31 * time.Second) }, NoAnswer},
 		"no time":              {func(h *Holds) { h.AsOf = time.Time{} }, NoAnswer},
 		"not complete":         {func(h *Holds) { h.Complete = false }, NoAnswer},
 		"unknown phase":        {func(h *Holds) { h.Holds[0].Phase = "paused" }, BadAnswer},
@@ -206,6 +206,7 @@ func TestDecideAnswers(t *testing.T) {
 		"two for a machine":    {func(h *Holds) { h.Holds = append(h.Holds, holdOf(m, 2, PhaseRelease)) }, BadAnswer},
 		"one id twice":         {func(h *Holds) { h.Holds = append(h.Holds, holdOf(f.Machines[1], 1, PhaseHold)) }, BadAnswer},
 		"no list":              {func(h *Holds) { h.Holds = nil }, BadAnswer},
+		"an empty list":        {func(h *Holds) { h.Holds[0].Runners = []Runner{} }, BadAnswer},
 		"no runners":           {func(h *Holds) { h.Holds[0].Runners = nil }, BadAnswer},
 		"runner without id":    {func(h *Holds) { h.Holds[0].Runners[1].GitHubID = 0 }, BadAnswer},
 		"runner without name":  {func(h *Holds) { h.Holds[0].Runners[1].Name = "" }, BadAnswer},
@@ -272,7 +273,7 @@ func TestHoldsExample(t *testing.T) {
 	if err := json.Unmarshal([]byte(example), &h); err != nil {
 		t.Fatal(err)
 	}
-	if !h.recent(h.AsOf.Add(time.Minute)) || !h.understood() || h.HoldLabel != "stop-hold" || h.LastDecisionAt.IsZero() ||
+	if !h.recent(h.AsOf.Add(30*time.Second)) || !h.understood() || h.HoldLabel != "stop-hold" || h.LastDecisionAt.IsZero() ||
 		len(h.Holds) != 1 || h.Holds[0].number() != 12 || !reflect.DeepEqual(h.Holds[0].Runners, []Runner{
 		{GitHubID: 101, Name: "build-1-a", Scope: "acme", Labels: []string{"linux-checks", "Docs"}},
 		{GitHubID: 101, Name: "build-1-b", Scope: "acme/web", Labels: []string{"linux-checks"}}}) {
@@ -550,9 +551,9 @@ func TestDecideSetsNoOldHold(t *testing.T) {
 	}{
 		{15 * time.Minute, 0, 2},
 		{15*time.Minute + time.Second, 0, 0},
-		{15 * time.Minute, time.Second, 0},                // too old by the server's clock
-		{15*time.Minute + time.Second, -time.Second, 0},   // by ours
-		{14*time.Minute + 30*time.Second, time.Minute, 0}, // by the server's
+		{15 * time.Minute, time.Second, 0},                     // too old by the server's clock
+		{15*time.Minute + time.Second, -time.Second, 0},        // by ours
+		{14*time.Minute + 45*time.Second, 30 * time.Second, 0}, // by the server's
 	} {
 		h := holdOf(f.Machines[0], 1, PhaseHold)
 		h.Since = t0.Add(-c.age)
@@ -607,7 +608,7 @@ func TestDecideCloudMinuteIsBetweenReads(t *testing.T) {
 func TestDecideMachineOfTheServer(t *testing.T) {
 	f := testFile(t)
 	h := holdOf(f.Machines[0], 1, PhaseHold)
-	h.Runners = []Runner{}
+	h.Runners = []Runner{{GitHubID: 99, Name: "x", Scope: "acme", Labels: []string{"linux"}}}
 	for id, want := range map[string]string{"": BadAnswer, "a b": BadAnswer, "m9\n": BadAnswer, "ask_FAKE": NotListed} {
 		h.MachineID = id
 		got := Decide(Input{File: f, Holds: answer(h), Seen: allNormal(f), Now: t0})
@@ -629,11 +630,11 @@ func TestStands(t *testing.T) {
 		want             bool
 	}{
 		"hold":                         {hold: true, now: 10 * s, want: true},
-		"the answer gets old":          {hold: true, asOf: -55 * s, since: -60 * s, now: 6 * s},
-		"its clock is ahead":           {hold: true, asOf: 55 * s, since: -840 * s, now: 6 * s},
-		"its clock is ahead, in time":  {hold: true, asOf: 55 * s, since: -840 * s, now: 5 * s, want: true},
-		"its clock is behind":          {hold: true, asOf: -50 * s, since: -895 * s, now: 6 * s},
-		"its clock is behind, in time": {hold: true, asOf: -50 * s, since: -895 * s, now: 5 * s, want: true},
+		"the answer gets old":          {hold: true, asOf: -29 * s, since: -60 * s, now: 32 * s},
+		"its clock is ahead":           {hold: true, asOf: 29 * s, since: -866 * s, now: 6 * s},
+		"its clock is ahead, in time":  {hold: true, asOf: 29 * s, since: -866 * s, now: 5 * s, want: true},
+		"its clock is behind":          {hold: true, asOf: -29 * s, since: -895 * s, now: 6 * s},
+		"its clock is behind, in time": {hold: true, asOf: -29 * s, since: -895 * s, now: 5 * s, want: true},
 		"back":                         {since: -time.Hour, now: 60 * s, want: true},
 		"back, the answer gets old":    {since: -time.Hour, now: 61 * s},
 		"silent":                       {silent: true, now: 60 * s, want: true},
@@ -649,6 +650,19 @@ func TestStands(t *testing.T) {
 		}
 		if got := in.stands(Write{MachineID: "m1", Hold: c.hold}, t0.Add(c.now)); got != c.want {
 			t.Errorf("%s: %t", name, got)
+		}
+	}
+}
+
+// An answer that took over a minute is none, however recent it says it is.
+func TestDecideSlowAnswer(t *testing.T) {
+	f := testFile(t)
+	for ago, want := range map[time.Duration]int{time.Minute: 2, 61 * time.Second: 0} {
+		h := holdOf(f.Machines[0], 1, PhaseHold)
+		h.Since = t0.Add(-2 * time.Minute)
+		got := Decide(Input{File: f, Holds: answer(h), Seen: allNormal(f), Now: t0, Asked: t0.Add(-ago)})
+		if len(got.Writes) != want || want == 0 && !slices.Contains(got.Reports, Report{"", NoAnswer}) {
+			t.Errorf("%s: %+v", ago, got)
 		}
 	}
 }

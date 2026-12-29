@@ -21,6 +21,9 @@ func TestVaultTokenIsItsOwn(t *testing.T) {
 	if err != nil || vault == "" || vault == management {
 		t.Fatalf("the vault got the management token: %v", err)
 	}
+	if same, err := c.ManagementToken(ctx, ""); err != nil || same != management {
+		t.Fatalf("not the management token: %v", err)
+	}
 	if again, err := c.VaultToken(ctx, ""); err != nil || again != vault {
 		t.Fatalf("not kept: %v", err)
 	}

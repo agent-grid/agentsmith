@@ -885,7 +885,7 @@ globalThis.sessionStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v
 globalThis.location = { search: "" };
 const { mockMode } = await import("./js/api.js");
 const { scalerSettings } = await import("./js/mock_scaler.js");
-for (const name of ["scaleroff", "scalerdry", "scaleron", "scalerboth", "scalerbudget", "scalerrecovered", "scalergate", "scalerlimit", "scalerstale", "scalerfail"]) {
+for (const name of ["scaleroff", "scalerdry", "scaleron", "scalerboth", "scalerbudget", "scalerrecovered", "scalergate", "scalerlimit", "scalerremoved", "scalerstale", "scalerfail"]) {
   location.search = "?mock=" + name;
   const set = scalerSettings(mockMode());
   console.log(mockMode(), set.mode, set.stop_enabled, set.start_enabled, set.machines.length);
@@ -899,6 +899,7 @@ for (const name of ["scaleroff", "scalerdry", "scaleron", "scalerboth", "scalerb
 		"scalerrecovered dry_run true true 3",
 		"scalergate dry_run false false 4",
 		"scalerlimit dry_run true true 4",
+		"scalerremoved dry_run true true 4",
 		"scalerstale dry_run true false 4",
 		"scalerfail dry_run true true 4",
 	}, "\n")

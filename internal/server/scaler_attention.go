@@ -95,6 +95,18 @@ func startPowerText(power, took string, polled, failed bool) string {
 	return fmt.Sprintf(text, took)
 }
 
+// removedMachines is what an alert calls those of ids that are not among names.
+func (s *Server) removedMachines(ctx context.Context, names map[string]string, ids []string) (map[string]string, error) {
+	left, err := s.Store.RemovedMachines(ctx, slices.DeleteFunc(ids, func(id string) bool { return names[id] != "" }))
+	out := map[string]string{}
+	for id, m := range left {
+		if m.Name != "" {
+			out[id] = m.Name + " (removed)"
+		}
+	}
+	return out, err
+}
+
 func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.ScalerAlert, error) {
 	set, err := s.Store.ScalerSettings(ctx)
 	if err != nil {
@@ -130,16 +142,24 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 	for _, m := range machines {
 		names[m.ID] = m.DisplayName
 	}
+	var ids []string
+	for _, a := range rows {
+		ids = append(ids, a.MachineID)
+	}
+	for _, m := range set.Machines {
+		ids = append(ids, m.MachineID)
+	}
+	removed, err := s.removedMachines(ctx, names, ids)
+	if err != nil {
+		return nil, err
+	}
 	var out []api.ScalerAlert
 	var action int64 // that the alerts are about now
 	add := func(code, severity, machine string, since *time.Time, format string, args ...any) {
-		out = append(out, api.ScalerAlert{ActionID: action, Code: code, Severity: severity, MachineID: machine, Machine: names[machine], Since: since, Text: fmt.Sprintf(format, args...)})
+		out = append(out, api.ScalerAlert{ActionID: action, Code: code, Severity: severity, MachineID: machine, Machine: cmp.Or(names[machine], removed[machine]), Since: since, Text: fmt.Sprintf(format, args...)})
 	}
 	name := func(id string) string {
-		if n := names[id]; n != "" {
-			return n
-		}
-		return "a removed machine"
+		return cmp.Or(names[id], removed[id], "a removed machine")
 	}
 	signIn := false
 	roomReserve := map[string]bool{}

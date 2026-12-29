@@ -47,8 +47,12 @@ func (h Hold) number() int64 {
 }
 
 const (
-	// maxAnswerAge is how old an answer may be, or ahead of our clock.
+	// maxAnswerAge is how old an answer may be when something is written.
 	maxAnswerAge = time.Minute
+	// maxSkew is how far the time of an answer may be from ours when it comes.
+	// So it is good for at least 30 seconds more, and all that is written with
+	// it ends within them (limits).
+	maxSkew = 30 * time.Second
 	// maxHoldAge: the server sends no stop under a hold asked for longer ago
 	// (store.HoldSendFor).
 	maxHoldAge = 15 * time.Minute
@@ -60,10 +64,10 @@ const (
 	settledFor = time.Minute
 )
 
-// recent reports whether there is a whole answer of now. Without one the server
-// counts as silent.
+// recent reports whether there is a whole answer that came just now. Without one
+// the server counts as silent.
 func (h *Holds) recent(now time.Time) bool {
-	return h != nil && h.Complete && !h.AsOf.IsZero() && now.Sub(h.AsOf).Abs() <= maxAnswerAge
+	return h != nil && h.Complete && !h.AsOf.IsZero() && now.Sub(h.AsOf).Abs() <= maxSkew
 }
 
 // understood reports whether every hold says something this version knows. A
@@ -80,7 +84,8 @@ func (h *Holds) understood() bool {
 			return false
 		}
 		// A runner without its scope or id could be one of ours unseen.
-		if x.Runners == nil || slices.ContainsFunc(x.Runners, func(r Runner) bool {
+		// And no hold is for a machine without runners.
+		if len(x.Runners) == 0 || slices.ContainsFunc(x.Runners, func(r Runner) bool {
 			return r.GitHubID <= 0 || r.Name == "" || !anyScopeRE.MatchString(r.Scope) || r.Labels == nil || slices.Contains(r.Labels, "")
 		}) {
 			return false
@@ -102,23 +107,26 @@ func elapsed(from, to time.Time) time.Duration {
 
 // Codes of a Report.
 const (
-	NoAnswer      = "no_answer"      // the server gave no whole, recent answer
-	BadAnswer     = "bad_answer"     // it did, with something this version doesn't know
-	HoldLabel     = "hold_label"     // the server looks for another hold label than the file has
-	NotListed     = "not_listed"     // a hold for a machine that is not in the file; check --online names the hold
-	NotRead       = "not_read"       // GitHub did not show the runners
-	RosterDiffers = "roster_differs" // the runners are not those of the file
-	LabelsChanged = "labels_changed" // a label that is neither normal nor ours
-	DefaultLabel  = "default_label"  // a runner has a label that GitHub set itself: it can't be held
-	HeldEnough    = "held_enough"    // max_held machines are held
-	HoldOld       = "hold_old"       // asked for too long ago for a stop
-	HeldAlone     = "held_alone"     // held, and no hold explains it
-	WriteFailed   = "write_failed"   // a label was not written: GitHub gave no clear yes, or the round was over first
-	GitHubFailed  = "github_failed"  // the runner list could not be read
-	StillHeld     = "still_held"     // a runner that is not in the file has our hold label
-	ListRefused   = "list_refused"   // the file is gone or not valid any more
-	RestartNeeded = "restart_needed" // another sign-in, address, hold label or switch in the file
-	CloudNotRead  = "cloud_not_read" // held alone long enough, but the cloud does not say what the machine does
+	NoAnswer       = "no_answer"       // the server gave no whole, recent answer
+	BadAnswer      = "bad_answer"      // it did, with something this version doesn't know
+	HoldLabel      = "hold_label"      // the server looks for another hold label than the file has
+	NotListed      = "not_listed"      // a hold for a machine that is not in the file; check --online names the hold
+	NotRead        = "not_read"        // GitHub did not show the runners
+	RosterDiffers  = "roster_differs"  // the runners are not those of the file
+	LabelsChanged  = "labels_changed"  // a label that is neither normal nor ours
+	DefaultLabel   = "default_label"   // a runner has a label that GitHub set itself: it can't be held
+	HeldEnough     = "held_enough"     // max_held machines are held
+	HoldOld        = "hold_old"        // asked for too long ago for a stop
+	HeldAlone      = "held_alone"      // held, and no hold explains it
+	WriteFailed    = "write_failed"    // a label was not written: GitHub gave no clear yes, or the round was over first
+	GitHubFailed   = "github_failed"   // the runner list could not be read
+	StillHeld      = "still_held"      // a runner that is not in the file has our hold label
+	ListRefused    = "list_refused"    // the file is gone or not valid any more
+	RestartNeeded  = "restart_needed"  // another sign-in, address, hold label or switch in the file
+	CloudNotRead   = "cloud_not_read"  // held alone long enough, but the cloud does not say what the machine does
+	NoDecision     = "no_decision"     // the server has not decided for 15 minutes: no shutdown time is moved
+	ShutdownUnfit  = "shutdown_unfit"  // Azure has no daily shutdown in UTC for the VM, or it is off
+	ShutdownFailed = "shutdown_failed" // the shutdown time was not read, or its move not confirmed
 )
 
 // Report is what somebody should know. It changes nothing.
@@ -319,15 +327,41 @@ func (in Input) inTime(h Hold, now time.Time) bool {
 	return in.Holds.AsOf.Sub(h.Since)+in.age(now) <= maxHoldAge && now.Sub(h.Since) <= maxHoldAge
 }
 
-// stands reports whether a write may still be sent now: what it was decided
-// with is no older than an answer may be, and a stop can still follow a hold.
+// asks reports whether the answer has a hold for the machine.
+func (in Input) asks(machine string) bool {
+	return in.unusable() == "" && slices.ContainsFunc(in.Holds.Holds, func(h Hold) bool { return h.MachineID == machine })
+}
+
+// expired reports whether what was decided with is older than an answer may be.
+// The limits of a round leave that to a sleep or a clock that was set.
+func (in Input) expired(now time.Time) bool {
+	return in.age(now).Abs() > maxAnswerAge || in.Holds.recent(in.Now) && now.Sub(in.Holds.AsOf).Abs() > maxAnswerAge
+}
+
+// stands reports whether a write may still be sent now: the answer has not
+// expired, and a stop can still follow a hold.
 func (in Input) stands(w Write, now time.Time) bool {
-	if in.age(now).Abs() > maxAnswerAge || in.Holds.recent(in.Now) && !in.Holds.recent(now) {
+	if in.expired(now) {
 		return false
 	}
 	return !w.Hold || in.Holds != nil && slices.ContainsFunc(in.Holds.Holds, func(h Hold) bool {
 		return h.MachineID == w.MachineID && in.inTime(h, now)
 	})
+}
+
+// unusable is why nothing may be done with the server's answer, or "".
+func (in Input) unusable() string {
+	switch {
+	case in.Unfit:
+		return BadAnswer
+	case !in.Holds.recent(in.Now) || in.age(in.Now) > maxAnswerAge:
+		return NoAnswer
+	case !in.Holds.understood():
+		return BadAnswer
+	case in.Holds.HoldLabel != in.File.HoldLabel:
+		return HoldLabel
+	}
+	return ""
 }
 
 // Decide is the table of SPEC.md §3.12. It keeps nothing that a restart may not
@@ -341,22 +375,15 @@ func Decide(in Input) Decision {
 	}
 
 	holds := map[string]Hold{}
-	if in.Unfit {
-		report("", BadAnswer)
-		return out
-	} else if !in.Holds.recent(in.Now) || in.age(in.Now) > maxAnswerAge {
-		report("", NoAnswer)
-	} else {
+	switch code := in.unusable(); code {
+	case NoAnswer:
+		report("", code)
+	case BadAnswer, HoldLabel:
 		// A server that is there but doesn't agree with us may be stopping any
 		// machine: nothing is written, and every wait begins again.
-		if !in.Holds.understood() {
-			report("", BadAnswer)
-			return out
-		}
-		if in.Holds.HoldLabel != in.File.HoldLabel {
-			report("", HoldLabel)
-			return out
-		}
+		report("", code)
+		return out
+	default:
 		for _, h := range in.Holds.Holds {
 			holds[h.MachineID] = h
 		}
