@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -52,14 +53,19 @@ func (s *Server) alarmStatus(ctx context.Context) (api.AlarmStatus, error) {
 	if err != nil {
 		return api.AlarmStatus{}, err
 	}
-	out := api.AlarmStatus{Available: !s.alarmsOff(), Bot: set.Bot, Group: set.Group, LastCheck: st.Check, LastFailure: st.Failure}
+	out := api.AlarmStatus{Available: !s.alarmsOff(), Bot: set.Bot, Group: set.Group, Public: st.Public, LastCheck: st.Check, LastFailure: st.Failure}
 	switch {
 	case token == "":
 		out.Missing = "token"
 	case set.Address == "":
 		out.Missing = "group"
+	case st.Check == nil || st.Check.Problem != "":
+		out.Missing = "check"
 	case st.SentAt.IsZero():
 		out.Missing = "test"
+	}
+	if !st.MovedAt.IsZero() {
+		out.MovedAt = &st.MovedAt
 	}
 	if !st.SentAt.IsZero() {
 		out.LastSentAt = &st.SentAt
@@ -119,7 +125,7 @@ func (s *Server) putAlarmToken(w http.ResponseWriter, r *http.Request) bool {
 		badRequest(w, "This bot may not join groups. Send /setjoingroups to @BotFather, choose the bot, then Enable.")
 		return false
 	}
-	return s.changeAlarms(w, r, func(set *alarmSettings, st *alarmChannelState, _ string) error {
+	if !s.changeAlarms(w, r, func(set *alarmSettings, st *alarmChannelState, _ string) error {
 		if err := s.Store.PutSecret(r.Context(), store.SecretTelegram, token); err != nil {
 			return err
 		}
@@ -128,9 +134,13 @@ func (s *Server) putAlarmToken(w http.ResponseWriter, r *http.Request) bool {
 		if set.BotID != bot.ID {
 			*set, *st = alarmSettings{BotID: bot.ID}, alarmChannelState{}
 		}
-		set.Bot, st.Check = bot.Username, nil // checked again within a minute
+		set.Bot, st.Check = bot.Username, nil // the group counts again once a check passed
 		return nil
-	})
+	}) {
+		return false
+	}
+	s.alarmRound(r.Context())
+	return true
 }
 
 func (s *Server) deleteAlarmToken(w http.ResponseWriter, r *http.Request) bool {
@@ -187,7 +197,9 @@ func (s *Server) findAlarmGroup(ctx context.Context) bool {
 	var address, title string
 	c := telegram.New(token, a.rt)
 	address, title, x.offset, err = c.FindGroup(ctx, set.Bot, x.code, x.offset)
-	x.problem = string(telegram.ProblemOf(err))
+	if err != nil || x.problem != string(telegram.Channel) { // that one stays, for the page to show
+		x.problem = string(telegram.ProblemOf(err))
+	}
 	var e *telegram.Error
 	if errors.As(err, &e) && e.RetryAfter > 0 {
 		st.Until = s.Now().UTC().Add(e.RetryAfter)
@@ -229,14 +241,14 @@ func (s *Server) testAlarms(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	if s.Now().Before(st.Until) {
-		w.Header().Set("Retry-After", strconv.Itoa(int(st.Until.Sub(s.Now()).Seconds())+1))
-		writeError(w, http.StatusTooManyRequests, "telegram_wait", "Telegram asked for a pause until "+st.Until.Format("15:04")+" UTC. Try again then.")
+		left := st.Until.Sub(s.Now())
+		w.Header().Set("Retry-After", strconv.Itoa(int(left.Seconds())+1))
+		writeError(w, http.StatusTooManyRequests, "telegram_wait", fmt.Sprintf("Telegram asked for a pause. Try again in %d min.", int(left.Minutes())+1))
 		return false
 	}
 	ch := s.alarmChannel(token, set)
 	// How it ended is in the status: last_sent_at or last_failure.
-	if s.sendAlarm(ctx, ch, &set, &st, "TEST\nThis is a test from AgentSmith. It sends no alarms yet. Nothing to do.", false) {
-		s.checkAlarms(ctx, ch, &set, &st)
-	}
+	s.sendAlarm(ctx, ch, &set, &st, "TEST\nThis is a test from AgentSmith. It sends no alarms yet. Nothing to do.", false)
+	s.checkAlarms(ctx, ch, &set, &st)
 	return true
 }

@@ -8,10 +8,15 @@ import "time"
 // token or the address of the group.
 type AlarmStatus struct {
 	Available bool `json:"available"` // false: a demo or development server, which never sends
-	// Missing is the one thing to do next: token, group or test; "" when nothing is.
-	Missing string      `json:"missing"`
-	Bot     string      `json:"bot,omitempty"`
-	Group   string      `json:"group,omitempty"`
+	// Missing is the one thing to do next: token, group, check (the last check of
+	// the group did not pass, or none was made yet) or test; "" when nothing is.
+	Missing string `json:"missing"`
+	Bot     string `json:"bot,omitempty"`
+	Group   string `json:"group,omitempty"`
+	Public  bool   `json:"public,omitempty"` // anyone can read the group
+	// MovedAt is when Telegram named a new id for this group, as it does when the
+	// group becomes a supergroup. What was confirmed before then no longer counts.
+	MovedAt *time.Time  `json:"moved_at,omitempty"`
 	Setup   *AlarmSetup `json:"setup,omitempty"` // while a group is looked for
 	// LastCheck asks every 10 minutes, without posting, whether a message could
 	// be sent. LastSentAt is the last confirmed message, LastFailure a later one
@@ -25,7 +30,7 @@ type AlarmStatus struct {
 type AlarmSetup struct {
 	Link      string    `json:"link"`
 	ExpiresAt time.Time `json:"expires_at"`
-	Problem   string    `json:"problem,omitempty"` // as AlarmResult's
+	Problem   string    `json:"problem,omitempty"` // as AlarmResult's, or channel: the code came from one
 }
 
 // AlarmResult is how a check or a message ended. Problem is "" when it worked,

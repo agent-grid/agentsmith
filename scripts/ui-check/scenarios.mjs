@@ -488,7 +488,7 @@ export const SCENARIOS = [
     await shot('group');
     await page.click('#alarms-test');
     await page.see(SAID, 'Telegram confirmed the message.');
-    await page.see(NEXT, 'Telegram is set up.');
+    await page.see(NEXT, 'The connection to Telegram works.');
     await shot('tested');
     await page.click('#alarms-remove');
     await page.see(DIALOG, 'The server forgets the token and the group.');
@@ -497,7 +497,7 @@ export const SCENARIOS = [
     await page.see(SAID, 'To end it, send /revoke to @BotFather.');
     await page.see(NEXT, 'Next: the bot.');
   } },
-  ...[['alarmsgroup', '#alarms-link', 'Open Telegram'], ['alarmsfail', '#alarms-check', 'The bot isn\'t in the group']].map(([mock, part, words]) => ({ name: `alarms-${mock}`, views: only('desktop-light'), async run(page, env) {
+  ...[['alarmsgroup', '#alarms-link', 'Open Telegram'], ['alarmsfail', '#alarms-check', 'The bot isn\'t in the group any more'], ['alarmsmoved', '#alarms-moved', 'Telegram gave it a new ID']].map(([mock, part, words]) => ({ name: `alarms-${mock}`, views: VIEWS, async run(page, env) {
     await settings(page, mock);
     await page.see(part, words);
     await page.check();

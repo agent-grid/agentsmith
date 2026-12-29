@@ -27,8 +27,9 @@ const (
 // alarmChannel brings messages to a person. nil means that it was confirmed.
 type alarmChannel interface {
 	Send(ctx context.Context, text string, silent bool) error
-	// Check says whether Send would work. It posts nothing.
-	Check(ctx context.Context) error
+	// Check says whether Send would work, and whether anyone can read along. It
+	// posts nothing.
+	Check(ctx context.Context) (public bool, err error)
 	// Address is where messages go. It can change with a call.
 	Address() string
 }
@@ -46,6 +47,8 @@ type alarmSettings struct {
 type alarmChannelState struct {
 	Check   *api.AlarmResult `json:"check,omitempty"`
 	Failure *api.AlarmResult `json:"failure,omitempty"`
+	Public  bool             `json:"public,omitempty"`
+	MovedAt time.Time        `json:"moved_at,omitzero"` // the group got a new address
 	SentAt  time.Time        `json:"sent_at,omitzero"`
 	Until   time.Time        `json:"wait_until,omitzero"` // Telegram wants no request before
 }
@@ -134,7 +137,13 @@ func (s *Server) sendAlarm(ctx context.Context, ch alarmChannel, set *alarmSetti
 }
 
 func (s *Server) checkAlarms(ctx context.Context, ch alarmChannel, set *alarmSettings, st *alarmChannelState) bool {
-	return s.askAlarms(ctx, ch, set, st, func() error { return ch.Check(ctx) }, func(r *api.AlarmResult) { st.Check = r })
+	return s.askAlarms(ctx, ch, set, st, func() error {
+		public, err := ch.Check(ctx)
+		if err == nil || public {
+			st.Public = public
+		}
+		return err
+	}, func(r *api.AlarmResult) { st.Check = r })
 }
 
 // askAlarms runs one request, unless Telegram wants none yet, and stores its
@@ -148,6 +157,12 @@ func (s *Server) askAlarms(ctx context.Context, ch alarmChannel, set *alarmSetti
 		return false // the server is stopping: that says nothing of the channel
 	}
 	now, problem := s.Now().UTC(), string(telegram.ProblemOf(err))
+	// At a new address nothing is confirmed but what this request confirms.
+	to := ch.Address()
+	moved := to != set.Address
+	if moved {
+		st.Check, st.SentAt, st.MovedAt = nil, time.Time{}, now
+	}
 	keep(&api.AlarmResult{At: now, Problem: problem})
 	st.Until = time.Time{}
 	var e *telegram.Error
@@ -159,7 +174,7 @@ func (s *Server) askAlarms(ctx context.Context, ch alarmChannel, set *alarmSetti
 	}
 	// What was confirmed is kept also when the server is stopping.
 	kept := context.WithoutCancel(ctx)
-	if to := ch.Address(); to != set.Address {
+	if moved {
 		set.Address = to
 		s.logAlarms(ctx, "store the group", s.Store.PutSetting(kept, store.SettingAlarms, set))
 	}

@@ -120,6 +120,45 @@ func TestMovedGroup(t *testing.T) {
 	}
 }
 
+// Only Telegram's answer about this very group gives it a new address: not one
+// about the bot, not a message in a chat, and not a second one after the first.
+func TestMovedOnlyByItsOwnAnswer(t *testing.T) {
+	moved := `400 {"ok":false,"parameters":{"migrate_to_chat_id":%d}}`
+	me := `{"ok":true,"result":{"id":5,"username":"fake_bot"}}`
+	for name, c := range map[string]struct {
+		give  map[string][]string
+		want  string
+		calls int
+	}{
+		"about the bot": {map[string][]string{"getMe": {fmt.Sprintf(moved, -200)}}, "-100", 1},
+		"to a person":   {map[string][]string{"getMe": {me}, "getChatMember": {fmt.Sprintf(moved, 200)}}, "-100", 2},
+		"twice":         {map[string][]string{"getMe": {me}, "getChatMember": {fmt.Sprintf(moved, -200), fmt.Sprintf(moved, -300)}}, "-200", 3},
+	} {
+		f := &fake{t: t, give: c.give}
+		g := New(testToken, f).Group(5, "-100")
+		if _, err := g.Check(t.Context()); err == nil || g.Address() != c.want || len(f.calls) != c.calls {
+			t.Errorf("%s: %s, %v after %v; want %s", name, g.Address(), err, f.calls, c.want)
+		}
+	}
+	f := &fake{t: t, give: map[string][]string{"getUpdates": {`{"ok":true,"result":[{"update_id":1,"message":{"migrate_to_chat_id":-200,"chat":{"id":-100,"type":"group"}}}]}`}}}
+	if addr, _, _, err := New(testToken, f).FindGroup(t.Context(), "fake_bot", "CODE", 0); addr != "" || err != nil {
+		t.Errorf("a message moved the group: %q %v", addr, err)
+	}
+}
+
+// A channel is never taken; the code in one is told apart from no code.
+func TestFindGroupChannel(t *testing.T) {
+	post := func(text string) string {
+		return fmt.Sprintf(`{"update_id":8,"channel_post":{"text":%q,"chat":{"id":-100,"type":"channel","title":"News"}}}`, text)
+	}
+	for text, want := range map[string]Problem{"/start@fake_bot CODE": Channel, "/start@fake_bot OTHER": "", "CODE": ""} {
+		f := &fake{t: t, give: map[string][]string{"getUpdates": {`{"ok":true,"result":[` + post(text) + `]}`}}}
+		if addr, _, next, err := New(testToken, f).FindGroup(t.Context(), "fake_bot", "CODE", 0); addr != "" || next != 9 || ProblemOf(err) != want {
+			t.Errorf("%q: %q %d %v, want %q", text, addr, next, err, want)
+		}
+	}
+}
+
 func TestCheckPostsNothing(t *testing.T) {
 	me := `{"ok":true,"result":{"id":5,"username":"fake_bot"}}`
 	may, mayNot := `{"ok":true,"result":{"permissions":{"can_send_messages":true}}}`, `{"ok":true,"result":{"permissions":{}}}`
@@ -130,6 +169,7 @@ func TestCheckPostsNothing(t *testing.T) {
 	}{
 		"member":                  {me, member(`"status":"member"`), may, ""},
 		"administrator":           {me, member(`"status":"administrator"`), mayNot, ""},
+		"public":                  {me, member(`"status":"administrator"`), `{"ok":true,"result":{"username":"ci_alarms"}}`, ""},
 		"members may not write":   {me, member(`"status":"member"`), mayNot, NoWrite},
 		"the group doesn't say":   {me, member(`"status":"member"`), `{"ok":true,"result":{}}`, Unclear},
 		"muted":                   {me, member(`"status":"restricted","is_member":true`), may, NoWrite},
@@ -145,8 +185,8 @@ func TestCheckPostsNothing(t *testing.T) {
 		"no answer in the middle": {me, "", "", Unclear},
 	} {
 		f := &fake{t: t, give: map[string][]string{"getMe": {c.me}, "getChatMember": {c.member}, "getChat": {c.chat}}}
-		if err := New(testToken, f).Group(5, "-100").Check(t.Context()); ProblemOf(err) != c.want {
-			t.Errorf("%s: %v, want %q", name, err, c.want)
+		if public, err := New(testToken, f).Group(5, "-100").Check(t.Context()); ProblemOf(err) != c.want || public != (name == "public") {
+			t.Errorf("%s: public %v, %v, want %q", name, public, err, c.want)
 		}
 		if strings.Contains(strings.Join(f.calls, " "), "send") {
 			t.Errorf("%s: posted: %v", name, f.calls)

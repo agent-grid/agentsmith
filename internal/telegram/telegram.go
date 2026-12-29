@@ -35,6 +35,7 @@ type Problem string
 const (
 	Token       Problem = "token"       // the token is not valid
 	NotInGroup  Problem = "group"       // the bot is not in the group, or may not write there
+	Channel     Problem = "channel"     // the code came from a channel
 	NoWrite     Problem = "no_write"    // in the group, and members may not write
 	Busy        Problem = "busy"        // another program reads this bot's updates
 	Wait        Problem = "wait"        // too many requests: RetryAfter says how long
@@ -166,33 +167,41 @@ func GroupLink(username, code string) string {
 }
 
 // FindGroup looks through the updates from offset on for the message that
-// GroupLink makes, and for nothing else. address is "" while there is none.
+// GroupLink makes, and for nothing else. address is "" while there is none. In
+// a channel, which is never taken, the code gives Channel.
 func (c *Client) FindGroup(ctx context.Context, username, code string, offset int64) (address, title string, next int64, err error) {
-	var updates []struct {
-		ID      int64 `json:"update_id"`
-		Message struct {
-			Text string `json:"text"`
-			Chat struct {
-				ID    int64  `json:"id"`
-				Type  string `json:"type"`
-				Title string `json:"title"`
-			} `json:"chat"`
-		} `json:"message"`
+	type message struct {
+		Text string `json:"text"`
+		Chat struct {
+			ID    int64  `json:"id"`
+			Type  string `json:"type"`
+			Title string `json:"title"`
+		} `json:"chat"`
 	}
-	in := map[string]any{"offset": offset, "allowed_updates": []string{"message"}}
+	var updates []struct {
+		ID      int64   `json:"update_id"`
+		Message message `json:"message"`
+		Post    message `json:"channel_post"`
+	}
+	in := map[string]any{"offset": offset, "allowed_updates": []string{"message", "channel_post"}}
 	if err := c.call(ctx, "getUpdates", in, &updates); err != nil {
 		return "", "", offset, err
+	}
+	is := func(text string) bool {
+		f := strings.Fields(text)
+		return len(f) == 2 && f[1] == code && (f[0] == "/start" || strings.EqualFold(f[0], "/start@"+username))
 	}
 	for _, u := range updates {
 		offset = max(offset, u.ID+1)
 		m := u.Message
-		f := strings.Fields(m.Text)
-		if len(f) == 2 && f[1] == code && (f[0] == "/start" || strings.EqualFold(f[0], "/start@"+username)) &&
-			(m.Chat.Type == "group" || m.Chat.Type == "supergroup") && m.Chat.ID != 0 {
+		if is(m.Text) && (m.Chat.Type == "group" || m.Chat.Type == "supergroup") && m.Chat.ID != 0 {
 			return strconv.FormatInt(m.Chat.ID, 10), m.Chat.Title, offset, nil
 		}
+		if is(u.Post.Text) {
+			err = &Error{Problem: Channel}
+		}
 	}
-	return "", "", offset, nil
+	return "", "", offset, err
 }
 
 // Group is one group that a bot writes to.
@@ -215,7 +224,8 @@ func (g *Group) call(ctx context.Context, method string, in map[string]any, out 
 	in["chat_id"] = g.chat
 	err := g.c.call(ctx, method, in, out)
 	var e *Error
-	if errors.As(err, &e) && e.movedTo != 0 && e.movedTo != g.chat {
+	// Only the answer about this very group can move it, and only to a group.
+	if errors.As(err, &e) && e.movedTo < 0 && e.movedTo != g.chat {
 		g.chat = e.movedTo
 		in["chat_id"] = g.chat
 		err = g.c.call(ctx, method, in, out)
@@ -247,12 +257,12 @@ func (g *Group) Send(ctx context.Context, text string, silent bool) error {
 
 // Check asks, without posting, whether the token is valid, the bot is in the
 // group and may write there. What a plain member may do only the group's own
-// permissions say.
-func (g *Group) Check(ctx context.Context) error {
+// permissions say. public: the group has a public name, so anyone can read it.
+func (g *Group) Check(ctx context.Context) (public bool, err error) {
 	if b, err := g.c.Me(ctx); err != nil {
-		return err
+		return false, err
 	} else if b.ID != g.bot {
-		return &Error{Problem: Token}
+		return false, &Error{Problem: Token}
 	}
 	var m struct {
 		Status   string `json:"status"`
@@ -261,33 +271,37 @@ func (g *Group) Check(ctx context.Context) error {
 	}
 	if err := g.call(ctx, "getChatMember", map[string]any{"user_id": g.bot}, &m); err != nil {
 		if ProblemOf(err) == Refused {
-			return &Error{Problem: NotInGroup}
+			return false, &Error{Problem: NotInGroup}
 		}
-		return err
+		return false, err
 	}
+	admin := m.Status == "creator" || m.Status == "administrator"
 	switch {
-	case m.Status == "creator" || m.Status == "administrator":
-		return nil
+	case admin:
 	case m.Status == "left" || m.Status == "kicked" || m.Status == "restricted" && !m.IsMember:
-		return &Error{Problem: NotInGroup}
+		return false, &Error{Problem: NotInGroup}
 	case m.Status == "restricted" && !m.CanSend:
-		return &Error{Problem: NoWrite}
+		return false, &Error{Problem: NoWrite}
 	case m.Status != "member" && m.Status != "restricted":
-		return &Error{Problem: Unclear}
+		return false, &Error{Problem: Unclear}
 	}
 	var chat struct {
+		Username    string `json:"username"`
 		Permissions *struct {
 			CanSend bool `json:"can_send_messages"`
 		} `json:"permissions"`
 	}
 	if err := g.call(ctx, "getChat", map[string]any{}, &chat); err != nil {
-		return err
+		return false, err
 	}
-	if chat.Permissions == nil {
-		return &Error{Problem: Unclear}
+	public = chat.Username != ""
+	switch {
+	case admin:
+		return public, nil
+	case chat.Permissions == nil:
+		return public, &Error{Problem: Unclear}
+	case !chat.Permissions.CanSend:
+		return public, &Error{Problem: NoWrite}
 	}
-	if !chat.Permissions.CanSend {
-		return &Error{Problem: NoWrite}
-	}
-	return nil
+	return public, nil
 }

@@ -20,7 +20,8 @@ const MOCK_KEY = 'agentsmith.mock';
 // costs: made-up prices, mock_costs.js;
 // scaleroff to scalerfail: the states of the scaler's Settings card, mock_scaler.js;
 // alarms, alarmsgroup, alarmsfail: Settings → Alarms set up, looking for the
-// group, and with a check that failed, mock_alarms.js;
+// group, and with a check that failed; alarmsmoved: a public group that became
+// a supergroup, mock_alarms.js;
 // burston to burstfail: the states of the on-demand VMs, mock_burst.js;
 // windows: the fleet plus a Windows machine, which has no load average;
 // ownrunners: every job without an agent ran on the operator's own runners;

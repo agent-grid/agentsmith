@@ -9,8 +9,9 @@ import { confirmPassword } from './confirmpw.js';
 // Why a check or a message did not work, and what to do (api.AlarmResult).
 const PROBLEM = {
   token: 'Telegram doesn\'t accept the token any more. Paste a new one.',
-  group: 'The bot isn\'t in the group, or may not write there. Add it again.',
+  group: 'The bot isn\'t in the group any more, or may not write there. Add it to a group again.',
   no_write: 'Members may not write in this group. Allow it in the group\'s permissions.',
+  channel: 'That is a channel. The alarms need a group: open the link and choose one.',
   busy: 'Another program reads this bot\'s messages. Stop it, or use another bot.',
   wait: 'Telegram asked for a pause. Try again in a few minutes.',
   refused: 'Telegram refused it. Add the bot to the group again.',
@@ -19,8 +20,9 @@ const PROBLEM = {
 };
 const why = code => PROBLEM[code] || PROBLEM.unclear;
 
-const MISSING = { token: 'Next: the bot.', group: 'Next: the group.', test: 'Next: the test message.', '': 'Telegram is set up.' };
-const POLL_MS = 3000; // while a group is looked for
+const MISSING = { token: 'Next: the bot.', group: 'Next: the group.', check: 'The group isn\'t confirmed. The last check below says why.', test: 'Next: the test message.', '': 'The connection to Telegram works. No alarms are sent yet.' };
+const POLL_MS = 3000; // while a group is looked for or not checked yet
+const IDLE_MS = 60000; // a check that fails later must show
 
 export function alarmsCard(ctx) {
   const body = h('div', null, h('div', { class: 'muted' }, 'Loading…'));
@@ -71,32 +73,40 @@ export function alarmsCard(ctx) {
       token.value = '';
       act(s => ['ok', `Telegram knows this token. The bot is @${s.bot}.`], () => api.setAlarmToken(value));
     });
-    return step(1, 'Bot', false, note('In Telegram, open @BotFather, send /newbot and answer its two questions. Copy the token it gives you and paste it here.'), form);
+    return step(1, 'Bot', false, note('In Telegram, open @BotFather, send /newbot and answer its two questions. Copy the token it gives you and paste it here.'),
+      note('Never paste the token into a chat or an issue.'), form);
   }
 
   function groupStep() {
-    const open = primary => button('alarms-group', st.group ? 'Choose another group' : 'Add to a group', () => act(() => ['', 'Waiting for the group.'], api.openAlarmGroup), primary);
+    const open = primary => button('alarms-group', st.group && st.missing !== 'check' ? 'Choose another group' : 'Add to a group', () => act(() => ['', 'Waiting for the group.'], api.openAlarmGroup), primary);
     if (st.missing === 'token') return step(2, 'Group', false);
+    const seen = note('Everyone in this group sees the alarms, with machine names.');
     if (st.setup) {
-      return step(2, 'Group', false, note('Press Open Telegram and choose the group for the alarms, or make a new one. This page finds the group by itself.'),
+      const code = `/start@${st.bot} ${st.setup.link.split('=').pop()}`;
+      return step(2, 'Group', false, note('Press Open Telegram and choose the group for the alarms. This page finds it by itself.'), seen,
         h('div', { class: 'row' }, h('a', { class: 'btn primary', id: 'alarms-link', href: st.setup.link, target: '_blank', rel: 'noopener noreferrer' }, 'Open Telegram')),
+        note('Is the bot already in the group? Then send this there instead: ', h('code', { id: 'alarms-code' }, code), ' ', kit.copyButton({ text: code, inline: true })),
         note(`The link works once, until ${clock(st.setup.expires_at)}.`), st.setup.problem ? h('div', { class: 'msg err' }, why(st.setup.problem)) : null);
     }
-    if (st.missing === 'group') return step(2, 'Group', false, note('The bot writes to one group.'), h('div', { class: 'row' }, open(true)));
-    return step(2, 'Group', true, note(`The bot is in “${st.group}”.`), h('div', { class: 'row' }, open(false)));
+    if (st.missing === 'group') return step(2, 'Group', false, note('The group may already exist, with or without the bot in it. The bot writes to one group.'), seen, h('div', { class: 'row' }, open(true)));
+    const ok = st.missing !== 'check';
+    return step(2, 'Group', ok, note(ok ? `The bot is in “${st.group}”.` : `“${st.group}” isn't confirmed.`), seen,
+      st.public ? h('div', { class: 'msg err', id: 'alarms-public' }, 'This group is public: anyone can find it and read the alarms. Make it private in Telegram, or choose another group.') : null,
+      st.moved_at ? h('div', { class: 'gh-step-note', id: 'alarms-moved' }, `The group became a supergroup (${clockOrStamp(st.moved_at)}), so Telegram gave it a new ID. AgentSmith uses the new one.`) : null,
+      h('div', { class: 'row' }, open(false)));
   }
 
   function testStep() {
     if (st.missing === 'token' || st.missing === 'group') return step(3, 'Test message', false);
     const result = s => (s.last_failure ? ['err', `Not confirmed. ${why(s.last_failure.problem)}`] : ['ok', 'Telegram confirmed the message. Look in the group: did it arrive with sound?']);
-    return step(3, 'Test message', st.missing === '', st.last_sent_at ? note(`Last confirmed ${clockOrStamp(st.last_sent_at)}.`) : null,
+    return step(3, 'Test message', st.missing === '', st.last_sent_at && st.missing !== 'check' ? note(`Last confirmed ${clockOrStamp(st.last_sent_at)}.`) : null,
       h('div', { class: 'row' }, button('alarms-test', 'Send test message', () => act(result, api.testAlarms), st.missing === 'test')));
   }
 
   function checkLine() {
     const c = st.last_check;
     if (st.missing === 'token' || st.missing === 'group') return null;
-    if (!c) return note('The first check comes within a minute.');
+    if (!c) return note('The next check comes within a minute.');
     return h('div', { class: c.problem ? 'msg err' : 'gh-step-note', id: 'alarms-check' }, `Last check ${clockOrStamp(c.at)}: `, c.problem ? why(c.problem) : 'the bot is in the group and may write.');
   }
 
@@ -108,23 +118,25 @@ export function alarmsCard(ctx) {
       body.replaceChildren(h('div', { class: 'muted' }, 'A demo or development server sends nothing to Telegram.'));
       return;
     }
-    body.replaceChildren(h('p', { class: 'alarms-not-yet', id: 'alarms-not-yet' }, h('strong', null, 'No alarms are sent yet.'), ' This version only connects Telegram and sends test messages. Keep watching the dashboard.'),
+    body.replaceChildren(h('p', { class: 'alarms-not-yet', id: 'alarms-not-yet' }, h('strong', null, 'No alarms are sent yet.'), ' This version only connects Telegram and sends test messages. The alarms come in a later version. After them comes a sign of life through a second service, which tells you when AgentSmith itself is down. Until then, keep watching the dashboard.'),
       h('p', { class: 'panel-lead', id: 'alarms-next' }, MISSING[st.missing] ?? ''), h('ol', { class: 'gh-steps' }, botStep(), groupStep(), testStep()), checkLine() || '');
     if (had) body.querySelector(`#${had}`)?.focus();
-    if (st.setup) timer = setTimeout(look, POLL_MS);
+    again();
   }
 
-  // look reads the state again while a group is looked for.
+  const again = () => { timer = setTimeout(look, st.setup || (st.missing === 'check' && !st.last_check) ? POLL_MS : IDLE_MS); };
+
+  // look reads the state again, often while a group is looked for.
   async function look() {
     if (!body.isConnected) return;
-    if (busy || replacing) { timer = setTimeout(look, POLL_MS); return; }
+    if (busy || replacing) { again(); return; }
     try {
       const was = st;
       st = await api.alarms();
       if (was.setup && !st.setup) st.missing === 'group' ? say('err', 'The link has expired. Press Add to a group again.') : say('ok', `The group is “${st.group}”.`);
     } catch { /* the next look tells */ }
     // Nothing new: leave the button under the pointer alone.
-    if (JSON.stringify(st) === drawn) { timer = setTimeout(look, POLL_MS); return; }
+    if (JSON.stringify(st) === drawn) { again(); return; }
     draw();
   }
 

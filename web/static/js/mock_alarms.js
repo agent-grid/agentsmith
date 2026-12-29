@@ -1,5 +1,6 @@
 // Settings → Alarms without a server: ?mock=alarms is set up, alarmsgroup waits
-// for the group, alarmsfail has a check that failed. Elsewhere it starts empty,
+// for the group, alarmsfail has a check that failed, alarmsmoved a public group
+// that became a supergroup. Elsewhere it starts empty,
 // and a group is found after two looks.
 const FAKE = 'https://t.me/example_alarms_bot?startgroup=MOCKCODENOTREAL0000000000';
 const at = ms => new Date(Date.now() + ms).toISOString();
@@ -9,6 +10,8 @@ export function alarms(method, path, body, scenario, refuse) {
   st ||= scenario.startsWith('alarms') ? { available: true, missing: '', bot: 'example_alarms_bot', group: 'CI alarms', last_sent_at: at(-3600e3), last_check: { at: at(-240e3), problem: '' } }
     : { available: true, missing: 'token' };
   if (scenario === 'alarmsgroup' && !looks++) Object.assign(st, { missing: 'group', group: '', last_sent_at: undefined, last_check: undefined, setup: { link: FAKE, expires_at: at(540e3) } });
+  if (scenario === 'alarmsmoved') Object.assign(st, { missing: 'test', last_sent_at: undefined, public: true, moved_at: at(-240e3) });
+  if (scenario === 'alarmsfail') st.missing = 'check';
   if (scenario === 'alarmsfail') st.last_check = { at: at(-240e3), problem: 'group' };
   const route = `${method} ${path.replace('/api/ui/alarms', '')}`;
   if (route === 'PUT /token') {
