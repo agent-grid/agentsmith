@@ -68,7 +68,7 @@ func TestHeldMachineCountsWithItsOwnLabels(t *testing.T) {
 		"held by the owner":   {more: "keep-off"},
 		"shared":              {set: func(s *api.ScalerSettings) { s.Machines[0].LinuxWakeLabels = []string{"size-s"} }},
 		"repository runners":  {repo: true},
-		"stop-hold holds too": {set: func(s *api.ScalerSettings) { s.HoldLabels = []string{"stop-hold"} }},
+		"stop-hold holds too": {set: func(s *api.ScalerSettings) { s.HoldLabels = []string{"stop-hold", "keep-off"} }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := newLiveFixture(t)
@@ -108,6 +108,13 @@ func TestHeldMachineCountsWithItsOwnLabels(t *testing.T) {
 			if got := p.machines[0].runners[0].labels; !slices.Equal(got, own) {
 				t.Errorf("the last look goes by %q", got)
 			}
+			// Whatever else somebody puts on counts besides.
+			l.relabel(0, append(slices.Clone(stopHeld), "docs", "keep-off"))
+			in, p := l.input()
+			if got := p.machines[0].runners[0].labels; !in.Machines[0].Leaving || in.Machines[0].Hold == "" || !slices.Contains(got, "docs") || !slices.Contains(got, own[0]) {
+				t.Errorf("with two labels more: hold %q, labels %q", in.Machines[0].Hold, got)
+			}
+			l.relabel(0, stopHeld)
 
 			if err := l.e.st.ReleaseHold(t.Context(), hold, l.e.now(), "test"); err != nil {
 				t.Fatal(err)

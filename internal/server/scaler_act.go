@@ -648,6 +648,9 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 		checked := row.Action == "stop" || slices.ContainsFunc(original.Machines, func(m api.ScalerMachine) bool {
 			return m.MachineID == row.MachineID && m.LinuxWakeLabels != nil
 		})
+		if held != nil { // not the list that the look itself began with
+			decided = held.ended
+		}
 		fresh, readAt, err = s.runnersNow(ctx, client, row.MachineID, decided, checked)
 		listAt = readAt
 	}

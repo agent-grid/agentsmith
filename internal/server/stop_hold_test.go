@@ -24,16 +24,25 @@ type heldFixture struct {
 	q          *queueHub
 	visibility string   // of the group
 	admits     []string // by the group
+	tags       []string // the If-None-Match of each request about the group
 }
 
-func newHeldFixture(t *testing.T) *heldFixture {
+func newHeldFixture(t *testing.T) *heldFixture { return newHeldFixtureN(t, 2) }
+
+// newHeldFixtureN has n machines. All but the last are due.
+func newHeldFixtureN(t *testing.T, n int) *heldFixture {
 	t.Helper()
-	l := idling(t)
+	l := idlingN(t, n)
 	h := &heldFixture{liveFixture: l, q: &queueHub{runs: map[string][]*hubRun{}, remaining: 1 << 20, byCreated: true}, visibility: "selected", admits: []string{"acme/web"}}
 	l.hub(func() {
-		l.runs, l.labels[0] = h.q, customS
+		l.runs = h.q
+		for i := range n - 1 {
+			l.labels[i] = customS
+		}
 		l.gh.own = map[int64]bool{}
 		l.gh.groups = func(w http.ResponseWriter, r *http.Request) {
+			h.tags = append(h.tags, r.Header.Get("If-None-Match"))
+			w.Header().Set("ETag", `"1"`)
 			if !strings.HasSuffix(r.URL.Path, "/repositories") {
 				testJSON(t, w, map[string]any{"total_count": 1, "runner_groups": []any{map[string]any{"id": 7, "name": "ci", "visibility": h.visibility, "inherited": false}}})
 				return
@@ -48,6 +57,14 @@ func newHeldFixture(t *testing.T) *heldFixture {
 	l.sync()
 	l.e.srv.scaler.holdOf = l.e.srv.openHold
 	return h
+}
+
+// admit lets the group's runners be used by these repositories, all watched.
+func (h *heldFixture) admit(repos ...string) {
+	h.t.Helper()
+	h.hub(func() { h.admits = repos })
+	h.also = slices.DeleteFunc(slices.Clone(repos), func(r string) bool { return r == "acme/web" })
+	h.e.watch(repos...)
 }
 
 // turn lets a minute pass: what the agents say, the sync, a decision, and a read

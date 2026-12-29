@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -13,10 +14,11 @@ import (
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
-// heldLabels puts the labels from before their hold back on p's runners, and
-// returns the machines that are held: what waits for one, or needs it, is judged
-// by the jobs that it is there for. Once a hold is let go, or its stop is over,
-// what GitHub says counts again.
+// heldLabels adds the labels from before their hold to those that p's runners
+// have now, and returns the machines that are held: what waits for one, or needs
+// it, is judged by the jobs that it is there for. Of the labels from now only
+// stop-hold does not count: it is there for this stop. Once a hold is let go, or
+// its stop is over, what GitHub says counts again.
 func (s *Server) heldLabels(ctx context.Context, p waitPicture) (map[string]bool, error) {
 	holds, err := s.Store.ScalerHolds(ctx)
 	held := map[string]bool{}
@@ -33,7 +35,10 @@ func (s *Server) heldLabels(ctx context.Context, p waitPicture) (map[string]bool
 				r := &p.machines[i].runners[j]
 				for _, l := range h.Roster {
 					if l.Labels != nil && isRunner(l, *r) {
-						r.labels, r.unknown = l.Labels, ""
+						now := slices.DeleteFunc(slices.Clone(r.labels), func(x string) bool {
+							return slices.ContainsFunc(append([]string{scaler.StopHoldLabel}, l.Labels...), func(y string) bool { return strings.EqualFold(x, y) })
+						})
+						r.labels, r.unknown = slices.Concat(l.Labels, now), ""
 					}
 				}
 			}

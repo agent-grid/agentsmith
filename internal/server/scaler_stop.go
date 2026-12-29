@@ -209,20 +209,19 @@ func (jobs stopJobs) check(id string, p waitPicture, fresh map[string][]runnerNo
 					}
 				}
 			}
-			var matched runnerNow
+			var matched int64
 			for _, n := range fresh[strings.ToLower(r.scope)] {
 				if strings.EqualFold(n.name, r.name) {
-					if matched.id != 0 || n.id <= 0 || r.githubID != 0 && r.githubID != n.id || n.online == r.stopped || n.busy {
+					if matched != 0 || n.id <= 0 || r.githubID != 0 && r.githubID != n.id || n.online == r.stopped || n.busy {
 						return scaler.BusyUnknown
 					}
-					matched = n
+					matched = n.id
 				}
 			}
-			if matched.id == 0 {
+			if matched == 0 {
 				return scaler.BusyUnknown
 			}
-			// r has the labels from before its hold. Those of now count as well.
-			check.Listeners = append(check.Listeners, store.StopListener{ID: matched.id, Disabled: r.stopped, Root: r.rootHash, Name: r.name, Repos: repos, Labels: slices.Concat(r.labels, matched.labels)})
+			check.Listeners = append(check.Listeners, store.StopListener{ID: matched, Disabled: r.stopped, Root: r.rootHash, Name: r.name, Repos: repos, Labels: r.labels})
 		}
 	}
 	if len(check.Listeners) == 0 {

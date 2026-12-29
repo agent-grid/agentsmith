@@ -262,7 +262,7 @@ func (f *scalerFixture) groups(at time.Time) {
 		f.t.Fatal(err)
 	}
 	if err := f.e.st.SaveRunnerGroups(f.t.Context(), "acme", store.RunnerGroupSnapshot{AttemptAt: at, Credential: f.cred,
-		Watched: []string{"acme/web"}, LastOK: true, Groups: []store.RunnerGroup{g}}); err != nil {
+		Watched: slices.Sorted(slices.Values(append([]string{"acme/web"}, f.also...))), LastOK: true, Groups: []store.RunnerGroup{g}}); err != nil {
 		f.t.Fatal(err)
 	}
 }
