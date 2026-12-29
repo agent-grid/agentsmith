@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -280,13 +281,16 @@ func TestAppTokenLifecycle(t *testing.T) {
 	f.set(nil)
 	e.advance(tokenRetryMax)
 	loop, stop := context.WithCancel(t.Context())
-	go e.srv.tokenLoop(loop)
+	ended := make(chan struct{})
+	go func() { defer close(ended); e.srv.tokenLoop(loop) }()
+	defer func() { stop(); <-ended }() // also when a check stops the test
 	select {
 	case <-e.srv.jobs.wake:
 	case <-time.After(30 * time.Second):
 		t.Error("the poller is not woken for the new token")
 	}
 	stop()
+	<-ended
 	st = e.cycle()
 	if got := f.usedNow(); !slices.Equal(got, []string{testAppToken(3)}) {
 		t.Fatalf("after recovery: polled with %v", got)
@@ -408,6 +412,35 @@ func TestAppTokenRefusedByGitHub(t *testing.T) {
 	}
 }
 
+// Four requests at once whose App token GitHub refuses: it is renewed once, and
+// all four go on with the new one, not with the login.
+func TestAppTokenRefusedForSeveralAtOnce(t *testing.T) {
+	e, f, _ := appEnv(t, true)
+	e.srv.renewAppToken(t.Context())
+	e.advance(2 * time.Minute) // not just fetched
+	f.revoke(testAppToken(1))
+	_, old, _ := e.srv.tokens.current(e.now())
+	auth := appTokenAuth{s: e.srv}
+	errs := make([]error, 4)
+	var wg sync.WaitGroup
+	for i := range errs {
+		wg.Go(func() { errs[i] = auth.Unauthorized(t.Context(), old) })
+	}
+	wg.Wait()
+	token, _, ok := e.srv.tokens.current(e.now())
+	if err := errors.Join(errs...); err != nil || !ok || token != testAppToken(2) || f.made != 2 {
+		t.Fatalf("%v; %d tokens made", err, f.made)
+	}
+	// One that is about to send its next request finds the token refused and not
+	// renewed yet: it waits too.
+	e.advance(2 * time.Minute)
+	_, old, _ = e.srv.tokens.current(e.now())
+	e.srv.tokens.drop(old, e.now())
+	if token, _, err := auth.Token(t.Context()); err != nil || token != testAppToken(3) {
+		t.Fatalf("while it is renewed: %v; %d tokens made", err, f.made)
+	}
+}
+
 func TestTokenURLAnswers(t *testing.T) {
 	now := jobTestNow
 	in := func(d time.Duration) string { return now.Add(d).Format(time.RFC3339) }
@@ -518,6 +551,22 @@ func TestTokenSourceConfigValidate(t *testing.T) {
 	}
 }
 
+// A token that GitHub refuses within a minute of its renewal is not renewed at
+// once: the refusal is known with the drop, so a request beside it can't renew
+// it in between. An older one is due at once.
+func TestARefusedTokenIsDroppedWithItsReason(t *testing.T) {
+	for age, wait := range map[time.Duration]time.Duration{30 * time.Second: time.Minute, 2 * time.Minute: 0} {
+		ts := &tokenSource{}
+		ts.succeeded(jobTestNow, installationToken{token: "ghs_TESTTOKEN", expiresAt: jobTestNow.Add(time.Hour)})
+		_, version, _ := ts.current(jobTestNow)
+		now := jobTestNow.Add(age)
+		dropped, fresh := ts.drop(version, now)
+		if in := ts.next().Sub(now); !dropped || fresh != (wait > 0) || in != wait || ts.due(now, "") != (wait == 0) {
+			t.Errorf("%s old: dropped %v, fresh %v, next attempt in %s, want %s", age, dropped, fresh, in, wait)
+		}
+	}
+}
+
 // Attempts while renewing fails: 1, 2, 4, 8, then every 15 minutes; a token
 // that comes with little life left is renewed halfway, not in a loop.
 func TestTokenRenewalTimes(t *testing.T) {
@@ -609,6 +658,56 @@ func TestQueueIntervalFollowsTheCredential(t *testing.T) {
 	f.set(nil)
 	e.advance(tokenRetryMax)
 	check(api.SourceAppToken, testAppToken(1), time.Minute, 4000, 3000)
+}
+
+// The App token has a row and caps of its own. The count changes to the login's
+// with a fallback, at once, and is absent when neither can be used.
+func TestRequestsUsedFollowsTheCredential(t *testing.T) {
+	e, f, _ := appEnv(t, true)
+	if err := e.st.PutSetting(t.Context(), store.SettingGitHubAppRequestsPerHour, 3500); err != nil {
+		t.Fatal(err)
+	}
+	e.cycle()
+	check := func(when, source string, all *api.GitHubRequests) {
+		t.Helper()
+		minute := e.now().Truncate(time.Minute).Unix()
+		for key, n := range map[string][2]int{budgetKey(testLoginToken): {7, 3}, e.srv.tokens.key: {11, 5}} {
+			if err := e.srv.editGitHubBudget(t.Context(), key, func(b *githubBudget) error {
+				b.Minutes, b.FastMinutes = map[int64]int{minute: n[0]}, map[int64]int{minute: n[1]}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		status, err := e.srv.githubStatus(t.Context())
+		if err != nil || status.Source != source || !reflect.DeepEqual(status.RequestsUsed, all) {
+			t.Errorf("%s: overview %q %+v, %v, want %+v", when, status.Source, status.RequestsUsed, err, all)
+		}
+		settings, err := e.srv.githubSync(t.Context())
+		if err != nil || !reflect.DeepEqual(settings.RequestsUsed, all) {
+			t.Errorf("%s: settings %+v, %v, want %+v", when, settings.RequestsUsed, err, all)
+		}
+		gh := toolResult(t, e, "fleet_summary")["github"].(map[string]any)
+		var used *api.GitHubRequests
+		if raw, ok := gh["requests_used"]; ok {
+			b, _ := json.Marshal(raw)
+			if err := json.Unmarshal(b, &used); err != nil {
+				t.Fatal(err)
+			}
+		}
+		credential, _ := gh["credential"].(string)
+		if credential != source || gh["configured"] != (all != nil) || !reflect.DeepEqual(used, all) {
+			t.Errorf("%s: MCP %v, want %q %+v", when, gh, source, all)
+		}
+	}
+	check("App token", api.SourceAppToken, &api.GitHubRequests{Sync: 11, SyncCap: 3500, Queue: 5, QueueCap: 3000})
+	f.set(signerDown)
+	e.advance(2 * time.Hour) // the App token expires
+	check("fallback", api.SourcePollToken, &api.GitHubRequests{Sync: 7, SyncCap: 400, Queue: 3, QueueCap: 400})
+	if err := e.st.DeleteSecret(t.Context(), store.SecretGitHubToken); err != nil {
+		t.Fatal(err)
+	}
+	check("no login either", "", nil)
 }
 
 // childPID reads the PID a script wrote with `echo $!`.

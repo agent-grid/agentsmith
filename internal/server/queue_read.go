@@ -4,8 +4,11 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
@@ -25,6 +28,9 @@ const queueListPages = 5
 // longWaitReads bounds the extra reads of confirmLongWaits in one pass.
 const longWaitReads = 10
 
+// endedRunReads bounds the finished runs one pass takes from the store.
+const endedRunReads = 50
+
 // One fast read runs for queueReadTimeMin at most, or longer where a short
 // interval leaves room: the read before it must not be stale yet when this
 // one is stored, queueReadMargin before store.QueueStaleAfter. 25 s at 60 s.
@@ -41,6 +47,15 @@ func queueReadTime(interval time.Duration) time.Duration {
 // the fast read before it, since that start is the read's time. Already past
 // when that read ran longer: the next starts at once.
 func queueDue(start time.Time, interval time.Duration) time.Time { return start.Add(interval) }
+
+// nextQueue is when the next fast read is due at interval.
+func (j *jobsState) nextQueue(interval time.Duration) time.Time {
+	due := queueDue(j.queueStart, interval)
+	if !j.queueBy.IsZero() {
+		due = minTime(due, j.queueBy)
+	}
+	return due
+}
 
 // queueInterval is the fast read's interval in effect; a minute when the
 // settings can't be read.
@@ -62,14 +77,24 @@ type queueCycle struct {
 	req      context.Context // of GitHub requests: ends at the read's deadline
 	client   *github.Client
 	now      time.Time
-	requests int // counted: sent and not answered 304
+	requests atomic.Int64 // counted: sent and not answered 304
 	perRead  int
 	until    time.Time // the read's deadline (queueReadTime)
 	pause    *githubPause
 	err      string
 	// The repositories whose lists it read in full, and those it read in part.
 	read, cutLists []string
+	finished       []openRun // runs it found to have ended, their jobs not read
+	repos          []string  // the watched ones
+	key            string    // of the budget
+	limit          int       // the fast read's requests an hour
+	inSync         bool      // made during a full sync
 }
+
+// queueParallel is how many runs are read at once. GitHub allows 100 requests
+// at once and 900 a minute, but advises against parallel ones: a few are enough
+// to read 90 open runs well within a read's time.
+const queueParallel = 4
 
 // queueJobReads is how many of perRead counted requests the lists leave for
 // the runs' jobs.
@@ -79,6 +104,11 @@ func queueJobReads(perRead int) int { return max(4, perRead/3) }
 // that is no longer one run's trouble.
 const queueFailedRuns = 3
 
+// queueJobsWait is how long a read waits before it asks once more for the jobs
+// of runs that GitHub lists without them. Half of them have jobs after 1 s, and
+// nine in ten after 5 s; the starts of this read wait too.
+const queueJobsWait = 3 * time.Second
+
 // queueOverdue is how long an open run may go without a read before it comes
 // ahead of the runs that wait.
 const queueOverdue = 10 * time.Minute
@@ -86,8 +116,10 @@ const queueOverdue = 10 * time.Minute
 // more: the read may ask for another job list. What it does not get to keeps
 // its last read and comes first next time.
 func (c *queueCycle) more() bool {
-	return c.requests < c.perRead && c.req.Err() == nil && c.server.Now().Before(c.until)
+	return c.sent() < c.perRead && c.req.Err() == nil && c.server.Now().Before(c.until)
 }
+
+func (c *queueCycle) sent() int { return int(c.requests.Load()) }
 
 // cut: the deadline ended a request, not GitHub and not the server's stop.
 func (c *queueCycle) cut() bool { return c.req.Err() != nil && c.ctx.Err() == nil }
@@ -104,12 +136,14 @@ func (s *Server) queueCycle(ctx context.Context) (time.Duration, error) {
 	if s.tokens != nil {
 		s.renewAppToken(ctx)
 	}
-	return s.fastRead(ctx, s.Now().UTC().Truncate(time.Second))
+	return s.fastRead(ctx, s.Now().UTC().Truncate(time.Second), false)
 }
 
 // fastRead makes one fast queue read, begun at now, and gives the interval in
 // effect. It never touches the full sync's status, budget count or listing progress.
-func (s *Server) fastRead(ctx context.Context, now time.Time) (time.Duration, error) {
+// inSync: a full sync is running, and makes it between two of its requests.
+func (s *Server) fastRead(ctx context.Context, now time.Time, inSync bool) (time.Duration, error) {
+	s.jobs.queueBy = time.Time{}
 	settings, err := s.Store.Settings(ctx)
 	if err != nil {
 		return time.Minute, err
@@ -124,22 +158,40 @@ func (s *Server) fastRead(ctx context.Context, now time.Time) (time.Duration, er
 	if err != nil {
 		return delay, err
 	}
-	q.IntervalS, q.PauseReason, q.PausedUntil = interval, "", nil
+	last := q
+	q.IntervalS, q.PauseReason, q.PausedUntil, q.PausedSince = interval, "", nil, nil
+	// The clock was set back: unless this read succeeds, there is none.
+	if q.ReadAt != nil && store.Ahead(*q.ReadAt, now) {
+		q.ReadAt = nil
+	}
+	if err := s.Store.ForgetReadsAhead(ctx); err != nil {
+		return delay, err
+	}
 	repos := store.CanonicalJobRepos(settings.WatchedRepos)
 	var key string
 	if _, err := s.Store.GetState(ctx, "github_poll_budget_key", &key); err != nil {
 		return delay, err
 	}
+	save := func() error {
+		err := s.Store.SaveQueueRead(ctx, q)
+		if err == nil {
+			s.logPause(ctx, last, q, now, key)
+		}
+		return err
+	}
 	if cred.Source == api.SourceNone || cred.Problem != nil || len(repos) == 0 || key != cred.BudgetKey {
 		// Nothing to read, or a credential the full sync has not taken up yet.
-		return delay, s.Store.SaveQueueRead(ctx, q)
+		// The failure of the last read is not this credential's: said on, it
+		// would name the wrong cause (#673). Stops stay held by the read's age.
+		q.Failed, q.LastError, q.FailedSince, q.IncompleteSince = false, "", nil, nil
+		return delay, save()
 	}
 	limit, err := s.hourlyLimit(ctx, cred)
 	if err != nil {
 		return delay, err
 	}
 	limit = cred.queueLimit(limit)
-	c := queueCycle{server: s, ctx: ctx, now: now, perRead: queuePerRead(limit-scalerReserve(cred, settings.Scaler, limit), interval), until: now.Add(queueReadTime(delay))}
+	c := queueCycle{server: s, ctx: ctx, repos: repos, now: now, key: key, limit: limit, inSync: inSync, perRead: queuePerRead(limit-scalerReserve(cred, settings.Scaler, limit), interval), until: now.Add(queueReadTime(delay))}
 	if err := s.editGitHubBudget(ctx, key, func(b *githubBudget) error {
 		c.pause = b.fastPause(now, limit, cred.queueFloor())
 		return nil
@@ -151,7 +203,7 @@ func (s *Server) fastRead(ctx context.Context, now time.Time) (time.Duration, er
 		var cancel context.CancelFunc
 		c.req, cancel = context.WithTimeout(ctx, queueReadTime(delay))
 		defer cancel()
-		if c.client, err = s.newFastClient(cred, func(n int) { c.requests += n }); err != nil {
+		if c.client, err = s.newFastClient(cred, func(n int) { c.requests.Add(int64(n)) }); err != nil {
 			return delay, err
 		}
 		ok = c.run(repos)
@@ -160,7 +212,19 @@ func (s *Server) fastRead(ctx context.Context, now time.Time) (time.Duration, er
 	case c.pause != nil:
 		// Not a failure: the figures stay those of the read before, and the
 		// full sync goes on reading the queue at its own pace.
-		q.PauseReason, q.PausedUntil = c.pause.kind, &c.pause.at
+		q.PauseReason, q.PausedUntil, q.PausedSince = c.pause.kind, &c.pause.at, last.PausedSince
+		if last.PauseReason == "" || q.PausedSince == nil || store.Ahead(*q.PausedSince, now) { // or the clock was set back
+			q.PausedSince = &now
+		}
+		// The end of its own hourly cap frees only a minute's requests, too few
+		// for a whole read.
+		if c.pause.kind != api.GitHubPauseBudget {
+			// A read goes by whole seconds (now), so it is still paused in the
+			// second in which the pause ends. Never sooner than in one second: a
+			// read that ran past the end would be followed at once.
+			end := c.pause.at.Add(time.Second - 1).Truncate(time.Second)
+			s.jobs.queueBy = time.Now().Add(max(time.Second, end.Sub(s.Now())))
+		}
 	case !ok:
 		if !q.Failed || q.FailedSince == nil {
 			q.FailedSince = &now
@@ -168,13 +232,17 @@ func (s *Server) fastRead(ctx context.Context, now time.Time) (time.Duration, er
 		q.Failed, q.LastError = true, c.err
 	}
 	if !ok || ctx.Err() != nil {
-		return delay, s.Store.SaveQueueRead(ctx, q)
+		return delay, save()
 	}
 	c.confirmLongWaits()
+	c.readFinished()
 	if err := s.Store.SaveQueueLists(ctx, now, false, c.read, c.cutLists); err != nil {
 		return delay, err
 	}
-	s.queueWasRead(ctx, now, &q)
+	if s.queueWasRead(ctx, now, &q) {
+		s.logPause(ctx, last, q, now, key)
+	}
+	s.noteIncomplete(ctx, now, true)
 	at := s.Now().UTC().Truncate(time.Second)
 	if err := s.recordQueueSample(ctx, at); err != nil && ctx.Err() == nil {
 		s.Log.Warn("could not record queue sample")
@@ -182,26 +250,84 @@ func (s *Server) fastRead(ctx context.Context, now time.Time) (time.Duration, er
 	return delay, nil
 }
 
+// logPause says what changed of the fast read's pause between two stored
+// states: one line when a pause begins or its reason changes, and one when it is
+// over, never one for each read that it skips. Call it once q is stored, so that
+// no line comes again, also after a restart. key is that of the budget, for
+// GitHub's remaining count.
+func (s *Server) logPause(ctx context.Context, last, q api.QueueRead, now time.Time, key string) {
+	switch {
+	case q.PauseReason == last.PauseReason:
+	case q.PauseReason != "":
+		args := []any{"reason", q.PauseReason, "until", *q.PausedUntil}
+		// A count from before GitHub's last reset says nothing.
+		if b, err := s.readGitHubBudget(ctx, key); err == nil && b.Remaining != nil && b.Reset.After(now) {
+			args = append(args, "remaining", *b.Remaining)
+		}
+		s.Log.Info("the fast queue read is paused", args...)
+	default:
+		args := []any{"reason", last.PauseReason}
+		if last.PausedSince != nil {
+			// The clock may have been set back.
+			args = append(args, "paused_s", max(0, int(now.Sub(*last.PausedSince).Seconds())))
+		}
+		s.Log.Info("the fast queue read is no longer paused", args...)
+	}
+}
+
 // queueWasRead stores the time of a read of the queue that began at readAt,
 // a fast one or a full sync's. q is the fast read's state so far; nil keeps
 // what is stored, also that the last fast read failed: a full sync does not
-// make up for it (SaveQueueLists). A full sync reads no job twice for it: a job it did not
-// read is an earlier read (queueNow), until the next fast read confirms it.
-func (s *Server) queueWasRead(ctx context.Context, readAt time.Time, q *api.QueueRead) {
+// make up for it (SaveQueueLists). A full sync reads no job twice for it: a job
+// it did not read is an earlier read (queueNow), until the next fast read
+// confirms it.
+func (s *Server) queueWasRead(ctx context.Context, readAt time.Time, q *api.QueueRead) (stored bool) {
 	if q == nil {
-		stored, err := s.Store.QueueRead(ctx)
+		now, err := s.Store.QueueRead(ctx)
 		if err != nil {
-			return
+			return false
 		}
-		if stored.ReadAt != nil && stored.ReadAt.After(readAt) {
-			return
+		if now.ReadAt != nil && now.ReadAt.After(readAt) && !store.Ahead(*now.ReadAt, s.Now()) {
+			return false
 		}
-		q = &stored
+		q = &now
 	} else {
 		q.Failed, q.LastError, q.FailedSince = false, "", nil
 	}
+	// Nothing was read for so long beyond the interval, as with the server off:
+	// no row goes on over that.
+	if q.ReadAt != nil && readAt.Sub(*q.ReadAt) >= attnQueueIncompleteAfter+time.Duration(q.IntervalS)*time.Second {
+		q.IncompleteSince = nil
+	}
 	q.ReadAt = &readAt
-	if err := s.Store.SaveQueueRead(ctx, *q); err != nil && ctx.Err() == nil {
+	err := s.Store.SaveQueueRead(ctx, *q)
+	if err != nil && ctx.Err() == nil {
+		s.Log.Warn("could not store the queue read")
+	}
+	return err == nil
+}
+
+// noteIncomplete stores since when no read was complete. The read that began at
+// readAt is stored already: what it lacks is worked out from there. Only a fast
+// read begins the row, and none before the credential's first full sync, which
+// queue_read_stale is for. A full sync ends it when it got what was missing.
+func (s *Server) noteIncomplete(ctx context.Context, readAt time.Time, fast bool) {
+	q, err := s.Store.QueueRead(ctx)
+	if err != nil {
+		return
+	}
+	since := q.IncompleteSince
+	switch {
+	case q.NeverSynced, store.QueueHoldsStops(&q, s.Now()) == "":
+		since = nil
+	case fast && (since == nil || store.Ahead(*since, readAt)): // or the clock was set back
+		since = &readAt
+	}
+	if since == q.IncompleteSince {
+		return
+	}
+	q.IncompleteSince = since
+	if err := s.Store.SaveQueueRead(ctx, q); err != nil && ctx.Err() == nil {
 		s.Log.Warn("could not store the queue read")
 	}
 }
@@ -223,8 +349,7 @@ func (c *queueCycle) confirmLongWaits() {
 		}
 		jobs, err := c.client.Jobs(c.req, l.Repo, l.Run.ID, true)
 		if err != nil {
-			var pause *githubPause
-			if errors.As(err, &pause) || c.req.Err() != nil {
+			if refusesAll(err) || c.req.Err() != nil {
 				return
 			}
 			continue
@@ -258,7 +383,7 @@ func (o openRun) lastRead() time.Time {
 // knows what waits in them, and no machine is stopped until all are read. Then
 // what was not read for long, so that every run has its turn; then what
 // affects the waiting figure: runs with a job that has not started, runs that
-// left both lists, and the rest, which mostly answer 304. A run that could not
+// left the lists, and the rest, which mostly answer 304. A run that could not
 // be read last time goes last.
 func (o openRun) rank(now time.Time) int {
 	switch {
@@ -279,7 +404,7 @@ func (o openRun) rank(now time.Time) int {
 }
 
 // run reads the queue: first the lists of the watched repositories, then the
-// jobs of the open runs of all of them in one order. Lists that would leave no
+// jobs of the open runs of all of them in one order, queueParallel at a time. Lists that would leave no
 // requests or time for the jobs wait for the next read, which begins with them.
 // It is a success although runs or lists were left out: QueueRead.RunsUnread
 // and ListCapped say so. false when it failed (c.err or c.pause says why).
@@ -291,7 +416,9 @@ func (c *queueCycle) run(repos []string) bool {
 	left, half, listing := queueJobReads(c.perRead), c.now.Add(c.until.Sub(c.now)/2), true
 	var open []openRun
 	for i, name := range repos {
-		if listing && i > 0 && (c.requests+2 > c.perRead-left || !c.server.Now().Before(half)) {
+		// Two: the second queued list almost never counts, and a read may go one
+		// over for it.
+		if listing && i > 0 && (c.sent()+2 > c.perRead-left || !c.server.Now().Before(half)) {
 			jobs.queueNext, listing = name, false
 		}
 		var listed map[int64]github.Run
@@ -316,11 +443,18 @@ func (c *queueCycle) run(repos []string) bool {
 			if !in && !complete {
 				run, in = q.Run, true // it may be on a page that was not read
 			}
+			if in && run.Older(q.Run) {
+				run = q.Run // what the store kept
+			}
 			open = append(open, openRun{name, q, run, in, jobs.queueFailed[q.Run.ID]})
 		}
 	}
+	// Kept while a run is open, also when a read does not get to it.
+	maps.DeleteFunc(jobs.queueEarly, func(id int64, _ int) bool {
+		return !slices.ContainsFunc(open, func(o openRun) bool { return o.stored.Run.ID == id })
+	})
 	// A long list never takes the job reads' share.
-	c.perRead = max(c.perRead, c.requests+left)
+	c.perRead = max(c.perRead, c.sent()+left)
 	// Within a rank the run read longest ago first: one this read does not
 	// get to (c.more) comes before the others next time.
 	slices.SortStableFunc(open, func(a, b openRun) int {
@@ -329,67 +463,243 @@ func (c *queueCycle) run(repos []string) bool {
 	failed := map[int64]bool{}
 	defer func() { jobs.queueFailed = failed }()
 	inRow, read := 0, 0
-	for _, o := range open {
-		if !c.more() {
-			break
-		}
-		run, err := o.run, error(nil)
-		if !o.listed {
-			// In neither list: it finished, or GitHub holds it back.
-			if run, err = c.client.Run(c.req, o.repo, o.stored.Run.ID); err == nil {
-				err = st.UpsertPollRun(c.ctx, o.repo, run)
+	var early []openRun // their jobs are still to come
+	for len(open) > 0 && c.more() {
+		group := open[:c.fits(open)]
+		open = open[len(group):]
+		for i, a := range c.fetch(group) {
+			o, run, err := group[i], a.run, a.err
+			if !o.listed && run.ID != 0 {
+				if saveErr := st.UpsertPollRun(c.ctx, o.repo, run); saveErr != nil {
+					return c.fail(o.repo, "store workflow runs", saveErr)
+				}
 			}
-		}
-		var list []github.Job
-		if err == nil {
-			list, err = c.client.Jobs(c.req, o.repo, run.ID, true)
-		}
-		if err == nil {
-			err = st.SavePollJobs(c.ctx, o.repo, run, list, c.now)
-		}
-		var failure *github.HTTPError
-		if errors.As(err, &failure) && failure.Status == http.StatusNotFound {
-			continue // the full sync decides whether the run is gone
-		}
-		if err != nil && c.cut() {
-			break // first next time
-		}
-		if errors.As(err, &failure) && failure.Status >= 500 {
-			// One run GitHub can't give is no failed read: it counts as unread
-			// and goes last next time.
-			failed[o.stored.Run.ID] = true
-			if !o.failed {
-				inRow++
+			var failure *github.HTTPError
+			if errors.As(err, &failure) && failure.Status == http.StatusNotFound {
+				continue // the full sync decides whether the run is gone
 			}
-			if inRow >= queueFailedRuns || read == 0 && len(failed) >= queueFailedRuns {
+			if err != nil && c.cut() {
+				continue // first next time
+			}
+			if errors.As(err, &failure) && failure.Status >= 500 {
+				// One run GitHub can't give is no failed read: it counts as unread
+				// and goes last next time.
+				failed[o.stored.Run.ID] = true
+				if !o.failed {
+					inRow++
+				}
+				if inRow >= queueFailedRuns || read == 0 && len(failed) >= queueFailedRuns {
+					return c.fail(o.repo, "read workflow jobs", err)
+				}
+				if err := st.MarkRunUnread(c.ctx, o.repo, o.stored.Run.ID); err != nil {
+					return c.fail(o.repo, "store workflow runs", err)
+				}
+				continue
+			}
+			if err == nil && a.ended {
+				c.finished = append(c.finished, openRun{repo: o.repo, run: run, listed: true})
+			} else if err == nil {
+				var toCome bool
+				if toCome, err = st.SaveOpenRunJobs(c.ctx, o.repo, run, a.jobs, c.now); toCome {
+					early = append(early, openRun{repo: o.repo, run: run, listed: true})
+				}
+			}
+			if err != nil {
 				return c.fail(o.repo, "read workflow jobs", err)
 			}
-			if err := st.MarkRunUnread(c.ctx, o.repo, o.stored.Run.ID); err != nil {
-				return c.fail(o.repo, "store workflow runs", err)
+			inRow, read = 0, read+1
+		}
+	}
+	return c.readEarly(early)
+}
+
+// readEarly asks once more for the jobs of runs that GitHub listed without them,
+// once for each attempt: a run that is stuck costs no wait at every read. One
+// that still has none is unread, which holds every stop, until a later read. The
+// read of the queue stands whatever comes of this: false only when the jobs
+// can't be stored.
+func (c *queueCycle) readEarly(runs []openRun) bool {
+	jobs, still := c.server.jobs, len(runs)
+	if jobs.queueEarly == nil {
+		jobs.queueEarly = map[int64]int{}
+	}
+	var left []openRun
+	for _, o := range runs {
+		if attempt, ok := jobs.queueEarly[o.run.ID]; !ok || attempt != o.run.Attempt {
+			left = append(left, o)
+		}
+	}
+	if len(left) > 0 && c.more() && c.server.Now().Add(queueJobsWait).Before(c.until) {
+		jobs.wait(c.req, queueJobsWait)
+	} else {
+		left = nil
+	}
+	for len(left) > 0 && c.more() {
+		group := left[:c.fits(left)]
+		left = left[len(group):]
+		for i, a := range c.fetch(group) {
+			if refusesAll(a.err) {
+				left = nil
 			}
-			continue
+			if a.err != nil {
+				continue
+			}
+			toCome, err := c.server.Store.SaveOpenRunJobs(c.ctx, group[i].repo, a.run, a.jobs, c.now)
+			if err != nil {
+				return c.fail(group[i].repo, "store workflow jobs", err)
+			}
+			jobs.queueEarly[a.run.ID] = a.run.Attempt
+			if !toCome {
+				still--
+			}
 		}
-		if err != nil {
-			return c.fail(o.repo, "read workflow jobs", err)
-		}
-		inRow, read = 0, read+1
+	}
+	if len(runs) > 0 {
+		c.server.Log.Info("GitHub listed open runs without jobs", "runs", len(runs), "still_without", still)
 	}
 	return true
 }
 
-// list reads name's queued and in-progress runs and stores them. complete:
-// neither list was cut at queueListPages.
+// fits is how many of runs, at least one, are read at once: queueParallel, or
+// fewer when they could cost more requests than the read has left. It counts one
+// request a job list; one of over 100 jobs has more pages.
+func (c *queueCycle) fits(runs []openRun) (n int) {
+	left := c.perRead - c.sent()
+	for n < min(len(runs), queueParallel) {
+		if left--; !runs[n].listed {
+			left--
+		}
+		if left < 0 && n > 0 {
+			break
+		}
+		n++
+	}
+	return n
+}
+
+// runAnswer is what GitHub said of one open run.
+type runAnswer struct {
+	run   github.Run // zero when it was asked for and not given
+	ended bool       // it has finished, and its jobs were not asked for
+	jobs  []github.Job
+	err   error
+}
+
+// fetch asks GitHub for runs, all at once, and stores nothing.
+func (c *queueCycle) fetch(runs []openRun) []runAnswer {
+	out := make([]runAnswer, len(runs))
+	var wg sync.WaitGroup
+	for i, o := range runs {
+		client := *c.client // one makes one request at a time
+		wg.Go(func() {
+			a := &out[i]
+			a.run = o.run
+			if !o.listed {
+				// In no list: it finished, or GitHub holds it back.
+				if a.run, a.err = client.Run(c.req, o.repo, o.stored.Run.ID); a.err != nil {
+					a.run = github.Run{}
+					return
+				}
+				if a.ended = a.run.Status == "completed"; a.ended {
+					return
+				}
+			}
+			a.jobs, a.err = client.Jobs(c.req, o.repo, a.run.ID, true)
+		})
+	}
+	wg.Wait()
+	return out
+}
+
+// readFinished reads the jobs of the runs that have ended, with the requests
+// and the time that the open runs left over: those this read found, then those
+// that earlier reads left out. Nothing waits in them, so what it does not get to
+// is left to the next read or the full sync, which reads every finished run
+// whose jobs were not read since (store.PendingPollRuns). A failure is no
+// failed read of the queue.
+//
+// Those left out earlier are read only outside a full sync, which reads them
+// itself, and only up to half of the hour's requests: with none left the read
+// pauses, and that holds every stop.
+func (c *queueCycle) readFinished() {
+	if !c.readEnded(c.finished) || c.inSync || !c.more() {
+		return
+	}
+	b, err := c.server.readGitHubBudget(c.ctx, c.key)
+	if err != nil {
+		return
+	}
+	c.perRead = min(c.perRead, c.sent()+c.limit/2-b.fastUsed(c.server.Now()))
+	if !c.more() {
+		return
+	}
+	older, err := c.server.Store.EndedRuns(c.ctx, c.repos, endedRunReads)
+	if err != nil {
+		return
+	}
+	var runs []openRun
+	for _, r := range older {
+		if !slices.ContainsFunc(c.finished, func(o openRun) bool { return o.run.ID == r.Run.ID }) {
+			runs = append(runs, openRun{repo: r.Repo, run: r.Run, listed: true})
+		}
+	}
+	c.readEnded(runs)
+}
+
+// readEnded reads and stores the jobs of runs, which have ended, while there is
+// room. false: nothing more can be read or stored now.
+func (c *queueCycle) readEnded(runs []openRun) bool {
+	for len(runs) > 0 && c.more() {
+		group := runs[:c.fits(runs)]
+		runs = runs[len(group):]
+		for i, a := range c.fetch(group) {
+			if refusesAll(a.err) {
+				return false
+			}
+			if a.err != nil {
+				continue
+			}
+			if err := c.server.Store.SavePollJobs(c.ctx, group[i].repo, a.run, a.jobs, c.now); err != nil {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// refusesAll: err is not of one request. Reads are paused, or there is no App
+// token, so the next request would end the same way.
+func refusesAll(err error) bool {
+	var pause *githubPause
+	return errors.As(err, &pause) || errors.Is(err, errAppTokenDown)
+}
+
+// queueLists are the lists of one repository's open runs, in the order they are
+// asked for. Queued first: a run that starts in between is then in one of them.
+// Queued again last, for the other way round: a run in progress whose next job
+// waits is queued again, and one that is not stored as open would be in neither
+// (#892). That request is conditional like the first, so it is free unless the
+// list changed since.
+var queueLists = []string{"queued", "in_progress", "queued"}
+
+// list reads name's queued and in-progress runs and stores them. Of a run in
+// more than one list the newest state counts (github.Run.Replaces). complete: no
+// list was cut at queueListPages.
 func (c *queueCycle) list(name string) (listed map[int64]github.Run, complete, ok bool) {
 	listed, complete = map[int64]github.Run{}, true
-	// Queued first: a run that starts between the two requests is then in
-	// one of them at least.
-	for _, status := range []string{"queued", "in_progress"} {
+	for _, status := range queueLists {
 		runs, all, err := c.client.RunsWithStatus(c.req, name, status, queueListPages)
 		if err != nil {
 			return nil, false, c.fail(name, "list "+status+" runs", err)
 		}
-		if err := c.server.Store.SaveRunPage(c.ctx, name, runs); err != nil {
-			return nil, false, c.fail(name, "store workflow runs", err)
+		runs = slices.DeleteFunc(runs, func(run github.Run) bool {
+			had, ok := listed[run.ID]
+			return ok && !run.Replaces(had)
+		})
+		if len(runs) > 0 {
+			if err := c.server.Store.SaveRunPage(c.ctx, name, runs); err != nil {
+				return nil, false, c.fail(name, "store workflow runs", err)
+			}
 		}
 		for _, run := range runs {
 			listed[run.ID] = run
@@ -466,14 +776,14 @@ func (s *Server) queue(ctx context.Context, now time.Time, gh api.GitHubStatus, 
 			out.Pending++
 			continue
 		}
-		job := routing.Job{ID: j.ID, Repo: j.Repo, Labels: j.Labels, CreatedAt: j.CreatedAt, EarlierRead: j.EarlierRead}
+		job := routing.Job{ID: j.ID, Repo: j.Repo, Labels: j.Labels, CreatedAt: j.WaitsSince(), EarlierRead: j.EarlierRead}
 		if j.ConfirmedAt != nil {
 			job.ReadAt = *j.ConfirmedAt
 		}
 		job.Unseen = !out.ReadAt.IsZero() && !seenByQueueRead(j, out.ReadAt)
 		// Nor is anything started on a job GitHub was last asked for longer ago
 		// than any reader may act on, whatever confirmed it since.
-		if job.Unseen || !out.ReadAt.IsZero() && (!out.Stale && j.JobsReadAt != nil && now.Sub(*j.JobsReadAt) > store.QueueStaleAfter) {
+		if job.Unseen || !out.ReadAt.IsZero() && (!out.Stale && j.JobsReadAt != nil && store.ReadTooOld(*j.JobsReadAt, now, store.QueueStaleAfter)) {
 			job.EarlierRead = true
 		}
 		out.Waiting = append(out.Waiting, job)
@@ -512,11 +822,11 @@ func longestWaits(jobs []routing.Job, at time.Time, key func(routing.Job) string
 // jobGroup is the key of a job's waiting group.
 func jobGroup(j routing.Job) string { return routing.GroupKey(j.Repo, j.Labels) }
 
-// seenByQueueRead, the one rule for every reader: the queue read at readAt saw the open job j. It confirmed
-// it, and GitHub was asked for the job itself no longer than
-// store.QueueDisplayStaleAfter before: a full sync confirms the jobs of an
-// unchanged run without a request for up to 15 minutes, and a wait is never
-// carried on from data that old (SPEC.md §3.1 "Queue read").
+// seenByQueueRead, the one rule for every reader: the queue read at readAt saw
+// the open job j. It confirmed it, and GitHub was asked for the job itself no
+// longer than store.QueueDisplayStaleAfter before: a full sync confirms the
+// jobs of an unchanged run without a request for up to 15 minutes, and a wait
+// is never carried on from data that old (SPEC.md §3.1 "Queue read").
 func seenByQueueRead(j store.JobRecord, readAt time.Time) bool {
 	// Reads are stored in seconds.
 	if j.ConfirmedAt == nil || j.ConfirmedAt.Unix() < readAt.Unix() {

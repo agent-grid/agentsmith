@@ -93,6 +93,10 @@ type burstState struct {
 	checkGroup func(ctx context.Context, poll *github.Client, org, name string, repos []string) (int64, error)
 	// attention is what the last run of the reaper could not finish.
 	attention []burst.Attention
+	// young is what failed in it and isn't in attention; reaped: that run was made
+	// with what is stored now.
+	young  []burst.Trouble
+	reaped bool
 
 	logMu  sync.Mutex
 	logged map[string]time.Time // error text → when it was logged
@@ -226,6 +230,7 @@ func (s *Server) burstReady(ctx context.Context) (ready bool, err error) {
 	b.attention = slices.DeleteFunc(slices.Clone(b.attention), func(t burst.Attention) bool {
 		return t.Refused && (t.Org == "" && (changed.CloudCredential || changed.Account) || t.Org != "" && changed.GitHubToken)
 	})
+	b.reaped = false
 	b.access, b.made, b.checkGroup = a, a, c.checkGroup
 	return true, nil
 }
@@ -325,7 +330,7 @@ func (s *Server) reapBurst(ctx context.Context) {
 		return
 	}
 	s.burst.mu.Lock()
-	s.burst.attention = out.Attention
+	s.burst.attention, s.burst.young, s.burst.reaped = out.Attention, out.Young, true
 	s.burst.mu.Unlock()
 }
 

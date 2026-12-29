@@ -4,10 +4,12 @@ import { mockAdmission } from './admission.js';
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
 import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
 import { BURST_DEFAULT, burstAct, burstCredentials, burstScene, burstSettings, burstStatus, overviewBurst } from './mock_burst.js';
-import { statusFits, LIVE_CAP, openTotals, WAITING_MODES, useFixture, waitingNoAgent, waitingListing, NO_AGENT_MODE, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, waitingGroupsStatus, waitingGroupsAsOf, waitingJobs, waitingJob, markStale, frozenSince, staleJob, staleWaiting, PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, ROTATION_MODE, QUEUE_STALE_MODE, QUEUE_PENDING_MODE, QUEUE_UNREAD_MODE, classify, capabilities, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
+import { statusFits, LIVE_CAP, openTotals, WAITING_MODES, useFixture, waitingNoAgent, waitingListing, NO_AGENT_MODE, osWord, archWord, selectedRunners, runnerScope, waitingOverview, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, waitingGroupsStatus, waitingGroupsAsOf, waitingJobs, waitingJob, markStale, frozenSince, staleJob, staleWaiting, classify, capabilities, queueSamples, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
 import { mockDemand } from './mock_demand.js';
+import { timingSummary, timingRows } from './mock_timing.js';
 import { COST_SETTINGS, costs, cloudCosts, putBill, seedBill } from './mock_costs.js';
 import { ApiError, OPERATE_TOOLS } from './api.js';
+import { alarms } from './mock_alarms.js';
 import { scalerLimit, scalerPatch, scalerSettings, scalerStatus } from './mock_scaler.js';
 import { fmtDur } from './dom.js'; // hint text uses the UI's duration format
 import { TS_SUFFIX } from './reach.js';
@@ -56,8 +58,14 @@ const HELD = { stopped: { on: [5], off: [] }, heldall: { on: [1, 2, 3, 4, 5], of
   // and is up; one of its five runners is down, or all are.
   // ?mock=undraineddown: the same machine, then itself offline.
   undrainedsome: { on: [], off: [3], undrained: true }, undrainedall: { on: [], off: [1, 2, 3, 4, 5], undrained: true },
-  undraineddown: { on: [], off: [], undrained: true, down: true }, heldmachine: { on: [], off: [], marked: true } };
-const HEALTHY = (() => { try { return ['healthy', ...Object.keys(HELD)].includes(sessionStorage.getItem('agentsmith.mock')); } catch { return false; } })();
+  // ?mock=undrainedwaiting: the same machine, up; two jobs wait for size-l, which
+  // only its runners have: four run such a job and one is idle.
+  undrainedwaiting: { on: [], off: [], undrained: true, jobs: 'size-l' },
+  undraineddown: { on: [], off: [], undrained: true, down: true },
+  // ?mock=undrainedexposed: build-1, undrained the same way and up, has runners
+  // for a repo that turned public.
+  undrainedexposed: { on: [], off: [], undrained: true, exposed: true }, heldmachine: { on: [], off: [], marked: true } };
+const HEALTHY = (() => { try { return ['healthy', 'timing', 'scalerbudget', 'scalerrecovered', ...Object.keys(HELD)].includes(sessionStorage.getItem('agentsmith.mock')); } catch { return false; } })();
 // ?mock=toonew: the only agent that needs action is refused as too new, so
 // no upgrade command applies. ?mock=nocmd: dist current and installer ok,
 // but the server built no upgrade command (an unusable public_url).
@@ -200,7 +208,7 @@ const RUNNERS = [
   { machine: 'box-4', root_hash: '2a3b4c5d6e7f', name: 'box-4-2a3b', scope: 'acme', github_runner_id: 109, managed: true, version: '2.321.0', labels: [...LNX, 'linux-fleet'] },
   // ?mock=stopped: five observed runners, the last one's service disabled.
   ...(HELD[SCENARIO] ? [1, 2, 3, 4, 5].map(n => ({ machine: 'build-1', root_hash: `b1d0c0de000${n}`, name: `build-1-${n}`,
-    scope: 'acme/web', github_runner_id: 200 + n, managed: false, github_labels: [...LNX], ...(HELD[SCENARIO].on.includes(n) ? { stoppedAt: DATA_START, disabled: true } : HELD[SCENARIO].off.includes(n) ? { stoppedAt: DATA_START } : {}) })) : []),
+    scope: 'acme/web', github_runner_id: 200 + n, managed: false, github_labels: [...LNX, ...(HELD[SCENARIO].jobs ? [HELD[SCENARIO].jobs] : [])], ...(HELD[SCENARIO].on.includes(n) ? { stoppedAt: DATA_START, disabled: true } : HELD[SCENARIO].off.includes(n) ? { stoppedAt: DATA_START } : {}) })) : []),
 ];
 
 const RUNNER_GROUPS = [
@@ -285,6 +293,7 @@ const OWN_RUNNERS = OWN_ONLY ? 8 : 2;
 function eligibleRunners(repo, kind, at) {
   return RUNNERS.filter(r => {
     if (!r.name || r.scope !== repo) return false;
+    if (r.machine === 'build-1' && HELD[SCENARIO].jobs) return false; // only the jobs added for it
     const m = runnerMachine(r);
     if (m.offlineSince && at >= m.offlineSince - 10 * MIN) return false;
     if (r.failingSince && at >= r.failingSince) return false;
@@ -432,6 +441,18 @@ function diurnal(ms) {
       event: run.event, head_sha: sha, created, kind: 'mac', start, end: T0 + 25 * MIN, conclusion: 'success', labels: MAC, runner, machine: runnerMachine(runner),
     });
     runnerFree.set(runner.name, T0 + 25 * MIN);
+  }
+  if (HELD[SCENARIO]?.jobs) {
+    const created = T0 - 12 * MIN, sha = 'cd'.repeat(20);
+    const run = { id: nextRunID += 17, repo: 'acme/web', workflow: 'CI', event: 'pull_request', branch: 'feat/dark-mode', sha, created, attempt: 1 };
+    RUNS.push(run);
+    for (let n = 1; n <= 6; n++) {
+      // 1 to 4 run on build-1's first four runners; 5 and 6 wait.
+      const waits = n > 4, runner = RUNNERS.find(r => r.name === `build-1-${waits ? 5 : n}`), at = waits ? T0 - 2 * MIN : created;
+      JOBS.push({ id: nextJobID += 11, run_id: run.id, run_attempt: 1, repo: run.repo, workflow: run.workflow, name: `build (${n})`, branch: run.branch,
+        event: run.event, head_sha: sha, created: at, kind: 'linux', start: waits ? T0 + DAY : at + 5 * S, end: T0 + 2 * DAY, conclusion: 'success',
+        labels: [...LNX, HELD[SCENARIO].jobs], runner, machine: runnerMachine(runner) });
+    }
   }
   // The demo always has a finished fleet job in its last hour: the history
   // alone leaves none at some times of day, and 1h would read 0 minutes. No
@@ -624,12 +645,13 @@ function successPct(jobs) {
 // The jobs that count in every wait figure (SPEC.md §6 "Which waits count",
 // the server's store.Waits): started on one of your own runners, or cancelled
 // before a runner took it, by when the wait ended (`ended`).
-function waitsIn(data, from, now, only) {
+function waitsIn(data, from, now, only, views) {
   const out = [];
-  for (const j of data.jobs) {
-    const v = jobAt(j, now);
-    if (!v || v.conclusion === 'skipped' || typeof v.queue_s !== 'number' || !inFilter(only, v.repo)) continue;
+  for (const j of views || data.jobs) {
+    const v = views ? j : jobAt(j, now);
+    if (!v || v.copied || v.conclusion === 'skipped' || typeof v.queue_s !== 'number' || v.queue_s < 0 || !inFilter(only, v.repo)) continue;
     const cancelled = CANCELLED_WAITING.has(v.id);
+    if (cancelled && !v.queue_s) continue;
     if (!cancelled && v.ran_on !== 'fleet' && v.ran_on !== 'own-no-agent') continue;
     const ended = Date.parse(cancelled ? v.completed_at : v.started_at);
     if (ended >= from && ended <= now) out.push({ ...v, ended });
@@ -739,14 +761,9 @@ function onlineAvg(data, b0, b1, machineIds) {
   return n;
 }
 
-function bucketSize(win) {
-  return win === '1h' || win === '24h' ? 5 * MIN : HOUR;
-}
-
 // Buckets covering [now - window, now), clipped at both ends so the oldest
 // partial bucket is kept. Each is [b0, b1, alignedStart].
 function buckets(win, now, size) {
-  size = size || bucketSize(win);
   const from = now - WIN[win] * S;
   const out = [];
   for (let b = Math.floor(from / size) * size; b < now; b += size) {
@@ -768,38 +785,95 @@ function sampleWindow(win) {
 const OVERVIEW_WIN = { ...WIN, '90d': 90 * 86400 };
 function overviewWindowOf(q) {
   const w = q.get('window') || '24h';
-  if (!(w in OVERVIEW_WIN)) throw new ApiError(400, 'bad_request', 'window must be one of 1h, 24h, 7d, 14d, 30d, 90d');
+  if (!Object.hasOwn(OVERVIEW_WIN, w)) throw new ApiError(400, 'bad_request', 'window must be one of 1h, 24h, 7d, 14d, 30d, 90d');
   return w;
 }
+
+// Runner counts and queue time can use different steps. Even without archived samples, a
+// whole UTC hour starting before the raw cutoff aligns both grids.
+function overviewBins(from, to, step, aligned) {
+  const origin = aligned ? Math.floor(from / step) * step : from;
+  const bins = [];
+  for (let t = origin; t < to; t += step) bins.push([Math.max(t, from), Math.min(t + step, to)]);
+  // A preset includes events at the right endpoint in the last bucket.
+  const at = t => Math.min(bins.length - 1, Math.floor((t - origin) / step));
+  return { bins, at };
+}
+
+function customRawStep(span) {
+  if (span <= 30 * MIN) return 10 * S;
+  if (span <= 4 * HOUR) return MIN;
+  if (span <= DAY) return 5 * MIN;
+  if (span <= 3 * DAY) return 15 * MIN;
+  return 30 * MIN;
+}
+
+function runnerStep(win, span, aligned) {
+  if (span > 30 * DAY) return 6 * HOUR;
+  if (span > 14 * DAY) return 3 * HOUR;
+  if (aligned || span > 7 * DAY) return HOUR;
+  if (win === 'custom') return customRawStep(span);
+  if (win === '1h') return MIN;
+  return win === '24h' ? 5 * MIN : HOUR;
+}
+
+function queueTimeStep(span) {
+  if (span <= 30 * MIN) return MIN;
+  if (span <= HOUR) return 5 * MIN;
+  if (span <= 4 * HOUR) return 10 * MIN;
+  if (span <= DAY) return HOUR;
+  if (span <= 3 * DAY) return 3 * HOUR;
+  if (span <= 14 * DAY) return 6 * HOUR;
+  if (span <= 30 * DAY) return 12 * HOUR;
+  return DAY;
+}
+
+function overviewPeriod(q, now) {
+  const end = Math.floor(now / S) * S, cutoff = end - 7 * DAY;
+  const custom = q.has('from') || q.has('to');
+  const win = custom ? 'custom' : overviewWindowOf(q);
+  const instant = key => {
+    const values = q.getAll(key), t = Date.parse(values[0]);
+    return values.length === 1 && Number.isFinite(t) && values[0].length === 20 && iso(t) === values[0] ? t : NaN;
+  };
+  const from = custom ? instant('from') : end - OVERVIEW_WIN[win] * S;
+  const to = custom ? instant('to') : end, span = to - from;
+  if (custom && (q.has('window') || !(from >= 0 && span >= 10 * S && span <= 90 * DAY && to <= end))) {
+    throw new ApiError(400, 'bad_request', 'Use from and to in whole UTC seconds instead of window, 10s to 90d apart, ending no later than now.');
+  }
+  const aligned = Math.ceil(from / HOUR) * HOUR + HOUR <= Math.min(to, Math.ceil(cutoff / HOUR) * HOUR);
+  const sampleFrom = Math.max(from, cutoff);
+  const step = runnerStep(win, span, aligned);
+  const queueStep = queueTimeStep(span);
+  const chart = overviewBins(from, to, step, aligned);
+  // Calculate utilization and coverage just as for the retained range alone.
+  const stats = sampleFrom === from ? chart.bins : overviewBins(sampleFrom, to, custom ? customRawStep(to - sampleFrom) : HOUR, false).bins;
+  const range = custom ? { from: iso(from), to: iso(to), step_s: step / S, sample_from: sampleFrom < to ? iso(sampleFrom) : null } : null;
+  return { win, from, to, last: custom ? to - S : to, step, cutoff, sampleFrom, range, chart, stats, queue: overviewBins(from, to, queueStep, aligned) };
+}
+
 function offeredWindows(oldest, now) {
   const out = ['1h', '24h', '7d', '14d', '30d'];
   if (oldest !== null && oldest <= now - 60 * DAY) out.push('90d');
   return out;
 }
 
-// A fixture's job tiles for count jobs: minutes in proportion, rates and
-// percentiles as they are.
-function scaleJobs(j, count) {
-  if (!j.count) return j;
-  return { ...j, count, minutes: Math.round(j.minutes * count / j.count) };
-}
-
 // Overview.queue_trend (SPEC.md §5.2): one entry per UTC day of the window.
 // n and the percentiles from the queue tile's waits, by the day each ended; a
 // day with none is a gap (null). starts: fleet jobs (any creation time) that
-// started in [from, now], by start day, as the server's FleetStartsByDay.
-function queueTrend(waits, from, now, starts = []) {
-  const dayOf = t => { const d = new Date(t); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()); };
-  const first = dayOf(from), last = dayOf(now);
+// started in [from, last], by start day, as the server's FleetStarts.
+function queueTrend(waits, { from, last, to }, starts) {
+  const dayOf = t => Math.floor(t / DAY) * DAY;
+  const first = dayOf(from), final = dayOf(last);
   const days = [];
-  for (let t = first; t <= last; t += DAY) days.push({ t, q: [], started: 0 });
-  const at = t => days[Math.floor((dayOf(t) - first) / DAY)];
-  for (const w of waits) if (at(w.ended)) at(w.ended).q.push(w.queue_s);
-  for (const st of starts) if (st >= from && st <= now && at(st)) at(st).started++;
-  return days.map((d, i) => {
+  for (let t = first; t <= final; t += DAY) days.push({ t, q: [], started: 0 });
+  const at = t => days[Math.floor((t - first) / DAY)];
+  for (const w of waits) at(w.ended).q.push(w.queue_s);
+  for (const st of starts) at(st).started++;
+  return days.map(d => {
     const out = { day: new Date(d.t).toISOString().slice(0, 10), jobs_started: d.started, n: d.q.length,
       p50_s: pctl(d.q, 50), p95_s: pctl(d.q, 95), p99_s: pctl(d.q, 99), over_5m: over5m(d.q).n, over_5m_pct: over5m(d.q).pct };
-    if ((i === 0 && d.t < from) || i === days.length - 1) out.partial = true;
+    if (d.t < from || d.t + DAY > to) out.partial = true;
     return out;
   });
 }
@@ -814,9 +888,11 @@ function hasSamples(m, b0) {
 // overridden drain ended when the machine undrained locally. Ended drains
 // keep their closed interval, so history does not change on undrain.
 function inDrain(m, t) {
+  // Buckets and the server's drain intervals use whole Unix seconds.
+  const covers = (from, to) => t >= Math.floor(from / S) * S && (!to || t < Math.floor(to / S) * S);
   const d = DRAINS.get(m.id);
-  if (d && t >= d.from && !(d.overriddenAt && t >= d.overriddenAt)) return true;
-  return (DRAIN_HISTORY.get(m.id) || []).some(iv => t >= iv.from && t < iv.to);
+  if (d && covers(d.from, d.overriddenAt)) return true;
+  return (DRAIN_HISTORY.get(m.id) || []).some(iv => covers(iv.from, iv.to));
 }
 
 // Machines whose runner samples count at b0: sampled and not draining.
@@ -861,8 +937,13 @@ function githubStatus(now) {
   return {
     configured: true, source: token.in_use ? 'app_token' : token.fallback, watched_repos: state.cur.watched_repos.length,
     last_success_at: iso(now - 23 * S), queue: { interval_s: token.in_use ? 60 : 120, read_at: iso(now - 23 * S) }, rate_remaining: token.in_use ? 4310 : 4812, token_source: token, retry_pending: !!gh.retrying,
-    poll_interval_s: syncLimits().poll_interval_s, requests_per_hour: syncLimits().requests_per_hour,
+    poll_interval_s: syncLimits().poll_interval_s, requests_per_hour: syncLimits().requests_per_hour, requests_used: requestsUsed(),
   };
+}
+
+function requestsUsed() {
+  const cap = syncLimits().requests_per_hour;
+  return { sync: 212, sync_cap: cap, queue: 96, queue_cap: appTokenInUse() ? Math.min(cap, 3000) : cap };
 }
 
 function loginStatus(now) {
@@ -878,7 +959,7 @@ function loginStatus(now) {
     return {
       configured: true, stale: true, watched_repos: state.cur.watched_repos.length,
       last_success_at: iso(now - 40 * MIN), next_retry_at: iso(gh.pauseUntil),
-      pause_reason: 'github_reserve', rate_remaining: 70, retry_pending: !!gh.retrying,
+      pause_reason: 'github_reserve', rate_remaining: 70, poll_interval_s: syncLimits().poll_interval_s, requests_per_hour: syncLimits().requests_per_hour, requests_used: requestsUsed(), retry_pending: !!gh.retrying,
     };
   }
   return {
@@ -890,6 +971,7 @@ function loginStatus(now) {
     ...(SCENARIO === 'slowed' ? { last_success_at: iso(now - 90 * S), rate_remaining: 1810, slowed_by: 'github_reserve', next_sync_at: iso(now + 3.5 * MIN), current_until: iso(now + 5.5 * MIN) } : {}),
     poll_interval_s: syncLimits().poll_interval_s,
     requests_per_hour: syncLimits().requests_per_hour,
+    requests_used: requestsUsed(),
   };
 }
 
@@ -899,17 +981,96 @@ const OVERVIEW_FLEET_WIDE = ['machines', 'runners', 'utilization_pct', 'coverage
 // Those a runner filter narrows (the server's overviewRunnerScoped).
 const OVERVIEW_RUNNER_SCOPED = /^(machines|runners|utilization_pct|coverage_pct|timeseries\..*|waiting\..*)$/;
 
-function overview(q, mode) {
-  // Jobs over the whole window; samples over the last 7 days at most.
-  const jobWin = overviewWindowOf(q);
+// Both demos use the same job records before and after a zoom.
+function overviewJobs(data, period, now, only, fixture) {
+  const { from, to, last, step, range } = period;
+  const github = fixture?.github || githubStatus(now);
+  const source = fixture?.jobs || data.jobs;
+  const selected = only ? source.filter(j => inFilter(only, j.repo)) : source;
+  // History is project-wide, even when the selection has no starts.
+  const historyStart = fixture ? waitingHistoryStart(selected)
+    : selected.length ? iso(Math.min(...selected.map(j => j.created))) : null;
+  // A start or wait end can fall inside even when creation was earlier.
+  // Avoid constructing job views for runs entirely outside the selection.
+  const rows = fixture ? selected : selected.filter(j => !j.skipped && j.end >= from - S && j.created <= now && Math.min(j.start, j.created) < last + S)
+    .map(j => jobAt(j, now));
+  const first = iso(from), earliest = iso(from - 35 * DAY), latest = iso(last);
+  const records = rows.filter(j => !j.copied && j.conclusion !== 'skipped' && (!j.completed_at || j.completed_at >= first)
+    && (j.created_at <= latest || (j.started_at && j.started_at <= latest)));
+  const candidates = records.filter(j => j.created_at >= earliest && j.created_at <= latest);
+  const all = candidates.filter(j => j.created_at >= first);
+  const fleet = all.filter(j => j.ran_on === 'fleet');
+  const waits = waitsIn(data, from, last, only, candidates);
+  const outsideFrom = github.configured && historyStart ? Date.parse(historyStart) : Infinity;
+  const { activity, times, starts } = chartJobs(records, waits, period, outsideFrom, range ? earliest : first);
+  const jobs = summary(fleet, waits), providers = providerUsage(all);
+  const minutesOn = kind => round1(all.filter(j => j.ran_on === kind && j.status === 'completed').reduce((a, j) => a + (j.duration_s || 0), 0) / 60);
+  const recent = all.filter(j => j.completed_at)
+    .sort((a, b) => b.completed_at.localeCompare(a.completed_at) || b.id - a.id).slice(0, 20);
+  const fields = {
+    github, history_start: historyStart,
+    chart_end: iso(to), chart_step_s: step / S, ...(range && { range }),
+    queue_times: times, queue_trend: to - from >= 14 * DAY ? queueTrend(waits, period, starts) : [],
+    jobs, recent, hosted_minutes: minutesOn('hosted'),
+    other_minutes: round1(minutesOn('other') + minutesOn('own-no-agent')),
+    providers, runner_minutes: runnerMinutes(jobs.minutes, providers),
+  };
+  return { fleet, activity, fields };
+}
+
+// Assign each event once. Only a run spanning buckets visits more than
+// one, weighted by the actual length of each clipped interval.
+function chartJobs(records, waits, { chart, queue, from, to, last }, outsideFrom, createdFrom) {
+  const activity = chart.bins.map(() => ({ jobs_started: 0, outside_busy_runners: 0 }));
+  const groups = queue.bins.map(() => ({ values: [], started: 0 }));
+  const starts = [];
+  // OverviewJobStarts counts all providers, with a creation lookback
+  // only for custom ranges. FleetStarts has no creation bound.
+  const createdTo = iso(last);
+  for (const w of waits) groups[queue.at(w.ended)].values.push(w.queue_s);
+  for (const j of records) {
+    if (!j.started_at) continue;
+    const s = Date.parse(j.started_at);
+    if (s > last) continue;
+    if (s >= from) {
+      if (j.created_at >= createdFrom && j.created_at <= createdTo) activity[chart.at(s)].jobs_started++;
+      if (j.ran_on === 'fleet') {
+        starts.push(s);
+        groups[queue.at(s)].started++;
+      }
+    }
+    if (outsideFrom >= to || !j.provider || j.provider === 'fleet' || j.created_at > createdTo || Date.parse(j.created_at) < from - 3 * DAY) continue;
+    const e = j.completed_at ? Date.parse(j.completed_at) : to;
+    for (let i = chart.at(Math.max(s, from)); i < chart.bins.length; i++) {
+      const [a, b] = chart.bins[i];
+      if (a >= e) break;
+      activity[i].outside_busy_runners += overlap(s, e, a, b) / (b - a);
+    }
+  }
+  // Keep the bucket containing the first job. Earlier buckets, including
+  // one ending exactly at history_start, have no outside-runner evidence.
+  activity.forEach((p, i) => {
+    p.outside_busy_runners = chart.bins[i][1] > outsideFrom ? round2(p.outside_busy_runners) : null;
+  });
+  const times = groups.map(({ values, started }, i) => {
+    const n = values.length;
+    return { t: iso(queue.bins[i][0]), n, jobs_started: started,
+      p50_s: n >= 3 ? pctl(values, 50) : null, p95_s: n >= 20 ? pctl(values, 95) : null, p99_s: n >= 100 ? pctl(values, 99) : null };
+  });
+  return { activity, times, starts };
+}
+
+function overview(q, mode, now, period) {
+  const { win: jobWin, sampleFrom: from, range: custom, chart, stats } = period;
   const win = sampleWindow(jobWin);
-  const now = Date.now();
-  const jobFrom = now - OVERVIEW_WIN[jobWin] * S;
-  const from = now - WIN[win] * S;
   const data = scenarioData(mode);
   const only = repoFilter(q);
-  const machines = data.machines;
-  const status = m => machineStatus(data, m, now);
+  const filter = runnerFilter(q);
+  const scope = selectedRunners(filter, only, data.runners, r =>
+    RUNNER_GROUPS.find(g => g.owner === r.scope && g.members.includes(r.github_runner_id)));
+  const machines = scope ? data.machines.filter(m => scope.some(r => runnerMachine(r) === m)) : data.machines;
+  const selected = scope ? { ...data, machines, runners: scope } : data;
+  const status = m => machineStatus(selected, m, now);
   // Machines with a drain that holds and their runners count as draining only (SPEC §6).
   const mc = { total: machines.length, online: 0, busy: 0, offline: 0, draining: 0 };
   for (const m of machines) {
@@ -919,8 +1080,8 @@ function overview(q, mode) {
     else if (st === 'offline') mc.offline++;
     else { mc.online++; if (st === 'busy') mc.busy++; }
   }
-  const rc = { total: data.runners.length, online: 0, busy: 0, offline: 0, draining: 0 };
-  for (const r of data.runners) {
+  const rc = { total: selected.runners.length, online: 0, busy: 0, offline: 0, draining: 0 };
+  for (const r of selected.runners) {
     // Held on purpose, each runner once: draining, machine stopped, service stopped.
     if (drainHeld(runnerMachine(r))) rc.draining++;
     else if (status(runnerMachine(r)) === 'offline' && STOP_MARKS.has(runnerMachine(r).id)) rc.machine_stopped = (rc.machine_stopped || 0) + 1;
@@ -930,33 +1091,37 @@ function overview(q, mode) {
       if (runnerBusy(data, r, now)) rc.busy++;
     } else rc.offline++;
   }
-  const all = jobsInWindow(data, jobFrom, now).filter(j => inFilter(only, j.repo));
-  const sampled = jobWin === win ? all : all.filter(j => Date.parse(j.created_at) >= from);
-  const fleet = all.filter(j => j.ran_on === 'fleet' && j.conclusion !== 'skipped');
-  const waits = waitsIn(data, jobFrom, now, only);
-  const outsideJobs = sampled.filter(j => j.provider && j.provider !== 'fleet' && j.started_at)
-    .map(j => ({ s: Date.parse(j.started_at), e: j.completed_at ? Date.parse(j.completed_at) : now }));
-  const size = bucketSize(win);
+  const { fleet, activity, fields } = overviewJobs(data, period, now, only);
   // Queue samples began 3 h before load (SPEC §6 "Waiting jobs"): earlier
-  // buckets are "No queue data", never filled in.
-  const queueSince = T0 - 3 * HOUR;
+  // buckets are "No data", never filled in.
+  const { github } = fields;
+  const interval = github.queue?.interval_s || 60;
+  const firstRead = T0 - 3 * HOUR, readStep = interval * S;
+  const expiredReads = Math.max(0, Math.ceil((period.cutoff - firstRead) / readStep));
+  const queueSince = github.configured ? firstRead + expiredReads * readStep : Infinity;
+  const queueUntil = github.stale ? Date.parse(github.last_success_at) || 0 : now;
   // The lane follows a project filter; can't-take is a runner band, fleet-wide.
-  const fleetQueueJobs = data.jobs.filter(j => !j.skipped && j.start && j.created >= from - DAY && j.created <= now);
-  const queueJobs = only ? fleetQueueJobs.filter(j => only.has(j.repo)) : fleetQueueJobs;
-  const pic = waitingPicture(data, now, only);
-  const fleetPic = only ? waitingPicture(data, now) : pic;
-  const series = buckets(win, now, size).map(([b0, b1, bt]) => {
+  const queueJobs = data.jobs.filter(j => !j.skipped && j.start > queueSince && j.created <= now && inFilter(only, j.repo));
+  const pic = waitingPicture(selected, now, only);
+  if (scope) pic.waiting.scoped = true;
+  const fleetPic = only && !custom ? waitingPicture(data, now) : pic;
+  // Clip only the telemetry read. The timestamp and the job activity
+  // still describe the whole bucket, including time before retention.
+  const runnerSample = ([t, b1]) => {
+    const b0 = Math.max(t, from);
+    if (b0 >= b1) return { t, b0, b1, online: null, busy: null };
     // No eligible runner sample (none sampled, or all draining): no data
     // (null), never 0 (SPEC §5.2).
     const eligible = runnerEligible(machines, b0);
-    const online = eligible.size ? onlineAvg(data, b0, b1, eligible) : null;
+    const online = eligible.size ? onlineAvg(selected, b0, b1, eligible) : null;
     const busy = !eligible.size ? null : online ? busyAvg(data, b0, b1, eligible, now) : 0;
-    let started = 0;
-    if (data.jobs.length) {
-      for (let i = firstStartAtOrAfter(b0); i < FLEET.length && FLEET[i].start < b1; i++) if (FLEET[i].start <= now && inFilter(only, FLEET[i].repo)) started++;
-    }
+    return { t, b0, b1, online, busy: scope && busy !== null ? Math.min(online, busy) : busy };
+  };
+  const samples = chart.bins.map(runnerSample);
+  const { util, coverage } = utilFrom(stats === chart.bins ? samples : stats.map(runnerSample), machines);
+  const series = samples.map(({ t, b0, b1, online, busy }, i) => {
     let cpu = null;
-    const ms = machines.filter(m => b0 >= DATA_START && machineOnline(m, b0) && !inOutage(b0));
+    const ms = b0 < b1 ? machines.filter(m => hasSamples(m, b0)) : [];
     if (ms.length) {
       cpu = round1(ms.reduce((a, m) => {
         const ids = new Set([m.id]);
@@ -964,60 +1129,45 @@ function overview(q, mode) {
         return a + cpuFor(m, on ? busyAvg(data, b0, b1, ids, now) / on : 0, b0);
       }, 0) / ms.length);
     }
-    // Jobs running outside the fleet, averaged over the bucket.
-    let outside = 0;
-    for (const j of outsideJobs) {
-      const lo = Math.max(j.s, b0), hi = Math.min(j.e, b1, now);
-      if (hi > lo) outside += (hi - lo) / (b1 - b0);
-    }
-    return { b0, b1, bt, online, busy, started, cpu, outside: round2(outside), queue: queueFields(b0, b1, queueJobs, queueSince, now, fleetPic.waiting.idle_cant_take, fleetQueueJobs) };
+    // Only a preset includes the current read. The simulator has no
+    // historical measurements of idle runners unable to take a job.
+    const live = !custom && b1 === period.to && !github.stale && github.configured;
+    const queue = queueSamples(b0, Math.min(b1, queueUntil), queueJobs, queueSince, interval, live ? now : undefined);
+    if (live && !scope) queue.idle_cant_take = fleetPic.waiting.idle_cant_take;
+    return { t: iso(t), ...activity[i],
+      busy_runners: busy === null ? null : round2(busy), online_runners: round1(online), cpu_pct: cpu, ...queue };
   });
-  const { util, coverage } = utilFrom(series, machines);
-  const minutesOn = kind => round1(all.filter(j => j.ran_on === kind && j.status === 'completed').reduce((a, j) => a + (j.duration_s || 0), 0) / 60);
   // Live: active jobs from the last 72 h, independent of the window; the list stops at 200, the counts don't.
   const live = data.jobs.map(j => (j.created <= now && j.created >= now - 3 * DAY ? jobAt(j, now) : null)).filter(j => j && j.status !== 'completed' && inFilter(only, j.repo));
   live.sort((a, b) => (a.status === b.status ? b.created_at.localeCompare(a.created_at) : a.status === 'in_progress' ? -1 : 1));
-  const totals = openTotals(live);
+  const serving = new Set(machinesList(new URLSearchParams(), mode).items.filter(isServing).map(m => m.id));
+  const down = r => (r.stoppedAt && now >= r.stoppedAt) || (r.failingSince && now >= r.failingSince);
+  const totals = openTotals(live, j => serving.has(j.machine_id) && !RUNNERS.some(r => r.github_runner_id === j.runner_id && down(r)));
   live.splice(LIVE_CAP);
-  const recent = data.jobs
-    .filter(j => !j.skipped && j.end <= now && j.end >= now - 30 * DAY && inFilter(only, j.repo))
-    .sort((a, b) => b.end - a.end)
-    .slice(0, 20)
-    .map(j => jobAt(j, now));
-  const histJobs = data.jobs.filter(j => inFilter(only, j.repo));
-  const oldest = histJobs.length ? Math.min(...histJobs.map(j => j.created)) : null;
   const allOldest = data.jobs.length ? Math.min(...data.jobs.map(j => j.created)) : null;
   const out = {
     window: jobWin,
+    ...(mode === 'timing' && timingSummary(T0, period.from, period.to, pctl)),
+    ...(scope && { runner_scope: runnerScope(filter, scope, data.runners, RUNNER_GROUPS) }),
     windows: offeredWindows(allOldest, now),
     sample_window: win,
-    history_start: oldest === null ? null : iso(oldest),
-    queue_trend: OVERVIEW_WIN[jobWin] >= 14 * 86400
-      ? queueTrend(waits, jobFrom, now, jobsInWindow(data, 0, now)
-        .filter(j => inFilter(only, j.repo) && j.ran_on === 'fleet' && j.conclusion !== 'skipped' && j.started_at).map(j => Date.parse(j.started_at)))
-      : [],
     machines: mc,
     runners: rc,
-    jobs: summary(fleet, waits),
+    ...fields,
     utilization_pct: util,
     coverage_pct: coverage,
-    hosted_minutes: minutesOn('hosted'),
-    other_minutes: round1(minutesOn('other') + minutesOn('own-no-agent')),
-    providers: providerUsage(all),
-    runner_minutes: runnerMinutes(fleet, all),
     running: live, live: totals,
-    recent,
-    timeseries: series.map(p => ({ t: iso(p.bt), jobs_started: p.started, busy_runners: p.busy === null ? null : Math.round(p.busy * 100) / 100, online_runners: p.online === null ? null : round1(p.online), cpu_pct: p.cpu, outside_busy_runners: p.outside, ...p.queue })),
-    github: githubStatus(now),
-    ...(only ? { repos: [...only].sort(), fleet_wide: OVERVIEW_FLEET_WIDE } : {}),
-    agents: agentCounts(machines, now),
-    draining: machines.filter(hasDrain).map(m => drainSummary(m, drainView(data, m, now)))
+    timeseries: series,
+    ...(only ? { repos: [...only].sort(), fleet_wide: OVERVIEW_FLEET_WIDE.filter(f => !scope || !OVERVIEW_RUNNER_SCOPED.test(f)) } : {}),
+    agents: agentCounts(data.machines, now),
+    draining: data.machines.filter(hasDrain).map(m => drainSummary(m, drainView(data, m, now)))
       .sort((a, b) => a.machine_name.localeCompare(b.machine_name)),
     setup: setupFor(mode),
-    exposed: exposedFor(mode),
+    exposed: HELD[SCENARIO]?.exposed ? data.machines.filter(m => m.id === 'm-1c5e9a37').map(m => ({ repo: 'acme/web', state: 'public', checked_at: iso(now - 20 * MIN),
+      machines: [{ id: m.id, name: m.display_name, draining: drainHeld(m) }] })) : exposedFor(mode),
     waiting: pic.waiting,
-    ...capabilities(pic.runners, pic.jobs, all.filter(j => j.ran_on === 'fleet')),
-    machine_alerts: diskAlerts(machines.map(m => machineView(data, m, now))),
+    ...capabilities(pic.runners, pic.jobs, fleet),
+    machine_alerts: diskAlerts(data.machines.map(m => machineView(data, m, now))),
   };
   if (pic.reserved) out.runners.reserved = pic.reserved;
   return markStale(out);
@@ -1047,7 +1197,9 @@ function runnerOrdersOf(data, m, now) {
   return withSuggestion(o, suggestionFor(waitingPicture(data, now).waiting, m.id));
 }
 
-// Consent suggestions for each waiting group (WaitingGroup.consent).
+// Consent suggestions for each waiting group (WaitingGroup.consent). hasDrain,
+// not drainHeld: a machine undrained locally gets no order while the intent
+// stands.
 function consentHosts(data, now) {
   return data.machines.filter(m => machineOnline(m, now) && !hasDrain(m)).map(m => {
     const rs = data.runners.filter(r => runnerMachine(r) === m);
@@ -1059,7 +1211,7 @@ function consentHosts(data, now) {
 
 function waitingPicture(data, now, only = null) {
   const runners = data.runners
-    .filter(r => !hasDrain(runnerMachine(r)) && machineOnline(runnerMachine(r), now) && runnerListening(r, now))
+    .filter(r => !drainHeld(runnerMachine(r)) && machineOnline(runnerMachine(r), now) && runnerListening(r, now))
     .map(r => {
       const m = runnerMachine(r);
       return { machine_id: m.id, machine: m.display_name, os: osWord(m.host.os), arch: archWord(m.host.arch), scope: r.scope || '',
@@ -1438,6 +1590,32 @@ function runnerLabels(q, mode, waiting = false) {
   return { options: [...options].sort(), matching, by_machine, ...(matching.membership_last_known ? { membership_as_of: waitingGroupsAsOf() } : {}), group_options, groups_status: waiting ? waitingGroupsStatus() : 'available' };
 }
 
+const drains = m => m.drain && m.drain.state !== 'overridden', isServing = m => m.status !== 'offline' && !drains(m);
+
+// Overview.live_runners, by the server's rules (live_runners.go). inPage: the
+// machines a runner filter leaves on the page, null without one.
+function liveRunners(q, mode, waiting) {
+  const now = Date.now(), only = repoFilter(q), filter = runnerFilter(q);
+  const inPage = filter.labels.length || filter.groups.size ? runnerLabels(q, mode, waiting).by_machine : null;
+  const groups = waiting ? waitingRunnerGroups() : RUNNER_GROUPS, out = { busy: 0, busy_draining: 0, idle_machines: 0 };
+  for (const m of (waiting ? waitingMachines(now) : machinesList(new URLSearchParams(), mode)).items) {
+    if (m.status === 'offline') continue;
+    const list = (waiting ? waitingMachineDetail(m.id, now) : machineDetail(m.id, new URLSearchParams(), mode)).runner_list || [];
+    if (!drains(m) && (!inPage || inPage[m.id]?.total) && list.some(r => r.listener) && !list.some(r => r.busy)) out.idle_machines++;
+    for (const r of list) {
+      if (!r.listener || !r.busy) continue;
+      const scope = (r.github_scope || r.scope || '').toLowerCase(), group = groups.find(g => g.owner === scope && g.members.includes(r.github_runner_id));
+      const repos = scope.includes('/') ? [scope] : group && (!waiting || waitingGroupsStatus() === 'available') ? group.repos : null;
+      const sure = !only || scope.includes('/') && only.has(scope);
+      if (!sure && repos && !repos.some(x => only.has(x))) continue;
+      if (drains(m)) out.busy_draining++;
+      else if (sure) out.busy++;
+      else out.busy_maybe = (out.busy_maybe || 0) + 1;
+    }
+  }
+  return out;
+}
+
 // A machine joins about 8 s after an Add machine command is made, in every
 // scenario (an empty fleet too). Its first heartbeat lands about 5 s later.
 // ?mock=rootagent: its agent runs as root (observe-only). The list and the
@@ -1489,6 +1667,7 @@ function machineDetail(id, q, mode) {
   }
   const { data, m } = findMachine(mode, id);
   const base = machineView(data, m, now);
+  if (mode === 'timing') base.machine_timing = timingRows(T0, m.host.hostname).slice(0, 12);
   const ids = new Set([m.id]);
   const size = win === '1h' ? MIN : win === '24h' ? 5 * MIN : HOUR;
   const series = [];
@@ -1623,8 +1802,8 @@ function repoFilter(q) {
 const inFilter = (set, repo) => !set || set.has(String(repo).toLowerCase());
 
 function jobsList(q, mode) {
-  const data = scenarioData(mode);
   const now = Date.now();
+  const fixture = WAITING_MODES.includes(mode) ? waitingJobs(now) : null;
   const limit = Math.min(200, Math.max(1, parseInt(q.get('limit') || '50', 10) || 50));
   const w = q.get('window');
   if (w && !(w in WIN)) throw new ApiError(400, 'bad_request', 'window must be one of 1h, 24h, 7d, 14d, 30d');
@@ -1636,11 +1815,9 @@ function jobsList(q, mode) {
     ran_on: f('ran_on'), provider: f('provider'), status: f('status'), conclusion: f('conclusion'), branch: f('branch'),
   };
   const rows = [];
-  for (const j of data.jobs) {
-    if (j.skipped || j.created < from) continue; // skipped jobs are excluded everywhere (SPEC §6)
-    const v = jobAt(j, now);
-    if (!v) continue;
-    if (!inFilter(want.repos, v.repo)) continue;
+  const views = fixture ? fixture.jobs.filter(j => Date.parse(j.released_at || j.created_at) >= from) : jobsInWindow(scenarioData(mode), from, now);
+  for (const v of views) {
+    if (v.conclusion === 'skipped' || !inFilter(want.repos, v.repo)) continue;
     if (want.workflow && v.workflow !== want.workflow) continue;
     if (want.name && v.name !== want.name) continue;
     if (want.machine && v.machine_id !== want.machine) continue;
@@ -1652,7 +1829,7 @@ function jobsList(q, mode) {
     rows.push(v);
   }
   rows.sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id);
-  const github = githubStatus(now);
+  const github = fixture?.github || githubStatus(now);
   const items = rows.slice(offset, offset + limit).map(j => (github.stale ? staleJob(j, github.last_success_at) : j));
   const out = { ...frozenSince(github), items, github };
   if (offset + limit < rows.length) out.next_cursor = encodeCursor(offset + limit);
@@ -1697,10 +1874,9 @@ function groupBy(arr, key) {
 // other provider's, from the same durations as summary() and
 // providerUsage(); total is fleet + outside, and own_no_agent is part of
 // outside.
-function runnerMinutes(fleetJobs, jobs) {
-  const fleet = summary(fleetJobs).minutes;
-  const outside = round1(providerUsage(jobs).reduce((a, u) => a + u.minutes, 0));
-  const own = providerUsage(jobs).find(u => u.provider === 'own-no-agent');
+function runnerMinutes(fleet, providers) {
+  const outside = round1(providers.reduce((a, u) => a + u.minutes, 0));
+  const own = providers.find(u => u.provider === 'own-no-agent');
   return { fleet, outside, own_no_agent: own ? own.minutes : 0, total: round1(fleet + outside) };
 }
 
@@ -2114,6 +2290,9 @@ function getSettings() {
 //                   (Settings: One more step; Overview: one more step bar)
 //   connected_own   connected, and a Client ID saved from the ⋯ menu:
 //                   Connect with this app (confirm; the connection stays until then)
+//   connected_pending  connected, Connect with this app clicked, reloaded mid-flow:
+//                   the code screen comes back and the connection stays
+//   connected_ownconfirm  the same after GitHub approved: the "Connect as" confirm
 //   token           no app, a poll token: "Connected with a token"
 //   disconnected    an app and a poll token (the default)
 //   reconnect|demo  reconnect needed; server run --demo
@@ -2135,11 +2314,11 @@ const gh = (() => {
     if (q.has('gh')) sessionStorage.setItem(GH_KEY, q.get('gh'));
     start = sessionStorage.getItem(GH_KEY) || start;
   } catch { /* default */ }
-  const conn = { apptoken: 'connected', apptokenfail: 'connected', apptokennotinstalled: 'connected', apptokenrestart: 'connected', runners: 'connected', connected: 'connected', listlimited: 'connected', listempty: 'connected', wide: 'connected', noinstall: 'connected', savefail: 'connected', connected_own: 'connected', reconnect: 'reconnect_needed', not_configured: 'not_configured', candidate: 'not_configured', token: 'not_configured', demo: 'demo_disabled' }[start] || 'disconnected';
+  const conn = { apptoken: 'connected', apptokenfail: 'connected', apptokennotinstalled: 'connected', apptokenrestart: 'connected', runners: 'connected', connected: 'connected', listlimited: 'connected', listempty: 'connected', wide: 'connected', noinstall: 'connected', savefail: 'connected', connected_own: 'connected', connected_pending: 'connected', connected_ownconfirm: 'connected', reconnect: 'reconnect_needed', not_configured: 'not_configured', candidate: 'not_configured', token: 'not_configured', demo: 'demo_disabled' }[start] || 'disconnected';
   // candidate: a pasted Client ID not yet connected; uiApp: the connected
   // dashboard-created app ({client_id, slug}).
   const s = { conn, flow: null, repoError: '', candidate: null, uiApp: null, wide: start === 'wide', listLimited: start === 'listlimited' ? 'cached' : start === 'listempty' ? 'empty' : '', noinstall: start === 'noinstall', savefail: start === 'savefail' };
-  if (start === 'candidate' || start === 'own' || start === 'ownconfirm' || start === 'connected_own') s.candidate = { client_id: 'Iv23liMOCKAPP001' };
+  if (start === 'candidate' || start === 'own' || start === 'ownconfirm' || start === 'connected_own' || start === 'connected_pending' || start === 'connected_ownconfirm') s.candidate = { client_id: 'Iv23liMOCKAPP001' };
   // These start without a poll token, so the card shows the app path alone.
   if (start === 'paused' || start === 'cooldown') {
     s.cooldown = start === 'cooldown';
@@ -2149,9 +2328,13 @@ const gh = (() => {
   }
   if (start.startsWith('apptoken')) s.appToken = { apptoken: 'ok', apptokennotinstalled: 'not_installed', apptokenrestart: 'restart_needed' }[start] || 'failed';
   if (start === 'runners') state.settings.provision_token_set = true;
-  if (['apptoken', 'apptokenfail', 'apptokendown', 'apptokennotinstalled', 'apptokenrestart', 'runners', 'not_configured', 'candidate', 'connect', 'pending', 'confirm', 'connected', 'listlimited', 'listempty', 'wide', 'noinstall', 'savefail', 'own', 'ownconfirm', 'midflow', 'connected_own'].includes(start)) state.settings.github_token_set = false;
+  if (['apptoken', 'apptokenfail', 'apptokendown', 'apptokennotinstalled', 'apptokenrestart', 'runners', 'not_configured', 'candidate', 'connect', 'pending', 'confirm', 'connected', 'listlimited', 'listempty', 'wide', 'noinstall', 'savefail', 'own', 'ownconfirm', 'midflow', 'connected_own', 'connected_pending', 'connected_ownconfirm'].includes(start)) state.settings.github_token_set = false;
   if (start === 'midflow') s.flow = { state: 'pending', started: Date.now() + 14e3, expires: Date.now() + 15 * 60e3, id: mockFlowId() };
   if (start === 'ownconfirm') s.flow = { state: 'awaiting_confirmation', started: Date.now(), expires: Date.now() + 15 * 60e3, id: mockFlowId(), candidate: true };
+  // Connected, own app clicked, reloaded mid-flow: the flow is still this
+  // session's and the old connection stays active until the confirm.
+  if (start === 'connected_pending') s.flow = { state: 'pending', started: Date.now() + 14e3, expires: Date.now() + 15 * 60e3, id: mockFlowId(), candidate: true };
+  if (start === 'connected_ownconfirm') s.flow = { state: 'awaiting_confirmation', started: Date.now(), expires: Date.now() + 15 * 60e3, id: mockFlowId(), candidate: true };
   if (start === 'pending' || start === 'confirm') s.flow = { state: start === 'confirm' ? 'awaiting_confirmation' : 'pending', started: Date.now(), expires: Date.now() + 15 * 60e3, id: mockFlowId() };
   return s;
 })();
@@ -2485,26 +2668,21 @@ export async function handle(method, path, body, mode) {
   if (!state.authed) throw new ApiError(401, 'unauthorized', 'Sign in to continue.');
   if (route === 'GET /api/ui/me') return me();
   if (mode === 'error') throw new ApiError(500, 'internal', 'Mock error: the server could not load this data.');
+  const now = Date.now();
+  const period = route === 'GET /api/ui/overview' && overviewPeriod(q, now);
   if (WAITING_MODES.includes(mode)) {
     useFixture(mode);
     if (route === 'GET /api/ui/runner-labels') return runnerLabels(q, mode, true);
     if (route === 'GET /api/ui/overview') {
       const only = repoFilter(q);
-      const w = overviewWindowOf(q);
-      const now = Date.now();
-      const base = waitingOverview(sampleWindow(w), now, only, runnerFilter(q));
-      const trend = waitingTrend(OVERVIEW_WIN[w] * S, now, only);
-      // Past 7 days the job tiles follow the trend: the same fleet jobs,
-      // minutes in proportion (the fixture's tiles stand for 7 days).
-      const jobs = trend.length ? scaleJobs(base.jobs, trend.reduce((a, d) => a + d.n, 0)) : base.jobs;
-      return withBurst({ ...markStale(base), jobs, window: w, sample_window: sampleWindow(w), windows: offeredWindows(null, 0),
-        history_start: waitingHistoryStart(now), queue_trend: trend,
+      const history = overviewJobs(null, period, now, only, waitingJobs(now));
+      const base = waitingOverview(period.win, now, only, runnerFilter(q), period, history);
+      return withBurst({ ...markStale(base), live_runners: liveRunners(q, mode, true), sample_window: sampleWindow(period.win), windows: offeredWindows(null, 0),
         ...(only ? { repos: [...only].sort(), fleet_wide: OVERVIEW_FLEET_WIDE.filter(f => !base.runner_scope || !OVERVIEW_RUNNER_SCOPED.test(f)) } : {}) },
-      () => waitingOverview(sampleWindow(w), now).waiting, () => waitingOverview(sampleWindow(w), now).live.waiting_earlier_read);
+      () => waitingOverview('1h', now).waiting, () => waitingOverview('1h', now).live.waiting_earlier_read);
     }
     if (route === 'GET /api/ui/machines') return waitingMachines(Date.now(), repoFilter(q), q.get('no_agent') === '1' ? runnerFilter(q) : null);
     if (route === 'GET /api/ui/capacity' && mode === NO_AGENT_MODE) return capacityNoAgent(capacity(q, mode), waitingNoAgent());
-    if (route === 'GET /api/ui/jobs' && (mode === PAUSED_MODE || mode === FINISHED_MODE || mode === BACKLOG_MODE || mode === ROTATION_MODE || mode === QUEUE_STALE_MODE || mode === QUEUE_PENDING_MODE || mode === QUEUE_UNREAD_MODE)) return waitingJobs(q, repoFilter(q));
     const wm = p.match(/^\/api\/ui\/machines\/([^/]+)$/);
     const detail = wm && method === 'GET' ? waitingMachineDetail(decodeURIComponent(wm[1]), Date.now()) : undefined;
     if (detail) {
@@ -2524,12 +2702,12 @@ export async function handle(method, path, body, mode) {
   if (fleet !== undefined) return fleet;
 
   if (route === 'GET /api/ui/overview') {
-    const d = overview(q, mode);
-    return withBurst(d, () => {
-      const all = new URLSearchParams(q);
-      for (const k of ['repos', 'runner_labels', 'runner_groups']) all.delete(k);
-      return overview(all, mode).waiting;
-    });
+    const d = overview(q, mode, now, period);
+    if (SCENARIO === 'scalerbudget' || SCENARIO === 'scalerrecovered') {
+      d.scaler_alerts = scalerStatus(state.cur.scaler, SCENARIO, state.cur.vm_limit, now).alerts;
+    }
+    d.live_runners = liveRunners(q, mode, false);
+    return withBurst(d, () => waitingPicture(scenarioData(mode), now).waiting);
   }
   if (route === 'GET /api/ui/machines') return machinesList(q, mode);
   if (route === 'GET /api/ui/runner-labels') return runnerLabels(q, mode);
@@ -2570,6 +2748,7 @@ export async function handle(method, path, body, mode) {
   if (route === 'GET /api/ui/settings') return getSettings();
   const refuse = (status, code, msg) => { throw new ApiError(status, code, msg); };
   if (route === 'GET /api/ui/scaler') return scalerStatus(state.cur.scaler || scalerSettings(''), SCENARIO, state.cur.vm_limit || scalerLimit(''), Date.now(), refuse);
+  if (p.startsWith('/api/ui/alarms')) return alarms(method, p, body, SCENARIO, refuse);
   if (p.startsWith('/api/ui/burst')) state.burst ||= burstScene(SCENARIO, Date.now());
   if (route === 'GET /api/ui/burst') {
     if (SCENARIO === 'burstfail') throw new ApiError(500, 'internal', 'internal error');

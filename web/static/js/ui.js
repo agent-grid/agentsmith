@@ -1,6 +1,7 @@
 // Shared view pieces: page header, window picker, cards, tables, states.
 import { h, na, ago, fmtDur, elapsed, ghLink, isGitHubURL, shortSHA, fmtAgo, isNum } from './dom.js';
-import { jobPill, ranOnWord, unknownRunner, icon, unconfirmedCell } from './status.js';
+import { jobPill, ranOnWord, unknownRunner, icon, unconfirmedCell, WAITING } from './status.js';
+import { clockOrStamp } from './clock.js';
 import { api } from './api.js';
 import { osIcon, osOf } from './icons/platform.js';
 import * as kit from './kit/index.js';
@@ -17,14 +18,14 @@ export function windowOf(ctx, def = '24h', windows = WINDOWS) {
 // the server keeps samples for 7 days.
 export const SAMPLE_WINDOWS = ['1h', '24h', '7d'];
 
-export function windowPicker(ctx, current, windows = WINDOWS) {
+export function windowPicker(ctx, current, windows = WINDOWS, pick = w => ctx.setQuery({ window: w })) {
   return h('div', { class: 'seg', role: 'group', 'aria-label': 'Time window' },
     windows.map(w => h('button', {
       type: 'button',
       class: w === current ? 'on' : null,
       'aria-pressed': w === current ? 'true' : 'false',
       'data-key': `window:${w}`,
-      onclick: () => ctx.setQuery({ window: w }),
+      onclick: () => pick(w),
     }, w)));
 }
 
@@ -164,7 +165,7 @@ export function table(cols, rows, { onRow, rowHref, rowClass, rowKey, cls } = {}
   return h('div', { class: 'table-wrap' }, h('table', { class: ['t', cls || null] }, thead, tbody));
 }
 
-export const QUEUE_HELP = 'Queue time: time from GitHub creating the job to a runner starting it. A job cancelled while waiting counts its wait up to the cancel. Any other finished job that never got a runner has no queue time.';
+export const QUEUE_HELP = 'Queue time: time from GitHub creating the job to a runner starting it. A job cancelled while waiting counts its wait up to the cancel. Any other finished job that never got a runner has no queue time. A job that still waits shows its wait when GitHub was last read for it. The time before an approval or its concurrency group let a job go is left out.';
 
 export function durCell(job) {
   if ((job.unconfirmed || job.probably_finished_at) && job.status !== 'completed') return unconfirmedCell(job);
@@ -176,12 +177,15 @@ export function durCell(job) {
 
 // How long an open job had waited when GitHub was last read for it; to now when
 // the row does not say when that was.
-export const waitedSoFar = job => (job.confirmed_at ? Math.max(0, (Date.parse(job.confirmed_at) - Date.parse(job.created_at)) / 1000) : elapsed(job.created_at));
+export const waitedSoFar = job => (job.confirmed_at ? Math.max(0, (Date.parse(job.confirmed_at) - Date.parse(job.released_at || job.created_at)) / 1000) : elapsed(job.released_at || job.created_at));
+
+// The tooltip of that wait.
+export const waitedTitle = job => (job.confirmed_at ? `Waited when GitHub was last read for this job, ${clockOrStamp(job.confirmed_at)}` : 'Waiting so far');
 
 export function queueCell(job) {
-  if (job.unconfirmed && job.status !== 'completed' && job.status !== 'in_progress') return unconfirmedCell(job);
-  if (job.status === 'queued' || job.status === 'waiting' || job.status === 'pending') {
-    return h('span', { class: 'muted', title: 'waiting so far' }, fmtDur(waitedSoFar(job)) + ' …');
+  if (job.unconfirmed && WAITING.has(job.status)) return unconfirmedCell(job);
+  if (WAITING.has(job.status)) {
+    return h('span', { class: 'muted', title: waitedTitle(job) }, fmtDur(waitedSoFar(job)));
   }
   return isNum(job.queue_s) ? fmtDur(job.queue_s) : na();
 }

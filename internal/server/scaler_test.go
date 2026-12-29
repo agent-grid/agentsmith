@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/github"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
@@ -31,19 +33,34 @@ type scalerFixture struct {
 	jobs   int64
 	uptime time.Duration // as the agents say; 0: they do not
 	cred   string        // what the runner lists were read with
+	drain  map[int]*api.DrainReport
+	// second is another runner of build-1, "build-1-b", as GitHub and its agent
+	// have it; nil: there is none.
+	second *store.RunnerState
+	listed int64 // the id under which GitHub lists second: 0 for its own, -1 for not at all
+	// repoRunners: they are registered at acme/web itself, not at acme.
+	repoRunners bool
+	// noAccess: their group allows no watched repository.
+	noAccess bool
+	// managed: AgentSmith registered them, and the agents report this label.
+	managed string
 }
+
+const secondID = 201
 
 func newScalerFixture(t *testing.T) *scalerFixture {
 	t.Helper()
-	return newScalerFixtureOn(t, newTestEnv(t), 2)
+	e := newTestEnv(t)
+	e.freezeAtNoon()
+	return newScalerFixtureOn(t, e, 2)
 }
 
 // buildN is the host name of machine i.
 func buildN(i int) string { return fmt.Sprintf("build-%d", i+1) }
 
+// newScalerFixtureOn needs the clock of e stopped (freezeAtNoon).
 func newScalerFixtureOn(t *testing.T, e *testEnv, n int) *scalerFixture {
 	t.Helper()
-	e.freeze()
 	e.watch("acme/web")
 	e.login()
 	f := &scalerFixture{t: t, e: e, cred: budgetKey("asa_TESTPOLL"), id: make([]string, n), token: make([]string, n), up: make([]bool, n),
@@ -72,7 +89,7 @@ func newScalerFixtureOn(t *testing.T, e *testEnv, n int) *scalerFixture {
 }
 
 // prices are per hour; below 0 none is known. They are small: hours that are not
-// recorded count from midnight, whenever the test runs.
+// recorded count from midnight, and the fixtures start at noon.
 func (f *scalerFixture) prices(usd ...float64) {
 	f.t.Helper()
 	rows := []api.VMPrice{}
@@ -137,8 +154,15 @@ func (f *scalerFixture) beat() {
 		h := testHost(buildN(i))
 		h.OS, h.Arch = "linux", "amd64"
 		h.UptimeS = uint64(f.uptime / time.Second)
-		r := api.RunnerState{RootHash: strings.Repeat("abcdef0123456789"[i:i+1], 12), Name: buildN(i) + "-a", GitHubRunnerID: int64(101 + i), Scope: "acme", Listener: !f.down[i], Busy: f.agent[i]}
-		if code, out := f.e.heartbeat(f.token[i], api.Heartbeat{SentAt: f.e.now().Add(-f.ahead), Host: h, RunnersOK: true, Runners: []api.RunnerState{r}}); code != http.StatusOK {
+		r := api.RunnerState{RootHash: strings.Repeat("abcdef0123456789"[i:i+1], 12), Name: buildN(i) + "-a", GitHubRunnerID: int64(101 + i), Scope: f.scope(), Listener: !f.down[i], Busy: f.agent[i]}
+		if f.managed != "" {
+			r.Managed, r.Labels = true, []string{f.managed}
+		}
+		runners := []api.RunnerState{r}
+		if f.second != nil && i == 0 {
+			runners = append(runners, api.RunnerState{RootHash: "fedcba987654", Name: "build-1-b", GitHubRunnerID: secondID, Scope: f.scope(), Listener: f.second.Online, Busy: f.second.Busy})
+		}
+		if code, out := f.e.heartbeat(f.token[i], api.Heartbeat{SentAt: f.e.now().Add(-f.ahead), Host: h, RunnersOK: true, Runners: runners, Drain: f.drain[i]}); code != http.StatusOK {
 			f.t.Fatalf("heartbeat: %d %s", code, out)
 		}
 	}
@@ -146,18 +170,20 @@ func (f *scalerFixture) beat() {
 
 func (f *scalerFixture) sync() {
 	f.t.Helper()
-	now := f.e.now()
-	f.status(func(g *api.GitHubStatus) { *g = api.GitHubStatus{Configured: true, LastSuccessAt: &now} })
-	// What a full sync notes of the queue, with a fast read beside it: every
-	// list, and the runs it read.
-	if err := f.e.st.SaveQueueLists(f.t.Context(), now, true, []string{"acme/web"}, nil); err != nil {
+	ctx, now := f.t.Context(), f.e.now()
+	if err := f.e.st.PutState(ctx, "github_status", api.GitHubStatus{Configured: true, LastSuccessAt: &now}); err != nil {
+		f.t.Fatal(err)
+	}
+	// Both reads reach the same lists and runs at the same instant. Write
+	// that result once; the full-read flag also clears NeverSynced.
+	if err := f.e.st.SaveQueueLists(ctx, now, true, []string{"acme/web"}, nil); err != nil {
 		f.t.Fatal(err)
 	}
 	f.exec(`UPDATE runs SET jobs_read_at = ? WHERE jobs_synced_updated_at = updated_at`, now.Unix())
-	if _, err := f.e.st.DB.Exec(`UPDATE jobs SET synced_at = ? WHERE status <> 'completed'`, now.Unix()); err != nil {
+	f.exec(`UPDATE jobs SET synced_at = ? WHERE status <> 'completed'`, now.Unix())
+	if err := f.e.st.SaveQueueRead(ctx, api.QueueRead{ReadAt: &now}); err != nil {
 		f.t.Fatal(err)
 	}
-	f.queueRead(now)
 	f.groups(now)
 }
 
@@ -186,13 +212,50 @@ func (f *scalerFixture) queueState(q api.QueueRead) {
 	f.exec(`UPDATE runs SET jobs_read_at = MAX(COALESCE(jobs_read_at, 0), ?) WHERE jobs_synced_updated_at = updated_at`, q.ReadAt.Unix())
 }
 
+// scope is where the runners are registered.
+func (f *scalerFixture) scope() string {
+	if f.repoRunners {
+		return "acme/web"
+	}
+	return "acme"
+}
+
 func (f *scalerFixture) groups(at time.Time) {
 	f.t.Helper()
+	if f.repoRunners {
+		list := []github.Runner{}
+		for i, n := range f.names {
+			if n == "" {
+				continue
+			}
+			r := github.Runner{ID: int64(101 + i), Name: n, OS: "Linux", Status: map[bool]string{false: "offline", true: "online"}[f.runner[i].Online], Busy: f.runner[i].Busy}
+			for _, l := range f.labels[i] {
+				r.Labels = append(r.Labels, struct {
+					Name string `json:"name"`
+				}{l})
+			}
+			list = append(list, r)
+		}
+		f.exec(`DELETE FROM github_runner_groups`) // from before repoRunners was set
+		if err := f.e.st.SaveGitHubRunners(f.t.Context(), "acme/web", list, at); err != nil {
+			f.t.Fatal(err)
+		}
+		if err := f.e.st.PutState(f.t.Context(), runnerPollStatusKey+"acme/web", runnerPollStatus{CheckedAt: at}); err != nil {
+			f.t.Fatal(err)
+		}
+		return
+	}
 	g := store.RunnerGroup{ID: 7, Name: "ci", Repos: []string{"acme/web"}, Members: map[int64][]string{}, Names: map[int64]string{}, States: map[int64]store.RunnerState{}}
+	if f.noAccess {
+		g.Repos = []string{}
+	}
 	for i, n := range f.names {
 		if id := int64(101 + i); n != "" {
 			g.Members[id], g.Names[id], g.States[id] = f.labels[i], n, f.runner[i]
 		}
+	}
+	if id := cmp.Or(f.listed, secondID); f.second != nil && id > 0 {
+		g.Members[id], g.Names[id], g.States[id] = f.labels[0], "build-1-b", *f.second
 	}
 	if _, err := f.e.st.DB.Exec(`DELETE FROM github_runner_groups`); err != nil {
 		f.t.Fatal(err)
@@ -300,17 +363,17 @@ func TestScalerStartsOnceForAWaitingJob(t *testing.T) {
 	for range 5 {
 		f.minute()
 	}
-	f.wantRows("start 1", "start 2")
-	if n := strings.Count(logs.String(), "msg=scaler"); n != 2 {
+	f.wantRows("start 1")
+	if n := strings.Count(logs.String(), "msg=scaler"); n != 1 {
 		t.Errorf("%d log lines, want one per decision:\n%s", n, logs)
 	}
 	st := f.read()
-	a := st.Actions[1]
+	a := st.Actions[0]
 	if a.Kind != "dry_run" || *a.WaitedS < 121 || !slices.Equal(a.Demand, []string{"1"}) || !slices.Equal(a.Takes, []string{"1"}) || id != 1 ||
-		a.Requires != "acme/web: linux, self-hosted, size-s" || *a.USDPerHour != 0.01 || len(a.Steps) != 2 || a.Steps[1].Machines != 2 || *a.Steps[0].WaitS != 40 {
+		a.Requires != "acme/web: linux, self-hosted, size-s" || *a.USDPerHour != 0.01 || len(a.Steps) != 2 || a.Steps[1].Machines != 1 || *a.Steps[0].WaitS != 40 {
 		t.Errorf("row %+v", a)
 	}
-	if st.On != 2 || st.Machines[0].State != "would_start" || st.Machines[0].Region != "north" || st.Machines[0].Name == "" || st.TagChecked || st.USDLimit != 100 {
+	if st.On != 1 || st.Machines[0].State != "would_start" || st.Machines[0].Region != "north" || st.Machines[0].Name == "" || st.TagChecked || st.USDLimit != 100 {
 		t.Errorf("status %+v", st)
 	}
 	// A dry run never says that a machine was turned on.
@@ -360,7 +423,7 @@ func TestScalerNeedsAFreshRead(t *testing.T) {
 		} else if st.QueueReadAt == nil || st.QueueAgeS == nil {
 			t.Errorf("%s: read at %v, age %v", name, st.QueueReadAt, st.QueueAgeS)
 		}
-		f.wantRows("start 1 jobs_stale", "start 2 jobs_stale") // once
+		f.wantRows("start 1 jobs_stale") // once
 	}
 	// The last sync did not read this job, only one before: no demand.
 	f.e.advance(time.Minute)
@@ -369,9 +432,9 @@ func TestScalerNeedsAFreshRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.sample()
-	f.wantRows("start 1 jobs_stale", "start 2 jobs_stale")
+	f.wantRows("start 1 jobs_stale")
 	f.minute()
-	f.wantRows("start 1 jobs_stale", "start 2 jobs_stale", "start 1", "start 2")
+	f.wantRows("start 1 jobs_stale", "start 1")
 }
 
 func TestScalerStops(t *testing.T) {
@@ -421,6 +484,7 @@ func TestScalerCoversWhatJobsAskedFor(t *testing.T) {
 		}, []string{"stop 2 history_unknown", "stop 1 history_unknown"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			f := newScalerFixture(t)
 			f.labels = [][]string{append(slices.Clone(sizeS), "only-1"), append(slices.Clone(sizeS), "only-2")}
 			c.jobs(f)
@@ -479,6 +543,7 @@ func TestScalerCantRead(t *testing.T) {
 		{"agent silent, runner not listed", "power_unknown", "", func(f *scalerFixture) { f.up[0], f.names[0] = false, "" }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			f := newScalerFixture(t)
 			f.agent[1], f.runner[1].Busy = true, true
 			c.do(f)
@@ -527,7 +592,7 @@ func TestScalerOffNeedsAListAfterTheLastHeartbeat(t *testing.T) {
 	f.sample()
 	f.wantRows("start 1 power_unknown", "start 2 power_unknown")
 	f.minute()
-	if got := f.rows(); !slices.Equal(got[2:], []string{"start 1", "start 2"}) {
+	if got := f.rows(); !slices.Equal(got[2:], []string{"start 1"}) {
 		t.Errorf("%q", got)
 	}
 }
@@ -602,6 +667,10 @@ func TestScalerRestart(t *testing.T) {
 	f.minute()
 	f.job("queued", "", time.Hour)
 	f.minute()
+	before, err := f.e.st.ScalerActions(t.Context(), 10)
+	if err != nil || len(before) != 1 || !slices.Equal(before[0].Takes, []string{"1"}) {
+		t.Fatalf("expected one assigned start before restart, got %+v, %v", before, err)
+	}
 	now := f.e.srv.Now
 	srv, err := New(f.e.srv.Cfg, f.e.st, f.e.srv.Log)
 	if err != nil {
@@ -613,8 +682,8 @@ func TestScalerRestart(t *testing.T) {
 	f.sync()
 	f.sample()
 	rows, err := f.e.st.ScalerActions(t.Context(), 10)
-	if err != nil || len(rows) != 2 {
-		t.Errorf("%d rows after a restart, want 2: %v", len(rows), err)
+	if err != nil || len(rows) != 1 || rows[0].ID != before[0].ID || !slices.Equal(rows[0].Takes, before[0].Takes) || rows[0].EndedAt != nil {
+		t.Errorf("expected the original start to stay open after restart, got %+v, %v", rows, err)
 	}
 }
 
@@ -628,7 +697,7 @@ func TestScalerClockSetBack(t *testing.T) {
 	f.e.advance(48 * time.Hour)
 	id := f.job("queued", "", time.Hour)
 	f.minute()
-	f.wantRows("start 1", "start 2")
+	f.wantRows("start 1")
 	f.e.advance(-48 * time.Hour)
 	logs := f.e.captureLogs()
 	f.minute()
@@ -643,7 +712,7 @@ func TestScalerClockSetBack(t *testing.T) {
 	for range 12 {
 		f.minute()
 	}
-	f.wantRows("start 1 done", "start 2 done")
+	f.wantRows("start 1 done")
 
 	f = newScalerFixture(t)
 	f.agent[1], f.runner[1].Busy = true, true
@@ -681,7 +750,7 @@ func TestScalerTwoAtOnce(t *testing.T) {
 		wg.Go(func() { f.e.srv.scale(t.Context(), f.e.now(), p, set) })
 	}
 	wg.Wait()
-	f.wantRows("start 1", "start 2")
+	f.wantRows("start 1")
 
 	var last scalerLast
 	prev, err := f.e.st.ScalerState(t.Context(), &last)
@@ -696,8 +765,8 @@ func TestScalerTwoAtOnce(t *testing.T) {
 		t.Errorf("the second one: %v", err)
 	}
 	rows, _ := f.e.st.ScalerActions(t.Context(), 10)
-	if len(rows) != 3 {
-		t.Errorf("%d rows, want 3", len(rows))
+	if len(rows) != 2 {
+		t.Errorf("%d rows, want 2", len(rows))
 	}
 }
 
@@ -716,7 +785,7 @@ func TestScalerOffDecidesNothing(t *testing.T) {
 }
 
 // The agent is back a few polls before GitHub's list says so. The start still
-// covers its job; so does a machine that someone else turned on.
+// covers its job. A machine turned on without an assignment does not.
 func TestScalerListLagsBehindTheAgent(t *testing.T) {
 	f := newScalerFixture(t)
 	f.set(func(s *api.ScalerSettings) { s.Step = 1 })
@@ -737,7 +806,7 @@ func TestScalerListLagsBehindTheAgent(t *testing.T) {
 	for range 3 { // too late
 		f.minute()
 	}
-	f.wantRows("start 1 on", "start 2", "stop 1") // idle for long, and no work reaches it
+	f.wantRows("start 1 failed", "start 2") // no runner came back before the deadline
 
 	// Turned on by hand long after its row, and its runner does not come up.
 	f = newScalerFixture(t)
@@ -757,7 +826,7 @@ func TestScalerListLagsBehindTheAgent(t *testing.T) {
 	for range 2 {
 		f.minute()
 	}
-	f.wantRows("start 1 on", "start 2", "stop 1 busy_unknown no_listener")
+	f.wantRows("start 1 failed", "start 2", "stop 1 busy_unknown no_listener")
 
 	f = newScalerFixture(t)
 	f.off(0)
@@ -773,7 +842,7 @@ func TestScalerListLagsBehindTheAgent(t *testing.T) {
 	f.sync()
 	f.groups(read)
 	f.sample()
-	f.wantRows()
+	f.wantRows("start 2")
 }
 
 // A job this sync did not read again causes no start, keeps the start it caused
@@ -796,7 +865,7 @@ func TestScalerJobNotReadAgain(t *testing.T) {
 		notRead()
 	}
 	f.minute()
-	f.wantRows("start 1", "start 2 done") // the second would have had nothing to do
+	f.wantRows("start 1") // one job, one machine
 
 	f = newScalerFixture(t)
 	f.job("queued", "", 0)

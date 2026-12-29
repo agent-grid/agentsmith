@@ -467,14 +467,20 @@ func (s *Server) newGitHubClient(cred pollCredential, onRequest func(int)) (*git
 
 // newFastClient is the client of the fast queue read (configureFastBudget).
 func (s *Server) newFastClient(cred pollCredential, onRequest func(int)) (*github.Client, error) {
+	return s.fastClientKeeping(cred, onRequest, 0)
+}
+
+// A shared stop can take many pages. Leave the queue reader a reserve in
+// both counters, checked under the existing budget lock on every request.
+func (s *Server) fastClientKeeping(cred pollCredential, onRequest func(int), keep int) (*github.Client, error) {
 	client, err := s.newBudgetClient(cred, false, nil)
 	if err != nil {
 		return nil, err
 	}
 	s.configureFastBudget(client, cred.BudgetKey, func(ctx context.Context) (int, error) {
 		limit, err := s.hourlyLimit(ctx, cred)
-		return cred.queueLimit(limit), err
-	}, cred.queueFloor(), onRequest)
+		return max(0, cred.queueLimit(limit)-keep), err
+	}, cred.queueFloor()+keep, onRequest)
 	return client, nil
 }
 

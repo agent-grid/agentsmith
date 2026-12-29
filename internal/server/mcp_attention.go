@@ -30,7 +30,8 @@ import (
 const (
 	attnOfflineAfter     = 2 * time.Minute
 	attnRunnerOffline    = 5 * time.Minute
-	attnQueueP95         = 120.0 // seconds
+	attnSilent           = 24 * time.Hour // the alarms about the machine aren't repeated any more
+	attnQueueP95         = 120.0          // seconds
 	attnQueueFactor      = 2.0
 	attnQueueMinJobs     = 10
 	attnQueueWaitWarn    = 10 * time.Minute // a wait above it is an item: warning
@@ -79,12 +80,40 @@ func machineNext(id string) mcp.Next {
 	return mcp.Next{Tool: "get_machine", Args: map[string]string{"machine": id}}
 }
 
-// attention evaluates every kind.
+// attention is attentionAll as an answer holds it: the worst attnMaxItems.
 func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
+	out, err := s.attentionAll(ctx)
+	out.Items = out.Items[:min(len(out.Items), attnMaxItems)]
+	return out, err
+}
+
+type unjudgedKey struct{}
+
+// unjudged notes what an evaluation under ctx could not tell (mcp.Unjudged).
+// Whatever makes an alert that a person hears of (alarmRules) calls it where the
+// alert would be left out for want of data, so that nobody takes it for over.
+func unjudged(ctx context.Context, code, subject string) {
+	if out, ok := ctx.Value(unjudgedKey{}).(*[]mcp.Unjudged); ok {
+		*out = append(*out, mcp.Unjudged{Code: code, Subject: subject})
+	}
+}
+
+// stillShows notes that the newest reading shows the problem, though the alert
+// needs more of them. It is no proof that the problem is over.
+func stillShows(ctx context.Context, code, subject string) {
+	if out, ok := ctx.Value(unjudgedKey{}).(*[]mcp.Unjudged); ok {
+		*out = append(*out, mcp.Unjudged{Code: code, Subject: subject, Still: true})
+	}
+}
+
+// attentionAll evaluates every kind.
+func (s *Server) attentionAll(ctx context.Context) (mcp.Attention, error) {
 	// Its per-machine samples and machineAlerts' are one read (issue #189).
 	ctx = withRequestMemo(ctx)
 	now := s.requestNow(ctx)
-	out := mcp.Attention{AsOf: mcp.Time(now.Truncate(time.Second)), Items: []mcp.AttentionItem{}, Checked: []mcp.Checked{}}
+	out := mcp.Attention{AsOf: mcp.Time(now.Truncate(time.Second)), Items: []mcp.AttentionItem{}, Checked: []mcp.Checked{}, Machines: map[string]bool{}, Silent: map[string]bool{}}
+	var unknown []mcp.Unjudged
+	ctx = context.WithValue(ctx, unjudgedKey{}, &unknown)
 	machines, err := s.mcpMachines(ctx)
 	if err != nil {
 		return out, err
@@ -107,6 +136,13 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 
 	for _, mm := range machines {
 		m := mm.m
+		out.Machines[m.ID] = m.Stopped != nil
+		if heard := m.LastSeenAt; heard != nil {
+			if r := m.Agent.Rejected; r != nil && r.LastAt.After(*heard) {
+				heard = &r.LastAt // it calls, and is refused
+			}
+			out.Silent[m.ID] = now.Sub(*heard) >= attnSilent
+		}
 		ref := &mcp.MachineRef{ID: m.ID, Name: mcp.Clean(m.DisplayName)}
 		for _, k := range []string{mcp.KindMachineOffline, mcp.KindRunnerFailing, mcp.KindAgentBehind, mcp.KindDiskFull} {
 			fresh(k, m.LastSeenAt)
@@ -154,6 +190,11 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 			case online && !r.Listener && down && now.Sub(since) >= attnRunnerOffline:
 				sev, summary, at = mcp.SeverityWarning, fmt.Sprintf("A managed runner on machine %s has been offline for %s.", m.ID, humanDur(now.Sub(since))), &since
 			default:
+				// An agent that started anew doesn't know yet that the runner fails.
+				// While the machine is drained nobody starts it.
+				if !r.Listener && !drainHolds(m.Drain) {
+					unjudged(ctx, mcp.KindRunnerFailing, mcp.KindRunnerFailing+":"+m.ID+":"+r.RootHash)
+				}
 				continue
 			}
 			add(mcp.AttentionItem{ID: mcp.KindRunnerFailing + ":" + m.ID + ":" + r.RootHash, Kind: mcp.KindRunnerFailing, Severity: sev,
@@ -219,7 +260,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 		return out, err
 	}
 	burstSaid := false // github_sync_stale says that no on-demand VM starts
-	out.JobsFrozenSince, out.OpenJobs = status.JobsFrozenSince(), mcpOpenJobs(status, now)
+	out.JobsFrozenSince, out.OpenJobs = status.JobsFrozenSince(), mcpOpenJobs(status, now, now)
 	settings, err := s.Store.Settings(ctx)
 	if err != nil {
 		return out, err
@@ -233,6 +274,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 	}
 	// A credential removed after a sync leaves the job data frozen; without
 	// any sync yet, GitHub is simply not set up.
+	syncSaid := false
 	if (cred.Source != api.SourceNone || status.LastSuccessAt != nil) && len(store.CanonicalJobRepos(settings.WatchedRepos)) > 0 {
 		code := ""
 		if status.LastError != "" {
@@ -243,6 +285,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 		}
 		// The rule jobs_frozen_since follows, so a frozen reply has its item.
 		if status.Stale || code == mcp.SyncErrRateLimited || code == mcp.SyncErrPermission || code == mcp.SyncErrAuth {
+			syncSaid = true
 			ev := mcp.Evidence{SyncError: code, PauseReason: status.PauseReason}
 			summary := "GitHub has not been polled successfully yet; job numbers are empty or stale."
 			if status.LastSuccessAt != nil {
@@ -278,8 +321,17 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 	if status.Queue != nil {
 		fresh(mcp.KindQueueReadStale, status.Queue.ReadAt)
 		fresh(mcp.KindRunUnread, status.Queue.ReadAt)
-		// While the read is stale or fails that item says it, and every run is unread.
-		if status.Queue.RunsUnread > 0 && !s.Cfg.Demo && !store.QueueStale(status.Queue, now) && queueReadStale(status, now) == nil {
+		fresh(mcp.KindQueueIncomplete, status.Queue.ReadAt)
+		said := false // by run_unread
+		// While the read is stale or paused that item says it, and every run is
+		// unread. While it fails, the runs are named too: GitHub may fail to give
+		// just their jobs, and the item for the read does not say which (#673).
+		// That a login's reads get too old before each next one is no such reason:
+		// an item that went away with it would come back as new in every cycle.
+		stale := queueReadStale(status, now)
+		overdue := stale != nil && stale.Severity != mcp.SeverityInfo
+		failing := status.Queue.Failed && status.Queue.PauseReason == "" && !status.Queue.NeverSynced
+		if status.Queue.RunsUnread > 0 && !s.Cfg.Demo && (failing || status.Queue.ReadAt != nil && !status.Queue.NeverSynced && !overdue) {
 			unread, err := s.Store.UnreadRuns(ctx)
 			if err != nil {
 				return out, err
@@ -287,7 +339,13 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 			for _, r := range unread[:min(len(unread), attnRunsUnread)] {
 				if now.Sub(r.Since) >= attnRunUnreadAfter {
 					add(runUnread(r, now))
+					said = true
 				}
+			}
+		}
+		if !syncSaid && !overdue && !said && !s.Cfg.Demo && len(settings.WatchedRepos) > 0 {
+			if it := queueIncomplete(status.Queue, settings.Burst, now); it != nil {
+				add(*it)
 			}
 		}
 	}
@@ -301,6 +359,8 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 		fresh(mcp.KindGitHubTokenSource, &now)
 		if src.Error != "" {
 			add(mcpTokenSource(src, now))
+		} else if !src.InUse { // the server started, and has not asked for a token yet
+			unjudged(ctx, mcp.KindGitHubTokenSource, "")
 		}
 	}
 
@@ -334,7 +394,10 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 	step(ctx, "attn_exposure")
 	// queue_rising
 	fresh(mcp.KindQueueRising, status.LastSuccessAt)
-	if err := s.attentionQueue(ctx, now, status, add); err != nil {
+	// Without a credential or a watched repository nobody is meant to read GitHub.
+	read := cred.Source != api.SourceNone && len(settings.WatchedRepos) > 0
+	github := func(it mcp.AttentionItem) { it.Ended = !read; add(it) }
+	if err := s.attentionQueue(ctx, now, status, settings.WatchedRepos, github); err != nil {
 		return out, err
 	}
 	step(ctx, "attn_queue")
@@ -350,6 +413,9 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 		load, peak := p.LoadPct, p.PeakHourUtilizationPct
 		over := load != nil && *load > attnLoadWarn
 		peakOver := peak != nil && *peak > attnPeakWarn
+		if read && p.Machines > 0 && (load == nil || status.Stale) {
+			unjudged(ctx, mcp.KindLoadHigh, mcp.KindLoadHigh+":"+shortHash(p.Name))
+		}
 		if !over && !peakOver {
 			continue
 		}
@@ -371,7 +437,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 		case "fleet", "darwin", "linux":
 			label = "The " + p.Name + " pool"
 		}
-		add(mcp.AttentionItem{ID: mcp.KindLoadHigh + ":" + shortHash(p.Name), Kind: mcp.KindLoadHigh, Severity: sev,
+		github(mcp.AttentionItem{ID: mcp.KindLoadHigh + ":" + shortHash(p.Name), Kind: mcp.KindLoadHigh, Severity: sev,
 			Subject:  mcp.Subject{Pool: poolName},
 			Summary:  fmt.Sprintf("%s has %s.", label, strings.Join(parts, " and ")),
 			Evidence: mcp.Evidence{LoadPct: mcp.PctPtr(load), PeakHourPct: mcp.PctPtr(peak), RunnersAffected: p.Machines},
@@ -394,10 +460,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 			cmp.Compare(a.ID, b.ID),
 		)
 	})
-	if len(out.Items) > attnMaxItems {
-		out.Items = out.Items[:attnMaxItems]
-	}
-	out.OK = len(out.Items) == 0
+	out.OK, out.Unjudged = len(out.Items) == 0, unknown
 	for _, k := range mcp.AttentionKinds {
 		out.Checked = append(out.Checked, *checked[k])
 	}
@@ -422,7 +485,7 @@ func compareSince(a, b *mcp.Time) int {
 // and one critical item per repo and label set with a job waiting more than
 // 10 minutes: now, or, while GitHub sync is stale, among the jobs last known
 // to wait, which the item says with their time.
-func (s *Server) attentionQueue(ctx context.Context, now time.Time, status api.GitHubStatus, add func(mcp.AttentionItem)) error {
+func (s *Server) attentionQueue(ctx context.Context, now time.Time, status api.GitHubStatus, watched []string, add func(mcp.AttentionItem)) error {
 	records, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-25 * time.Hour), To: now})
 	if err != nil {
 		return err
@@ -472,27 +535,29 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, status api.G
 	}
 	waits := map[key]*wait{}
 	for _, q := range queued {
-		// A row the last sync did not read may have started long ago: not a
-		// stalled queue.
-		if (q.Unconfirmed && !q.LastKnown) || !provider.AsksSelfHosted(q.Labels, rules) || at.Sub(q.CreatedAt) <= attnQueueWaitWarn {
-			continue
-		}
-		// A wait over the limit counts only when the read it is measured to
-		// saw the job waiting (SPEC.md §3.1 "Queue read").
-		if status.Queue != nil && status.Queue.ReadAt != nil && !seenByQueueRead(q, *status.Queue.ReadAt) {
+		if !provider.AsksSelfHosted(q.Labels, rules) || at.Sub(q.WaitsSince()) <= attnQueueWaitWarn {
 			continue
 		}
 		labels := cleanLabels(q.Labels)
 		slices.Sort(labels)
 		k := key{strings.ToLower(q.Repo), strings.Join(labels, ",")}
+		// A row the last sync did not read may have started long ago: not a
+		// stalled queue. A wait over the limit counts only when the read it is
+		// measured to saw the job waiting (SPEC.md §3.1 "Queue read").
+		if q.Unconfirmed && !q.LastKnown || status.Queue != nil && status.Queue.ReadAt != nil && !seenByQueueRead(q, *status.Queue.ReadAt) {
+			if slices.ContainsFunc(watched, func(repo string) bool { return strings.EqualFold(repo, q.Repo) }) {
+				unjudged(ctx, mcp.KindQueueRising, queueWaitID(k.repo, k.labels))
+			}
+			continue
+		}
 		w := waits[k]
 		if w == nil {
-			w = &wait{oldest: q.CreatedAt, labels: labels, repo: mcp.Clean(q.Repo), group: routing.GroupKey(q.Repo, q.Labels)}
+			w = &wait{oldest: q.WaitsSince(), labels: labels, repo: mcp.Clean(q.Repo), group: routing.GroupKey(q.Repo, q.Labels)}
 			waits[k] = w
 		}
 		w.n++
-		if q.CreatedAt.Before(w.oldest) {
-			w.oldest = q.CreatedAt
+		if since := q.WaitsSince(); since.Before(w.oldest) {
+			w.oldest = since
 		}
 	}
 	if len(waits) == 0 {
@@ -522,13 +587,17 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, status api.G
 			summary = fmt.Sprintf("%d job(s) had waited more than 10 minutes for a self-hosted runner as of the last GitHub sync, %s ago; the longest %s by then. They may have started since: GitHub sync is not current.",
 				w.n, humanDur(now.Sub(at)), humanDur(at.Sub(w.oldest)))
 		}
-		add(mcp.AttentionItem{ID: mcp.KindQueueRising + ":wait:" + shortHash(k.repo+"|"+k.labels), Kind: mcp.KindQueueRising,
+		add(mcp.AttentionItem{ID: queueWaitID(k.repo, k.labels), Kind: mcp.KindQueueRising,
 			Severity: sev, Subject: mcp.Subject{Repo: w.repo, Labels: w.labels}, Since: mcp.TimePtr(&w.oldest),
 			Summary:  summary,
 			Evidence: ev,
 			Next:     mcp.Next{Tool: "list_jobs", Args: map[string]string{"repo": w.repo, "status": "queued"}}})
 	}
 	return nil
+}
+
+func queueWaitID(repo, labels string) string {
+	return mcp.KindQueueRising + ":wait:" + shortHash(repo+"|"+labels)
 }
 
 // shortHash is a stable 12-hex id part for a subject made of outside text,
@@ -732,6 +801,8 @@ func pauseSentence(source, reason string, until time.Time, remaining *int) strin
 const (
 	attnRunUnreadAfter = 15 * time.Minute
 	attnRunsUnread     = 5
+	// No read of the queue was complete for so long.
+	attnQueueIncompleteAfter = 15 * time.Minute
 )
 
 // runUnread is the run_unread item. No machine is stopped until the run is
@@ -746,10 +817,34 @@ func runUnread(r store.UnreadRun, now time.Time) mcp.AttentionItem {
 		Next:     mcp.Next{Tool: "fleet_summary", Args: map[string]string{}}}
 }
 
+// queueIncomplete is the item for reads that succeed and leave something out
+// each time. nil while queue_read_stale warns, which says more.
+func queueIncomplete(q *api.QueueRead, b api.BurstSettings, now time.Time) *mcp.AttentionItem {
+	if q.ReadAt == nil || q.IncompleteSince == nil || now.Sub(*q.IncompleteSince) < attnQueueIncompleteAfter {
+		return nil
+	}
+	// What the read left out, not how old it is by now: with a login's 120 s
+	// every read gets too old before the next one.
+	then := *q
+	then.Stale = false
+	why := cmp.Or(store.QueueHoldsStops(&then, *q.ReadAt), "the jobs of an open run, or a repository's list of open runs, were read too long ago")
+	it := mcp.AttentionItem{ID: mcp.KindQueueIncomplete, Kind: mcp.KindQueueIncomplete, Severity: mcp.SeverityWarning, Since: mcp.TimePtr(q.IncompleteSince),
+		Next: mcp.Next{Tool: "fleet_summary", Args: map[string]string{}}}
+	it.Summary = fmt.Sprintf("No fast read of the waiting jobs was complete for %s: %s. Jobs may wait that are not known, so no machine is stopped until a read is complete.", humanDur(now.Sub(*q.IncompleteSince)), why)
+	if b.Mode != api.BurstOff && len(b.Pools) > 0 {
+		kept := "are"
+		if b.Mode == api.BurstDryRun {
+			kept = "would be"
+		}
+		it.Summary += " On-demand VMs " + kept + " kept for them only until half of a daily limit is used."
+	}
+	return &it
+}
+
 // queueReadStale is the queue_read_stale item: the waiting and running jobs
 // were read longer ago than anything may act on (store.QueueStale) while the
-// sync itself is not stale, or the fast read fails and stops are held for it,
-// however new a full sync is. nil while the read is current. A warning when the
+// sync itself is not stale, or the fast read fails or is paused and stops are
+// held for it, however new a full sync is. nil while the read is current. A warning when the
 // read is overdue, failed or paused; info when the fast read's interval is
 // simply longer than that limit, as on a personal login.
 func queueReadStale(status api.GitHubStatus, now time.Time) *mcp.AttentionItem {
@@ -758,13 +853,19 @@ func queueReadStale(status api.GitHubStatus, now time.Time) *mcp.AttentionItem {
 		return nil
 	}
 	stale := store.QueueStale(q, now)
-	if !stale && !(q.Failed && q.PauseReason == "" && store.QueueHoldsStops(q, now) != "") {
+	// A pause holds every stop at once (waitPicture.stopsHeld).
+	paused := q.PauseReason != ""
+	until := ""
+	if q.PausedUntil != nil {
+		until = " until " + q.PausedUntil.UTC().Format("15:04") + " UTC"
+	}
+	if !stale && !paused && !(q.Failed && store.QueueHoldsStops(q, now) != "") {
 		return nil
 	}
 	age := now.Sub(*q.ReadAt)
 	interval := time.Duration(q.IntervalS) * time.Second
 	it := mcp.AttentionItem{ID: mcp.KindQueueReadStale, Kind: mcp.KindQueueReadStale, Severity: mcp.SeverityWarning, Since: mcp.TimePtr(q.ReadAt),
-		Evidence: mcp.Evidence{QueueAgeS: secondsSince(now, *q.ReadAt), PauseReason: q.PauseReason},
+		Evidence: mcp.Evidence{QueueAgeS: secondsSince(now, *q.ReadAt), PauseReason: q.PauseReason, PausedUntil: mcp.TimePtr(q.PausedUntil)},
 		Next:     mcp.Next{Tool: "fleet_summary", Args: map[string]string{}}}
 	it.Summary = fmt.Sprintf("The waiting and running jobs were last read from GitHub %s ago, more than the %s anything may act on: no machine is started or stopped until the next read.",
 		humanDur(age), humanDur(store.QueueStaleAfter))
@@ -772,9 +873,11 @@ func queueReadStale(status api.GitHubStatus, now time.Time) *mcp.AttentionItem {
 		it.Summary = "No full GitHub sync has succeeded yet with this credential, so the waiting jobs are not known: no machine is started or stopped until one does."
 	}
 	switch {
-	case q.NeverSynced:
+	case q.PauseReason != "" && !stale:
+		it.Summary = "The fast read of the waiting and running jobs is paused" + until + " (" + q.PauseReason + "): no machine is stopped until it runs again. Full syncs do not read all that it does."
 	case q.PauseReason != "":
-		it.Summary += " The fast read between syncs is paused (" + q.PauseReason + ")."
+		it.Summary += " The fast read between syncs is paused" + until + " (" + q.PauseReason + ")."
+	case q.NeverSynced:
 	case q.Failed:
 		since := cmp.Or(q.FailedSince, q.ReadAt)
 		it.Since = mcp.TimePtr(since)

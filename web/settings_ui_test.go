@@ -93,7 +93,9 @@ console.log([gs.CLIENT_ID_RE.test("Iv23liABC.12"), gs.CLIENT_ID_RE.test("Iv1<scr
 }
 
 // A device flow started from a pasted Client ID resumes like one for a
-// configured app; the token state always offers a GitHub action.
+// configured app; a connected card with a saved own app (candidate) also
+// asks the server, because Connect with this app can start a flow while an
+// app is connected; the token state always offers a GitHub action.
 func TestGitHubResumeAndTokenAction(t *testing.T) {
 	t.Parallel()
 	out := runGHStateJS(t, `
@@ -104,12 +106,13 @@ console.log([
   gs.shouldResume(s("disconnected", false, false)),
   gs.shouldResume(s("reconnect_needed", false, false)),
   gs.shouldResume(s("connected", false, false)),
+  gs.shouldResume(s("connected", false, true)),
   gs.shouldResume(s("demo_disabled", true, false)),
   gs.shouldResume(s("not_configured", true, true)),
   gs.tokenAction(s("not_configured", true, false)),
   gs.tokenAction(s("disconnected", true, false)),
 ].join(","));`)
-	want := "true,false,true,true,false,false,true,Set up GitHub,Connect GitHub"
+	want := "true,false,true,true,false,true,false,true,Set up GitHub,Connect GitHub"
 	if out != want {
 		t.Fatalf("got %q, want %q", out, want)
 	}

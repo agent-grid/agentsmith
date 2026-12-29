@@ -80,3 +80,42 @@ process.exit(0);`)
 		}
 	}
 }
+
+// #682: the waiting rows, their Why lines, the cards and "Runners by what jobs
+// ask for" count the runners of a machine undrained locally, as the machine and
+// runner counts do. One that drains is left out. The mock has no runner filter
+// for the waiting jobs: the server's test has it.
+func TestOverviewLocallyUndrainedWaiting(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ name, first, want string }{
+		{"undrained locally", "", `match: 5 match, 1 idle, on build-1
+row: A runner that can take them is free: GitHub should start one soon.
+card: Idle, fits a waiting job 1 / 0 jobs no runner
+labels: Runner idle: should start soon 5 4 1 2`},
+		{"draining", `await api.drainMachine("m-1c5e9a37", "undrain");`, `match: none
+row: No online runner can take them.
+card: none / 2 jobs no runner
+labels: No online runner can take these 0 0 0 2`},
+	} {
+		got := runJS(t, strings.Replace(cardHarness, `const ov = await import`, mockScenario("undrainedwaiting")+`const ov = await import`, 1)+`
+const { api } = await import("./js/api.js");
+`+c.first+`
+const text = n => n.textContent.replace(/\s+/g, " ").trim(), out = { match: "none", row: "none", card: "none", labels: "none" };
+const main = new Node("main"), ctx = { main, query: new URLSearchParams("window=24h"), params: {}, reload() {}, repaint() {}, setQuery() {} };
+ov.view(ctx, await ov.load(ctx));
+walk(main, n => {
+  const s = text(n);
+  if (n.classList && n.classList.contains("attention-item") && /jobs waiting/.test(s)) {
+    out.match = (s.match(/\d+ match, [^;]*/) || ["none"])[0];
+    out.row = (s.match(/(A runner that can|No online runner can)[^.]*\./) || [s])[0];
+  }
+  if (n.tag === "tr" && /size-l/.test(s)) out.labels = s.replace(/^.*?size-l /, "").replace(/ \d+m.*/, "");
+  if (((n.attrs && n.attrs["data-scope"]) || "") === "tile:Busy runners") out.card = (s.match(/Idle, fits a waiting job \d+/) || ["none"])[0] + " / " + (s.match(/\d+ jobs? no runner/) || ["none"])[0];
+});
+console.log(Object.entries(out).map(([k, v]) => k + ": " + v).join("\n"));
+process.exit(0);`)
+		if got != c.want {
+			t.Errorf("%s:\n%s\nwant:\n%s", c.name, got, c.want)
+		}
+	}
+}

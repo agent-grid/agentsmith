@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -51,13 +52,22 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// last_seen_at before this heartbeat: the end of a silence (§3.4).
-	var prevSeen sql.NullInt64
-	if err := tx.QueryRowContext(ctx, `SELECT last_seen_at FROM machines WHERE id = ?`, machineID).Scan(&prevSeen); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	// last_seen_at before this heartbeat: the end of a silence (§3.4). Not one
+	// that ForgetReadsAhead wrote: the server saw no silence then.
+	var prevSeen, storedSent sql.NullInt64
+	var storedSubsec int64
+	// The snapshot watermark is unchanged until this transaction applies
+	// the runner report, so read it with the previous receipt.
+	if err := tx.QueryRowContext(ctx, `SELECT CASE WHEN heartbeat_received_ns IS NOT NULL THEN last_seen_at END,
+		runners_sent_at, runners_sent_subsec_ns FROM machines WHERE id = ?`, machineID).
+		Scan(&prevSeen, &storedSent, &storedSubsec); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return out, err
 	}
 	// Liveness and host facts come from the newest receipt: a heartbeat that
-	// commits after a later one never moves last_seen_at backwards.
+	// commits after a later one never moves last_seen_at backwards. One ahead
+	// of the clock itself, not only of this receipt, is from before the clock was
+	// set back, and no later one.
+	clock := s.now()
 	h := hb.Host
 	protocol := max(hb.ProtocolVersion, 1)
 	res, err := tx.ExecContext(ctx,
@@ -65,10 +75,11 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 		        uptime_s = ?, agent_version = ?, last_seen_at = ?, protocol_version = ?, runs_as_root = ?, swap_total = ?,
 		        heartbeat_received_ns = ?, runner_snapshot_current = 0
 		 WHERE id = ? AND revoked_at IS NULL AND token_hash IS NOT NULL
-		   AND (last_seen_at IS NULL OR last_seen_at <= ?)
-		   AND (heartbeat_received_ns IS NULL OR heartbeat_received_ns <= ?)`,
+		   AND (last_seen_at IS NULL OR last_seen_at <= ? OR last_seen_at > ?)
+		   AND (heartbeat_received_ns IS NULL OR heartbeat_received_ns <= ? OR heartbeat_received_ns > ?)`,
 		h.Hostname, h.OS, h.Arch, h.CPUModel, h.Cores, clampU64(h.MemTotal), h.Kernel,
-		clampU64(h.UptimeS), h.AgentVersion, Unix(now), protocol, boolInt(h.RunsAsRoot), nullU64(h.SwapTotal), now.UnixNano(), machineID, Unix(now), now.UnixNano())
+		clampU64(h.UptimeS), h.AgentVersion, Unix(now), protocol, boolInt(h.RunsAsRoot), nullU64(h.SwapTotal), now.UnixNano(), machineID,
+		Unix(now), Unix(clock.Add(ClockSlack)), now.UnixNano(), clock.Add(ClockSlack).UnixNano())
 	latest := oneRow(res, err)
 	if errors.Is(latest, ErrNotFound) {
 		var live int
@@ -87,16 +98,14 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 			return out, err
 		}
 	}
-	// An accepted heartbeat clears a refusal only when it was received later
-	// than the last refusal; in the same second the refusal wins.
+	// A report ends every stop mark (SPEC.md §3.2). It clears a refusal
+	// only when received later; in the same second the refusal wins.
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE machines SET rejected_reason = '', rejected_since = NULL, rejected_last_at = NULL
-		 WHERE id = ? AND rejected_last_at IS NOT NULL AND rejected_last_at < ?`, machineID, Unix(now)); err != nil {
-		return out, err
-	}
-
-	// A report ends every stop mark (SPEC.md §3.2).
-	if _, err := tx.ExecContext(ctx, `UPDATE machines SET stopped_at = 0, stopped_by = '' WHERE id = ? AND stopped_by <> ''`, machineID); err != nil {
+		`UPDATE machines SET stopped_at = CASE WHEN stopped_by <> '' THEN 0 ELSE stopped_at END, stopped_by = '',
+			rejected_reason = CASE WHEN rejected_last_at < ?1 THEN '' ELSE rejected_reason END,
+			rejected_since = CASE WHEN rejected_last_at < ?1 THEN NULL ELSE rejected_since END,
+			rejected_last_at = CASE WHEN rejected_last_at < ?1 THEN NULL ELSE rejected_last_at END
+		 WHERE id = ?2 AND (stopped_by <> '' OR rejected_last_at < ?1)`, Unix(now), machineID); err != nil {
 		return out, err
 	}
 
@@ -138,13 +147,10 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 		correctSkew(hb.Runners, hc.AgentSentAt, now)
 	}
 	if hb.RunnersOK {
-		var storedSent sql.NullInt64
-		var storedSubsec int64
-		if err := tx.QueryRowContext(ctx, `SELECT runners_sent_at, runners_sent_subsec_ns FROM machines WHERE id = ?`, machineID).
-			Scan(&storedSent, &storedSubsec); err != nil {
-			return out, err
-		}
-		if !storedSent.Valid || !hb.SentAt.Before(time.Unix(storedSent.Int64, storedSubsec)) {
+		// One further ahead than a sent_at may be was stored before the server's
+		// clock was set back: it orders nothing.
+		stored := time.Unix(storedSent.Int64, storedSubsec)
+		if !storedSent.Valid || !hb.SentAt.Before(stored) || stored.After(clock.Add(SampleMaxFuture)) {
 			changed, err := replaceRunners(ctx, tx, machineID, now, hb.Runners, h.OS == "windows", h.UptimeS)
 			if err != nil {
 				return out, err
@@ -225,6 +231,7 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 	unplaced := slices.ContainsFunc(runners, func(r api.RunnerState) bool { return r.Busy && r.Name == "" && r.GitHubRunnerID == 0 })
 	for _, r := range runners {
 		seen[r.RootHash] = true
+		goesOn := Unix(now.Add(-OnlineAfter)) // the oldest last report that this one goes on from
 		if evidence := windowsServiceEvidence(r, windows); evidence.Hint != "" {
 			reports[evidence] = struct{}{}
 		}
@@ -234,6 +241,7 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 				reports[previousRunnerEvidence(old.runnerState(), windows)] = struct{}{}
 				// Registered again in the same directory: what it was is gone.
 				if old.name != r.Name || old.scope != r.Scope || old.gid != r.GitHubRunnerID {
+					goesOn = math.MaxInt64 // none: its idle time is another's
 					if err := dropRunners(ctx, tx, machineID, r.RootHash, now); err != nil {
 						return false, err
 					}
@@ -266,7 +274,7 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 			   identity_source = excluded.identity_source, service_scope_hint = excluded.service_scope_hint,
 			   exposed = excluded.exposed, service_state = excluded.service_state,
 			   idle_since = CASE WHEN excluded.idle_at IS NULL THEN runners.idle_since
-			     WHEN runners.busy = 0 AND runners.idle_at = runners.last_seen_at AND runners.last_seen_at >= ? AND runners.idle_since <= ? THEN runners.idle_since
+			     WHEN runners.busy = 0 AND runners.idle_at = runners.last_seen_at AND runners.last_seen_at >= ? AND runners.idle_since BETWEEN ? AND ? THEN runners.idle_since
 			     ELSE excluded.idle_since END,
 			   quiet_since = CASE WHEN excluded.idle_at IS NULL THEN runners.quiet_since
 			     WHEN runners.busy = 0 AND runners.idle_at = runners.last_seen_at AND runners.last_seen_at >= ? AND runners.quiet_since BETWEEN ? AND ? THEN runners.quiet_since
@@ -274,14 +282,16 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 			   idle_at = COALESCE(excluded.idle_at, runners.idle_at)`,
 			machineID, r.RootHash, r.Name, r.Scope, gid, r.Listener, r.Busy, r.Managed, r.Failing,
 			r.Version, string(lj), Unix(now), Unix(now), r.Drain, nullTimePtr(r.SignalledAt), r.Interrupted, r.IdentitySource, r.ServiceScopeHint,
-			exposedColumn(r), r.ServiceState, idle, idle, idle, Unix(now.Add(-OnlineAfter)), Unix(now), // idle since a time to come: the clock was set back
+			exposedColumn(r), r.ServiceState, idle, idle, idle, goesOn, booted, Unix(now), // idle since a time to come: the clock was set back
 			reported, booted, Unix(now)) // a gap between reports ends no quiet time, a boot does
 		if err != nil {
 			return false, err
 		}
 	}
+	var gone []GoneRunner
 	for root, old := range existing {
 		if !seen[root] {
+			gone = append(gone, GoneRunner{MachineID: machineID, RootHash: root, Name: old.name, Scope: old.scope, ID: old.gid, At: now.UTC()})
 			reports[previousRunnerEvidence(old.runnerState(), windows)] = struct{}{}
 			if err := dropRunners(ctx, tx, machineID, root, now); err != nil {
 				return false, err
@@ -290,6 +300,9 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 				return false, err
 			}
 		}
+	}
+	if err := noteGone(ctx, tx, now, machineID, gone, runners); err != nil {
+		return false, err
 	}
 	return changed, retrySnapshotServiceJobs(ctx, tx, now, reports)
 }

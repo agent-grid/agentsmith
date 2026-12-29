@@ -169,6 +169,11 @@ func TestProbablyFinished(t *testing.T) {
 				} else if jobs[0].Status == "completed" {
 					want = api.OpenTotals{}
 				}
+				// Whether its machine is online is not this test's matter.
+				if live.RunningServing > live.RunningFleet {
+					t.Errorf("at %d s (%s): %d of %d on serving machines", s.at, s.do, live.RunningServing, live.RunningFleet)
+				}
+				live.RunningServing = 0
 				if live != want {
 					t.Errorf("at %d s (%s): live %+v, want %+v", s.at, s.do, live, want)
 				}

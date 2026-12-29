@@ -66,3 +66,15 @@ func TestShortJoinCodeAndPath(t *testing.T) {
 		t.Fatalf("masked %q", out)
 	}
 }
+
+func TestTelegramToken(t *testing.T) {
+	for in, want := range map[string]string{
+		`Post "https://api.telegram.org/bot1234567890:OBVIOUSLY-FAKE-TEST-TOKEN/getMe": EOF`: `Post "https://api.telegram.org/bot` + Mask + `/getMe": EOF`,
+		"token 1234567890:OBVIOUSLY-FAKE-TEST-TOKEN here":                                    "token " + Mask + " here",
+		"http://bot123:8080/healthz at 12:30":                                                "http://bot123:8080/healthz at 12:30",
+	} {
+		if got := String(in); got != want {
+			t.Errorf("String(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

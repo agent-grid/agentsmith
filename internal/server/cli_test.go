@@ -532,8 +532,26 @@ func TestRunSignalStopsBackgroundWork(t *testing.T) {
 	c := newTestCLI("")
 	addr := c.holdListener(t)
 	dir := initForTest(t, "--listen", addr)
+	p, err := os.FindProcess(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
 	done := make(chan error, 1)
-	go func() { done <- c.main([]string{"run", "--data-dir", dir}) }()
+	go func() { defer close(done); done <- c.main([]string{"run", "--data-dir", dir}) }()
+	// Also when a check stops the test. A signal sent before run registers its
+	// handler is lost, so it is sent until run has returned.
+	defer func() {
+		for range 150 {
+			select {
+			case <-done:
+				return
+			default:
+			}
+			_ = p.Signal(os.Interrupt)
+			time.Sleep(100 * time.Millisecond)
+		}
+		t.Error("run goes on after the test")
+	}()
 
 	// Signal only once the server answers: run has registered its signal
 	// handler by then, so the signal cannot kill the test binary.
@@ -563,10 +581,6 @@ func TestRunSignalStopsBackgroundWork(t *testing.T) {
 	case err := <-done:
 		t.Fatalf("run returned before the signal: %v", err)
 	default:
-	}
-	p, err := os.FindProcess(os.Getpid())
-	if err != nil {
-		t.Fatal(err)
 	}
 	if err := p.Signal(os.Interrupt); err != nil {
 		t.Fatal(err)

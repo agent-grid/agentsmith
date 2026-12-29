@@ -1,8 +1,8 @@
 // DOM helpers. All dynamic text goes in as text nodes; attributes go through
 // setAttribute; links are only rendered for internal hash routes,
 // https://github.com/ URLs, the dashboard's own diagram files
-// (/docs/diagrams/NN-name.light|dark.svg) and the fixed help pages in
-// HELP_LINKS. Never use innerHTML with data.
+// (/docs/diagrams/NN-name.light|dark.svg), the link that adds a Telegram bot to
+// a group (SPEC.md §3.11) and the fixed help pages in HELP_LINKS. Never use innerHTML with data.
 
 import { stamp } from './clock.js';
 
@@ -23,12 +23,14 @@ export const HELP_LINKS = new Set([
   'https://tailscale.com/download/mac',
 ]);
 
+const TELEGRAM_GROUP = /^https:\/\/t\.me\/[A-Za-z0-9_]{3,64}\?startgroup=[A-Z0-9]{20,64}$/;
+
 export function safeHref(v) {
   if (typeof v !== 'string') return null;
   if (v.startsWith('#/')) return v;
   if (isGitHubURL(v)) return v;
   if (DIAGRAM_PATH.test(v)) return v;
-  if (HELP_LINKS.has(v)) return v;
+  if (HELP_LINKS.has(v) || TELEGRAM_GROUP.test(v)) return v;
   return null;
 }
 

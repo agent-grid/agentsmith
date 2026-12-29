@@ -1,26 +1,33 @@
 name: CI
 
 # Ordinary CI runs on our self-hosted runners in the agentsmith-ci group.
-# Releases, Pages and manual benchmarks have their own runner selectors.
-# Docs-only pull requests use the light jobs. Main and manual runs use all jobs.
+# Only releases have a runner label of their own.
+# All jobs but `test` start side by side: each heavy job classifies the pull
+# request itself, so none waits for another job first. On a docs-only pull
+# request the heavy jobs test nothing after that step. The daily run and manual
+# runs do everything. A push to main leaves out only the release snapshot and the
+# lane script's own tests, when no file they cover changed.
 # A daily run on main, at the quietest hour, race-tests SQLite too.
 #
-# - changes: classify the checked-out pull request diff.
-# - race-server-first: Go checks, cross-builds, non-server race tests and the
-#   first duration-weighted server race lane.
+# - race-server-first: Go checks, cross-builds and the first duration-weighted
+#   server race lane.
 # - race-server-rest: the release snapshot when applicable and another
 #   duration-weighted server race lane.
-# - race-server-third: the lane script's own tests and the remaining
+# - race-server-third: the lane script's own tests when applicable and another
 #   duration-weighted server race lane.
+# - race-server-fourth: the race tests of every other package and another
+#   duration-weighted server race lane.
+# - race-server-fifth and race-server-sixth: the remaining duration-weighted
+#   server race lanes.
 # - policy: workflow policy, gitleaks and docs tests.
 # - ui: the dashboard in headless Chromium, when what it shows may have changed.
 #   Not required yet.
-# - test: the required check for classification, policy and the three heavy jobs.
+# - test: the required check for policy and the six heavy jobs.
 #
 # Every job names a runner label, so a runner can be drained by its label.
-# Heavy jobs use agentsmith-linux. Keep Go concurrency at three on shared
-# Linux hosts. The classifier, policy, ui and the required gate
-# use agentsmith-light, so they never hold a race job's runner.
+# All jobs use agentsmith-linux, the label that on-demand machines are started
+# for: a job with a label that no machine is started for would wait until GitHub
+# gives up. Keep Go concurrency at three on shared Linux hosts.
 
 on:
   pull_request:
@@ -46,15 +53,20 @@ concurrency:
 # Sample each Linux job from its runner worker. The anchors keep the sampler
 # identical for all jobs, including the required gate with no checkout.
 jobs:
-  changes:
+  race-server-first:
+    # No CI for outsiders: scripts/check-workflows-outsiders.sh.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
       group: agentsmith-ci
-      labels: [agentsmith-light]
-    timeout-minutes: 2
+      labels: [agentsmith-linux]
+    env:
+      GOMAXPROCS: "3"
+    timeout-minutes: 30
     outputs:
       docs_only: ${{ steps.paths.outputs.docs_only }}
-      ui: ${{ steps.paths.outputs.ui }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - &resource_start
         name: Start job resource sampling
@@ -184,13 +196,18 @@ jobs:
               # Metrics must never affect the job and paths must stay private.
               pass
           PY
-      - if: github.event_name == 'pull_request'
+      - &checkout
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The merge commit and its parents, one of which is the pull request's base.
           fetch-depth: 2
           persist-credentials: false
           clean: true
-      - name: Classify the changes
+      # Compares the pull request's merge commit with its base, so the checkout
+      # needs both. An unclear diff counts as code.
+      - &paths
+        name: Classify the changes
         id: paths
         shell: bash
         env:
@@ -234,70 +251,11 @@ jobs:
             fi
           fi
           printf 'docs_only=%s\nui=%s\n' "$docs_only" "$ui" >> "$GITHUB_OUTPUT"
-      - &resource_end
-        name: Report job resource samples
-        if: always()
-        continue-on-error: true
-        shell: bash
-        run: |
-          python3 - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-
-          metrics = dict(rss_peak_bytes=None, swap_peak_bytes=None, held_peak_bytes=None,
-                         disk_high_water_bytes=None,
-                         memory_samples=0, disk_samples=0)
-          try:
-              run_key = "-".join(os.environ[k] for k in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB"))
-              state = Path(os.environ["RUNNER_TEMP"]) / ("agentsmith-usage-" + run_key)
-              (state / "stop").touch()
-              with (state / "report").open() as report:
-                  data = json.loads(report.read(4096))
-              for key in metrics:
-                  value = data.get(key)
-                  if type(value) is int and value >= 0:
-                      metrics[key] = value
-          except Exception:
-              pass
-
-          line = "agentsmith-ci-resources-v1 " + json.dumps(metrics, separators=(",", ":"))
-          print(line)
-          try:
-              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
-                  summary.write("### Sampled job resource usage\n\n")
-                  summary.write("RSS and swap sum the job worker and its processes. Held is memory the job's "
-                                "control group cannot give back, without page cache. Disk is allocated space "
-                                "in the workspace and runner temp, including existing files. "
-                                "Samples can miss short peaks. Persistent home caches are excluded.\n\n")
-                  summary.write(f"    {line}\n")
-          except OSError:
-              pass
-          PY
-
-  race-server-first:
-    # No CI for outsiders: scripts/check-workflows-outsiders.sh.
-    needs: changes
-    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true') }}
-    runs-on:
-      group: agentsmith-ci
-      labels: [agentsmith-linux]
-    env:
-      GOMAXPROCS: "3"
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - *resource_start
-      - &checkout
-        id: checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          clean: true
+      # On a docs-only pull request this and every later step that builds or tests
+      # is skipped. The race steps need its success.
       - &setup-go
         id: setup_go
+        if: steps.paths.outputs.docs_only != 'true'
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.5"
@@ -306,23 +264,21 @@ jobs:
       # Node. The planner can put the server ones in any lane.
       - &fetch_node
         name: fetch Node for the UI tests
+        if: steps.paths.outputs.docs_only != 'true'
         run: |
           sh scripts/ci-tool.sh node "$RUNNER_TEMP/node-bin"
           echo "$RUNNER_TEMP/node-bin" >> "$GITHUB_PATH"
       - name: modules verified
+        if: steps.paths.outputs.docs_only != 'true'
         run: go mod verify
       - name: gofmt
+        if: steps.paths.outputs.docs_only != 'true'
         run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
       - name: vet
+        if: steps.paths.outputs.docs_only != 'true'
         run: go vet ./...
-      - name: race tests outside internal/server
-        env:
-          CGO_ENABLED: "1"
-          # Many of these tests wait on child processes and timers, so two
-          # packages at a time still average fewer than GOMAXPROCS cores.
-          GOFLAGS: "-p=2"
-        run: sh scripts/test-go-race.sh other
       - name: build all targets
+        if: steps.paths.outputs.docs_only != 'true'
         run: |
           build_dir=$(mktemp -d)
           trap 'rm -rf "$build_dir"' EXIT
@@ -330,14 +286,19 @@ jobs:
             GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go build -o "$build_dir/agentsmith" ./cmd/agentsmith
           done
       - name: windows build and vet
+        if: steps.paths.outputs.docs_only != 'true'
         run: |
           for arch in amd64 arm64; do
             GOOS=windows GOARCH=$arch CGO_ENABLED=0 go build ./...
             GOOS=windows GOARCH=$arch CGO_ENABLED=0 go vet ./...
           done
       - name: toolchain pin script tests
-        run: sh scripts/check-go-toolchain_test.sh
+        if: steps.paths.outputs.docs_only != 'true'
+        run: |
+          sh scripts/check-go-toolchain_test.sh
+          sh scripts/make-dist-go_test.sh
       - name: toolchain pin
+        if: steps.paths.outputs.docs_only != 'true'
         run: |
           build_dir=$(mktemp -d)
           trap 'rm -rf "$build_dir"' EXIT
@@ -357,20 +318,82 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: server-race-first-timings-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/server-race-first-${{ github.run_id }}-${{ github.run_attempt }}.json
+          path: ${{ runner.temp }}/server-race-first-${{ github.run_id }}-${{ github.run_attempt }}-*.json
           if-no-files-found: ignore
-      - *resource_end
+      - &resource_end
+        name: Report job resource samples
+        if: always()
+        continue-on-error: true
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+
+          metrics = dict(rss_peak_bytes=None, swap_peak_bytes=None, held_peak_bytes=None,
+                         disk_high_water_bytes=None,
+                         memory_samples=0, disk_samples=0)
+          try:
+              run_key = "-".join(os.environ[k] for k in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB"))
+              state = Path(os.environ["RUNNER_TEMP"]) / ("agentsmith-usage-" + run_key)
+              (state / "stop").touch()
+              with (state / "report").open() as report:
+                  data = json.loads(report.read(4096))
+              for key in metrics:
+                  value = data.get(key)
+                  if type(value) is int and value >= 0:
+                      metrics[key] = value
+          except Exception:
+              pass
+
+          # The home can be on a small disk of its own, which the dashboard may
+          # not show. Print sizes only, never the path.
+          metrics.update(home_disk_total_bytes=None, home_disk_free_bytes=None, go_cache_bytes=None)
+          try:
+              fs = os.statvfs(Path.home())
+              metrics.update(home_disk_total_bytes=fs.f_blocks * fs.f_frsize,
+                             home_disk_free_bytes=fs.f_bavail * fs.f_frsize)
+              cache = os.environ.get("GOCACHE") or str(
+                  Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "go-build")
+              # A cache too big to measure in time stays null. -D follows a cache
+              # that is a link. du also fails when a file goes away under it, but
+              # still prints the total.
+              du = subprocess.run(["du", "-s", "-D", "-B1", "--", cache], stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3)
+              if du.stdout:
+                  metrics["go_cache_bytes"] = int(du.stdout.split(b"\t", 1)[0])
+          except Exception:
+              pass
+
+          line = "agentsmith-ci-resources-v1 " + json.dumps(metrics, separators=(",", ":"))
+          print(line)
+          try:
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+                  summary.write("### Sampled job resource usage\n\n")
+                  summary.write("RSS and swap sum the job worker and its processes. Held is memory the job's "
+                                "control group cannot give back, without page cache. Disk is allocated space "
+                                "in the workspace and runner temp, including existing files. "
+                                "Samples can miss short peaks. Persistent home caches are excluded there. "
+                                "Home disk is the one with the runner's home, at the end of the job; "
+                                "go_cache_bytes is null without a cache or when measuring it takes over 3 seconds.\n\n")
+                  summary.write(f"    {line}\n")
+          except OSError:
+              pass
+          PY
 
   race-server-rest:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
-    needs: changes
-    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true') }}
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
       group: agentsmith-ci
       labels: [agentsmith-linux]
     env:
       GOMAXPROCS: "3"
     timeout-minutes: 30
+    outputs:
+      docs_only: ${{ steps.paths.outputs.docs_only }}
     steps:
       - *resource_start
       - id: checkout
@@ -379,26 +402,31 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
           clean: true
+      - *paths
       - *setup-go
       - *fetch_node
-      # On a pull request, run only when a release or installer file changed.
+      # On a pull request or a push, run only when a file changed that the release
+      # is built from or checked with, other than the code itself. The daily run and manual runs always run it.
       - name: release files changed
+        if: steps.paths.outputs.docs_only != 'true'
         id: changes
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           set -eu
           run=true
           # A missing base commit (or no base at all) runs the snapshot.
-          if [ "$EVENT_NAME" = pull_request ] && [ -n "$BASE_SHA" ] \
+          if { [ "$EVENT_NAME" = pull_request ] || [ "$EVENT_NAME" = push ]; } && [ -n "$BASE_SHA" ] \
             && git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
-            changed=$(git -c core.quotePath=false diff --name-only "$BASE_SHA" HEAD)
+            changed=$(git -c core.quotePath=false diff --name-only --no-renames "$BASE_SHA" HEAD)
             run=false
             while IFS= read -r path; do
               case "$path" in
-              .goreleaser.yaml | Makefile | packaging/* | scripts/install.sh | \
-                scripts/check-release.sh | scripts/ci-tool.sh | \
+              .goreleaser.yaml | Makefile | packaging/* | go.mod | \
+                scripts/install.sh | scripts/install.ps1 | \
+                scripts/check-release.sh | scripts/check-go-toolchain.sh | scripts/ci-tool.sh | \
+                LICENSE | THIRD_PARTY_NOTICES.md | README.md | \
                 .github/workflows/ci.yml | .github/workflows/release.yml)
                 run=true
                 ;;
@@ -431,26 +459,71 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: server-race-rest-timings-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/server-race-rest-${{ github.run_id }}-${{ github.run_attempt }}.json
+          path: ${{ runner.temp }}/server-race-rest-${{ github.run_id }}-${{ github.run_attempt }}-*.json
           if-no-files-found: ignore
       - *resource_end
 
   race-server-third:
-    needs: changes
-    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true') }}
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
       group: agentsmith-ci
       labels: [agentsmith-linux]
     env:
       GOMAXPROCS: "3"
     timeout-minutes: 30
+    outputs:
+      docs_only: ${{ steps.paths.outputs.docs_only }}
     steps:
       - *resource_start
-      - *checkout
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The merge commit and its parents, one of which is the pull request's base.
+          # On main, a push of several commits lacks the one before it: the lane
+          # script's own tests then run.
+          fetch-depth: 2
+          persist-credentials: false
+          clean: true
+      - *paths
       - *setup-go
       - *fetch_node
+      # On a pull request or a push, run only when a file changed that they test.
+      # The daily run and manual runs always run them.
+      - name: race lane files changed
+        if: steps.paths.outputs.docs_only != 'true'
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -eu
+          run=true
+          # A missing base commit (or no base at all) runs the tests.
+          if { [ "$EVENT_NAME" = pull_request ] || [ "$EVENT_NAME" = push ]; } && [ -n "$BASE_SHA" ] \
+            && git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+            changed=$(git -c core.quotePath=false diff --name-only --no-renames "$BASE_SHA" HEAD)
+            run=false
+            while IFS= read -r path; do
+              case "$path" in
+              scripts/test-go-race* | scripts/server-race-shards* | scripts/race-test-timings* | \
+                scripts/regenerate-server-race-weights.py | go.mod | .github/workflows/ci.yml)
+                run=true
+                ;;
+              esac
+            done <<EOF
+          $changed
+          EOF
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "race lane routing tests: run=$run"
       - name: race lane routing tests
+        if: steps.changes.outputs.run == 'true'
         run: sh scripts/test-go-race_test.sh
+      # A new server test can need the shared database fixture: always check that
+      # the planner knows its users.
+      - name: race lane planner tests
+        if: steps.changes.outputs.run == 'false'
+        run: go test -race scripts/server-race-shards.go scripts/server-race-shards_test.go
       - run: sh scripts/test-go-race.sh third
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup_go.outcome == 'success' }}
         env:
@@ -462,43 +535,153 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: server-race-third-timings-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/server-race-third-${{ github.run_id }}-${{ github.run_attempt }}.json
+          path: ${{ runner.temp }}/server-race-third-${{ github.run_id }}-${{ github.run_attempt }}-*.json
+          if-no-files-found: ignore
+      - *resource_end
+
+  race-server-fourth:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on:
+      group: agentsmith-ci
+      labels: [agentsmith-linux]
+    env:
+      GOMAXPROCS: "3"
+    timeout-minutes: 30
+    outputs:
+      docs_only: ${{ steps.paths.outputs.docs_only }}
+    steps:
+      - *resource_start
+      - *checkout
+      - *paths
+      - *setup-go
+      - *fetch_node
+      - name: race tests outside internal/server
+        if: steps.paths.outputs.docs_only != 'true'
+        env:
+          CGO_ENABLED: "1"
+          # Many of these tests wait on child processes and timers, so two
+          # packages at a time still average fewer than GOMAXPROCS cores.
+          GOFLAGS: "-p=2"
+        run: sh scripts/test-go-race.sh other
+      - run: sh scripts/test-go-race.sh fourth
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup_go.outcome == 'success' }}
+        env:
+          CGO_ENABLED: "1"
+          AGENTSMITH_RACE_TIMINGS: ${{ runner.temp }}/server-race-fourth-${{ github.run_id }}-${{ github.run_attempt }}.json
+      - *remove_node
+      - name: Upload fourth shard timings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: server-race-fourth-timings-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/server-race-fourth-${{ github.run_id }}-${{ github.run_attempt }}-*.json
+          if-no-files-found: ignore
+      - *resource_end
+
+  race-server-fifth:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on:
+      group: agentsmith-ci
+      labels: [agentsmith-linux]
+    env:
+      GOMAXPROCS: "3"
+    timeout-minutes: 30
+    outputs:
+      docs_only: ${{ steps.paths.outputs.docs_only }}
+    steps:
+      - *resource_start
+      - *checkout
+      - *paths
+      - *setup-go
+      - *fetch_node
+      - run: sh scripts/test-go-race.sh fifth
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup_go.outcome == 'success' }}
+        env:
+          CGO_ENABLED: "1"
+          AGENTSMITH_RACE_TIMINGS: ${{ runner.temp }}/server-race-fifth-${{ github.run_id }}-${{ github.run_attempt }}.json
+      - *remove_node
+      - name: Upload fifth shard timings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: server-race-fifth-timings-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/server-race-fifth-${{ github.run_id }}-${{ github.run_attempt }}-*.json
+          if-no-files-found: ignore
+      - *resource_end
+
+  race-server-sixth:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on:
+      group: agentsmith-ci
+      labels: [agentsmith-linux]
+    env:
+      GOMAXPROCS: "3"
+    timeout-minutes: 30
+    outputs:
+      docs_only: ${{ steps.paths.outputs.docs_only }}
+    steps:
+      - *resource_start
+      - *checkout
+      - *paths
+      - *setup-go
+      - *fetch_node
+      - run: sh scripts/test-go-race.sh sixth
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup_go.outcome == 'success' }}
+        env:
+          CGO_ENABLED: "1"
+          AGENTSMITH_RACE_TIMINGS: ${{ runner.temp }}/server-race-sixth-${{ github.run_id }}-${{ github.run_attempt }}.json
+      - *remove_node
+      - name: Upload sixth shard timings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: server-race-sixth-timings-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/server-race-sixth-${{ github.run_id }}-${{ github.run_attempt }}-*.json
           if-no-files-found: ignore
       - *resource_end
 
   # Keep the required check running even if a dependency failed or was skipped.
   test:
-    needs: [changes, race-server-first, race-server-rest, race-server-third, policy]
+    needs: [race-server-first, race-server-rest, race-server-third, race-server-fourth, race-server-fifth, race-server-sixth, policy]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on:
       group: agentsmith-ci
-      labels: [agentsmith-light]
+      labels: [agentsmith-linux]
     timeout-minutes: 2
     steps:
       - *resource_start
-      - name: Require policy and the expected race lane outcomes
+      - name: Require policy and the six race lanes
         id: aggregate
         if: always()
         env:
-          CLASSIFICATION: ${{ needs.changes.result }}
-          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
           FIRST: ${{ needs.race-server-first.result }}
+          FIRST_DOCS_ONLY: ${{ needs.race-server-first.outputs.docs_only }}
           REST: ${{ needs.race-server-rest.result }}
+          REST_DOCS_ONLY: ${{ needs.race-server-rest.outputs.docs_only }}
           THIRD: ${{ needs.race-server-third.result }}
+          THIRD_DOCS_ONLY: ${{ needs.race-server-third.outputs.docs_only }}
+          FOURTH: ${{ needs.race-server-fourth.result }}
+          FOURTH_DOCS_ONLY: ${{ needs.race-server-fourth.outputs.docs_only }}
+          FIFTH: ${{ needs.race-server-fifth.result }}
+          FIFTH_DOCS_ONLY: ${{ needs.race-server-fifth.outputs.docs_only }}
+          SIXTH: ${{ needs.race-server-sixth.result }}
+          SIXTH_DOCS_ONLY: ${{ needs.race-server-sixth.outputs.docs_only }}
           POLICY: ${{ needs.policy.result }}
         run: |
           set -eu
-          test "$CLASSIFICATION" = success
           test "$POLICY" = success
-          expected=success
-          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$DOCS_ONLY" = true ]; then
-            expected=skipped
-          else
-            test "$DOCS_ONLY" = false
-          fi
-          test "$FIRST" = "$expected" &&
-          test "$REST" = "$expected" &&
-          test "$THIRD" = "$expected"
+          test "$FIRST" = success
+          test "$REST" = success
+          test "$THIRD" = success
+          test "$FOURTH" = success
+          test "$FIFTH" = success
+          test "$SIXTH" = success
+          # A heavy job that found only docs has tested nothing. That counts only
+          # on a pull request, and only when all six say so.
+          case "$GITHUB_EVENT_NAME:$FIRST_DOCS_ONLY:$REST_DOCS_ONLY:$THIRD_DOCS_ONLY:$FOURTH_DOCS_ONLY:$FIFTH_DOCS_ONLY:$SIXTH_DOCS_ONLY" in
+            *:false:false:false:false:false:false | pull_request:true:true:true:true:true:true) ;;
+            *) exit 1 ;;
+          esac
       - *resource_end
 
   policy:
@@ -506,7 +689,7 @@ jobs:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
       group: agentsmith-ci
-      labels: [agentsmith-light]
+      labels: [agentsmith-linux]
     timeout-minutes: 10
     steps:
       - *resource_start
@@ -543,11 +726,10 @@ jobs:
 
   ui:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
-    needs: changes
-    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.changes.outputs.ui != 'false') }}
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
       group: agentsmith-ci
-      labels: [agentsmith-light]
+      labels: [agentsmith-linux]
     timeout-minutes: 8
     env:
       UI_DIR: ui-${{ github.run_id }}-${{ github.run_attempt }}
@@ -573,9 +755,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env: *ui_home
         with:
+          fetch-depth: 2
           persist-credentials: false
           clean: true
+      - *paths
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.paths.outputs.ui != 'false'
         env: *ui_home
         with:
           go-version: "1.27.5"
@@ -583,6 +768,7 @@ jobs:
       # `run` starts a command with only these variables. The tracking id lets
       # the runner end what a cancelled job leaves running.
       - name: fetch Node and the browser, build the server
+        if: steps.paths.outputs.ui != 'false'
         env: *ui_home
         run: |
           set -eu
@@ -608,6 +794,7 @@ jobs:
           wait "$browser" || bad=1
           exit "$bad"
       - name: check the dashboard in the browser
+        if: steps.paths.outputs.ui != 'false'
         env: *ui_home
         run: |
           set -eu
@@ -617,7 +804,7 @@ jobs:
           exec "$dir/run" node scripts/ui-check/run.mjs "$dir/agentsmith" \
             "$dir/browser/chrome-headless-shell/chrome-headless-shell" "$dir/tmp" "$dir/screenshots"
       - name: upload the screenshots
-        if: always()
+        if: always() && steps.paths.outputs.ui == 'true'
         env: *ui_home
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

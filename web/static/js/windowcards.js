@@ -6,7 +6,8 @@ import { h, fmtDur, fmtNum, fmtPct, isNum, na } from './dom.js';
 import { icon } from './status.js';
 import * as kit from './kit/index.js';
 import { mono, dots, line, fig, figures, row, facts } from './cardparts.js';
-import { pctl, PCTL_ABOUT } from './pctl.js';
+import { staleQueue } from './stale.js';
+import { pctl, samplesFor, tooFew, PCTL_ABOUT } from './pctl.js';
 import { providerName, OWN_NO_AGENT, OWN_NO_AGENT_HELP } from './providers.js';
 import { fleetGroups, outOfReach, unlabelledGroups, WAIT_WARN_S } from './waiting.js';
 
@@ -26,18 +27,14 @@ const PERCENTILES = [
   { p: 95, card: true, shade: 'high' },
   { p: 99, card: true, shade: 'high' },
 ];
-// The fewest jobs of which one can be past the percentile: 20 for p5 and p95,
-// 100 for p99. With fewer it would be one job's value under a big name.
-const jobsFor = p => (p === 50 ? 1 : Math.ceil(100 / Math.min(p, 100 - p)));
 
 const dur = v => (isNum(v) ? mono(fmtDur(v)) : na());
 
 // The durations of kind ('duration' or 'queue') in Overview.jobs: every number
 // that enough of the n jobs back, and few(p), why another is a dash.
 function lengths(j, kind, n) {
-  const at = p => (n >= jobsFor(p) && isNum(j[`${kind}_p${p}_s`]) ? j[`${kind}_p${p}_s`] : null);
-  const cell = p => (at(p) === null && n > 0 && n < jobsFor(p)
-    ? h('span', { class: 'na', title: `Needs ${jobsFor(p)} jobs` }, h('span', { 'aria-hidden': 'true' }, '–'), h('span', { class: 'sr' }, `needs ${jobsFor(p)} jobs`)) : dur(at(p)));
+  const at = p => (n >= samplesFor(p) && isNum(j[`${kind}_p${p}_s`]) ? j[`${kind}_p${p}_s`] : null);
+  const cell = p => (at(p) === null && n > 0 && n < samplesFor(p) ? tooFew(p) : dur(at(p)));
   return { at, cell, mean: j[`${kind}_mean_s`] };
 }
 
@@ -84,7 +81,7 @@ function queueTile(j) {
     flag: long ? h('span', { class: 'flag warn', title: `p95 over ${WAIT_WARN_S / 60} min` }, icon('warn'), ' long waits') : null,
     sub: [ladder(l, x => (x.p === 95 && !long ? null : x.shade)),
       line(j.queue_jobs > 0 ? [mono(fmtNum(j.queue_over_5m)), ` ${j.queue_over_5m === 1 ? 'job' : 'jobs'} over 5m`] : 'No jobs started')],
-    info: ['From created to started, on your own runners, with or without an agent.', facts([...lengthRows(l), isNum(j.queue_over_5m_pct) ? row('over-5m', 'Over 5m', [mono(fmtPct(j.queue_over_5m_pct, 1)), ` of ${fmtNum(j.queue_jobs)} jobs`]) : null,
+    info: ['From created, or let go if it was held, to started, on your own runners, with or without an agent.', facts([...lengthRows(l), isNum(j.queue_over_5m_pct) ? row('over-5m', 'Over 5m', [mono(fmtPct(j.queue_over_5m_pct, 1)), ` of ${fmtNum(j.queue_jobs)} jobs`]) : null,
       c && c.count ? row('cancelled-waiting', 'Cancelled while waiting', mono(fmtNum(c.count))) : null,
       c && c.count ? row('superseded', 'of them, for a newer run', mono(fmtNum(c.superseded))) : null]),
       'Cancelled while waiting counts up to the cancel; it may have waited for an approval, not a runner. Jobs still waiting are left out.', PCTL_ABOUT],
@@ -95,6 +92,7 @@ function queueTile(j) {
 // null: under a runner filter that none of those runners can take them, else
 // that some wait.
 function waitingWords(d) {
+  if (staleQueue(d.github)) return null;
   const fleet = fleetGroups(d.waiting), away = outOfReach(d.waiting), bare = unlabelledGroups(d.waiting), old = d.github.stale;
   if (away.length && away.length === fleet.length && !bare.length) return old ? 'Waiting jobs needed other runners' : 'Waiting jobs need other runners';
   if (!bare.length && !fleet.some(g => g.cause !== 'idle_match')) return null;
@@ -102,11 +100,13 @@ function waitingWords(d) {
 }
 
 function utilizationTile(d, props) {
-  const v = d.utilization_pct, cov = d.coverage_pct, known = isNum(v), full = known && v > UTIL_THRESHOLD, partial = known && isNum(cov) && cov < LOW_COVERAGE;
-  const words = !known ? ['No runner data'] : [full ? 'Close to full' : null, partial ? [mono(fmtPct(cov, 0)), ' telemetry'] : null, full || partial ? null : waitingWords(d)];
+  const expired = d.range && !d.range.sample_from;
+  const clipped = d.range && Date.parse(d.range.sample_from) > Date.parse(d.range.from);
+  const v = d.utilization_pct, cov = expired ? null : d.coverage_pct, known = isNum(v), full = known && v > UTIL_THRESHOLD, partial = known && isNum(cov) && cov < LOW_COVERAGE;
+  const words = expired ? ['Samples expired'] : !known ? ['No runner data'] : [full ? 'Close to full' : null, partial ? [mono(fmtPct(cov, 0)), ' telemetry'] : null, clipped ? 'Retained samples only' : full || partial || d.range ? null : waitingWords(d)];
   return kit.statTile({
     label: 'Utilization', value: known ? fmtNum(v, 0) : null, unit: '%', ...props,
-    bar: kit.gauge({ value: v, threshold: UTIL_THRESHOLD, label: 'Utilization' }),
+    bar: expired ? null : kit.gauge({ value: v, threshold: UTIL_THRESHOLD, label: 'Utilization' }),
     sub: words.some(Boolean) ? h('div', { class: ['stat-line', full || partial ? 'warn' : null] }, full || partial ? icon('warn') : null, h('span', null, dots(words))) : null,
     info: ['Busy ÷ online runner time, from machine samples. Samples are kept 7 days.',
       facts([row('coverage', 'Time with samples', isNum(cov) ? mono(fmtPct(cov, 0)) : na())]), `Above the mark, ${UTIL_THRESHOLD}%, jobs start to queue.`],
@@ -199,4 +199,11 @@ function minutesTile(d, providerHref) {
 
 // The five cards. jobs, utilization: the page's own parts of those tiles
 // (label, link, scope tag).
-export const windowTiles = (d, { jobs, utilization, providerHref } = {}) => [jobsTile(d.jobs, jobs), lengthTile(d.jobs), queueTile(d.jobs), utilizationTile(d, utilization), minutesTile(d, providerHref)];
+export function windowTiles(d, { jobs, utilization, providerHref } = {}) {
+  const usage = utilizationTile(d, utilization);
+  if (d.range && Date.parse(d.history_start) >= Date.parse(d.range.to)) {
+    const missing = label => kit.statTile({ label, value: null, sub: line('Before job history') });
+    return [missing(jobs?.label || 'Jobs'), missing('Job length'), missing('Queue time'), usage, missing('Minutes')];
+  }
+  return [jobsTile(d.jobs, jobs), lengthTile(d.jobs), queueTile(d.jobs), usage, minutesTile(d, providerHref)];
+}

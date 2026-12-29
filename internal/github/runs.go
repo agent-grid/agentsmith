@@ -2,10 +2,67 @@ package github
 
 import (
 	"context"
+	"fmt"
 	"net/url"
 	"slices"
 	"time"
 )
+
+// ListsBeforeStop are the lists of one RunsBeforeStop, in this order. Queued
+// first: a run that starts in between is then in one of them. Queued again
+// last, for a run in progress that is queued again because its next job waits.
+var ListsBeforeStop = []string{"queued", "in_progress", "queued"}
+
+// RunsBeforeStop reads active runs without the polling cache. Of a run in more
+// than one list the newest state counts (Run.Replaces).
+// A partial listing is never evidence that the runner can be switched off.
+func (c *Client) RunsBeforeStop(ctx context.Context, repo string) ([]Run, error) {
+	var runs []Run
+	at := map[int64]int{}
+	for _, status := range ListsBeforeStop {
+		u := c.endpoint(repo, "/actions/runs")
+		if u == nil {
+			return nil, ErrPagination
+		}
+		u.RawQuery = "per_page=100&status=" + status
+		rs, err := readPages(ctx, c, u, false, func(b struct {
+			Runs  []Run `json:"workflow_runs"`
+			Total *int  `json:"total_count"`
+		}) ([]Run, *int) {
+			return b.Runs, b.Total
+		}, func(r Run) int64 { return r.ID }, true)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rs {
+			if i, listed := at[r.ID]; listed {
+				if r.Replaces(runs[i]) {
+					runs[i] = r
+				}
+				continue
+			}
+			at[r.ID] = len(runs)
+			runs = append(runs, r)
+		}
+	}
+	return runs, nil
+}
+
+// JobsBeforeStop accepts an empty listing only with an explicit zero
+// count and an empty array. A missing field fails the whole read.
+func (c *Client) JobsBeforeStop(ctx context.Context, repo string, id int64) ([]Job, error) {
+	u := c.endpoint(repo, fmt.Sprintf("/actions/runs/%d/jobs", id))
+	if u == nil || id <= 0 {
+		return nil, ErrPagination
+	}
+	u.RawQuery = "filter=latest&per_page=100"
+	return readPages(ctx, c, u, false, func(b struct {
+		Jobs  []Job `json:"jobs"`
+		Total *int  `json:"total_count"`
+	}) ([]Job, *int) {
+		return b.Jobs, b.Total
+	}, func(j Job) int64 { return j.ID }, true)
+}
 
 // RunListing can be persisted after each stored page, including a split.
 type RunListing struct {

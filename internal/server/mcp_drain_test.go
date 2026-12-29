@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -335,15 +336,19 @@ func TestMCPDrainConcurrent(t *testing.T) {
 			start := make(chan struct{})
 			var wg sync.WaitGroup
 			var results [2][]byte
+			var errs [2]error
 			for i, tok := range []string{first, second} {
 				body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"drain_machine","arguments":{"machine":%q}}}`, ids[i])
 				wg.Go(func() {
 					<-start
-					_, results[i] = e.mcpDo(tok, body)
+					_, results[i], errs[i] = e.mcpTry(tok, body)
 				})
 			}
 			close(start)
 			wg.Wait()
+			if err := errors.Join(errs[:]...); err != nil {
+				t.Fatal(err)
+			}
 			changed := 0
 			for _, raw := range results {
 				out := decode[struct{ Result map[string]any }](t, raw).Result

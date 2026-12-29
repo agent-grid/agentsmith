@@ -19,6 +19,10 @@ const MOCK_KEY = 'agentsmith.mock';
 // created: Settings opens on Create token's Created view;
 // costs: made-up prices, mock_costs.js;
 // scaleroff to scalerfail: the states of the scaler's Settings card, mock_scaler.js;
+// alarms, alarmsgroup, alarmsfail: Settings → Alarms set up, looking for the
+// group, and with a check that failed; alarmsmoved: a public group that became
+// a supergroup; alarmstoken, alarmstest, alarmswaiting, alarmslate, alarmsexpired, alarmschannel: a refused
+// token, a failed later test, a link that expired or was seen in a channel, mock_alarms.js;
 // burston to burstfail: the states of the on-demand VMs, mock_burst.js;
 // windows: the fleet plus a Windows machine, which has no load average;
 // ownrunners: every job without an agent ran on the operator's own runners;
@@ -45,7 +49,7 @@ export function mockMode() {
     if (q.has('mock')) {
       const v = q.get('mock');
       if (v === '0' || v === 'off') sessionStorage.removeItem(MOCK_KEY);
-      else sessionStorage.setItem(MOCK_KEY, ['empty', 'error', 'healthy', 'toonew', 'nocmd', 'oldinstaller', 'tailnet', 'rootagent', 'fleet0', 'fleet', 'fleetlive', 'fleetdone', 'createtoken', 'created', 'waiting', 'saturated', 'labels', 'orgbusy', 'idlematch', 'orgfleet', 'unknownlabels', 'labelsets', 'mixedidle', 'noagent', 'burst', 'burston', 'burstheld', 'burstblocked', 'burstpaused', 'burstrefused', 'burststuck', 'burstleft', 'burstoff', 'burstfail', 'windows', 'stopped', 'ownrunners', 'paused', 'finished', 'slowed', 'backlog', 'rotation', 'queuestale', 'queuepending', 'queueunread', 'newversion', 'syncing', 'syncrefused', 'synclow', 'heldall', 'heldmixed', 'helddown', 'heldmachine', 'downsome', 'downall', 'undrainedsome', 'undrainedall', 'undraineddown', 'costs', 'scaleroff', 'scalerdry', 'scaleron', 'scalerboth', 'scalergate', 'scalerlimit', 'scalerstale', 'scalerfail'].includes(v) ? v : '1');
+      else sessionStorage.setItem(MOCK_KEY, ['empty', 'timing', 'error', 'healthy', 'toonew', 'nocmd', 'oldinstaller', 'tailnet', 'rootagent', 'fleet0', 'fleet', 'fleetlive', 'fleetdone', 'createtoken', 'created', 'waiting', 'saturated', 'labels', 'orgbusy', 'idlematch', 'orgfleet', 'unknownlabels', 'labelsets', 'mixedidle', 'noagent', 'burst', 'burston', 'burstheld', 'burstblocked', 'burstpaused', 'burstrefused', 'burststuck', 'burstleft', 'burstoff', 'burstfail', 'windows', 'stopped', 'ownrunners', 'paused', 'finished', 'slowed', 'backlog', 'rotation', 'queuestale', 'queuepending', 'queueunread', 'newversion', 'syncing', 'syncrefused', 'synclow', 'heldall', 'heldmixed', 'helddown', 'heldmachine', 'downsome', 'downall', 'undrainedsome', 'undrainedall', 'undrainedwaiting', 'undraineddown', 'undrainedexposed', 'costs', 'alarms', 'alarmsgroup', 'alarmsfail', 'alarmsmoved', 'alarmstoken', 'alarmstest', 'alarmswaiting', 'alarmslate', 'alarmsexpired', 'alarmschannel', 'scaleroff', 'scalerdry', 'scaleron', 'scalerboth', 'scalerbudget', 'scalerrecovered', 'scalergate', 'scalerlimit', 'scalerstale', 'scalerfail'].includes(v) ? v : '1');
     }
     return sessionStorage.getItem(MOCK_KEY) || '';
   } catch {
@@ -147,8 +151,8 @@ export const api = {
     return typeof me?.version === 'string' ? me.version : '';
   },
   // runner_labels and runner_groups scope the runner numbers (Overview.runner_scope).
-  overview: (window, repos = [], labels = [], groups = []) => call('GET', `/api/ui/overview${qs({
-    window, repos: repos.join(','), runner_labels: labels.join(','), runner_groups: groups.join(','),
+  overview: (window, repos = [], labels = [], groups = [], range = null) => call('GET', `/api/ui/overview${qs({
+    ...(range ? { from: range.from, to: range.to } : { window }), repos: repos.join(','), runner_labels: labels.join(','), runner_groups: groups.join(','),
   })}`),
   runnerLabels: (repos, labels, groups, signal) => call('GET', `/api/ui/runner-labels${qs({
     repos: repos.join(','), runner_labels: labels.join(','), runner_groups: groups.join(','),
@@ -200,6 +204,14 @@ export const api = {
   // used to register runners).
   setToken: (token, kind = 'poll') => call('PUT', `/api/ui/settings/github-token${qs({ kind })}`, { token, kind }),
   clearToken: (kind = 'poll', password = '') => call('DELETE', `/api/ui/settings/github-token${qs({ kind })}`, { password }),
+  // Alarms (SPEC.md §3.11): every answer is the AlarmStatus.
+  alarms: () => call('GET', '/api/ui/alarms'),
+  // password: only once there is a group.
+  setAlarmToken: (token, password) => call('PUT', '/api/ui/alarms/token', { token, password }),
+  removeAlarmToken: password => call('DELETE', '/api/ui/alarms/token', { password }),
+  openAlarmGroup: password => call('POST', '/api/ui/alarms/group', { password }),
+  patchAlarms: patch => call('PATCH', '/api/ui/alarms', patch), // password: only to switch off
+  testAlarms: () => call('POST', '/api/ui/alarms/test', {}),
   createJoinToken: req => call('POST', '/api/ui/join-tokens', req),
   joinTokenStatus: id => call('GET', `/api/ui/join-tokens/${encodeURIComponent(id)}`),
   revokeJoinToken: id => call('DELETE', `/api/ui/join-tokens/${encodeURIComponent(id)}`, {}),

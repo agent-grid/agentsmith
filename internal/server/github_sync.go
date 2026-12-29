@@ -279,6 +279,7 @@ func (s *Server) githubSync(ctx context.Context) (api.GitHubSync, error) {
 	if out.RequestsPerHour, err = s.hourlyLimit(ctx, cred); err != nil {
 		return out, err
 	}
+	out.RequestsUsed = b.requestsUsed(now, cred, out.RequestsPerHour)
 	out.PollIntervalS = cred.pollIntervalS(settings.PollIntervalS)
 	// With nothing watched only discovery reads GitHub, and it leaves the
 	// whole reserve.

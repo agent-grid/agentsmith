@@ -71,7 +71,9 @@ export async function lanes(n, tasks, go = () => true) {
 // origin. start(cmd, args) is child_process.spawn or like it. ended, of what it
 // returns, comes when the browser ends: how, and its last words.
 export async function launch(bin, dir, origin, start = spawn, mask = s => s) {
-  const child = start(bin, ['--remote-debugging-port=0', `--user-data-dir=${dir}`, '--hide-scrollbars', '--no-first-run',
+  // Always headless: the full Chrome app would open a window on the desktop of
+  // whoever runs this. chrome-headless-shell takes the flag too.
+  const child = start(bin, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${dir}`, '--hide-scrollbars', '--no-first-run',
     '--disable-background-networking', '--disable-dev-shm-usage',
     // Several pages are open at once: none is slowed down for being behind.
     '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding',
@@ -145,6 +147,7 @@ export async function launch(bin, dir, origin, start = spawn, mask = s => s) {
       return r.result.value;
     };
     page.goto = path => cdp('Page.navigate', { url: path.startsWith('about:') ? path : origin + path });
+    page.tz = timezoneId => cdp('Emulation.setTimezoneOverride', { timezoneId });
     page.wait = (what, fn, ...args) => until(() => page.run(fn, ...args).catch(e => { if (dead) throw e; }), what);
     page.see = (sel, text = '') => page.wait(`${sel} with "${text}"`, (s, t) => [...document.querySelectorAll(s)].some(e => e.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && e.textContent.includes(t)), sel, text);
     page.click = async sel => {

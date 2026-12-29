@@ -56,7 +56,10 @@ const goneAfterNotFound = 4
 func (s *Server) pollLoop(ctx context.Context) {
 	var nextFull, nextQueue time.Time // zero: due now
 	woken := true
+	// The first full sync makes a fast read: the lists of open runs are as old as
+	// the server was off, and only a fast read reads them.
 	s.jobs.queueStart = time.Now()
+	s.jobs.queueBy = s.jobs.queueStart
 	for ctx.Err() == nil {
 		start := time.Now()
 		switch {
@@ -66,7 +69,7 @@ func (s *Server) pollLoop(ctx context.Context) {
 			if err != nil && ctx.Err() == nil {
 				s.Log.Warn("could not run GitHub queue read")
 			}
-			nextQueue = queueDue(start, delay)
+			nextQueue = s.jobs.nextQueue(delay)
 		default:
 			delay, err := s.pollCycle(ctx)
 			if err != nil && ctx.Err() == nil {
@@ -74,7 +77,7 @@ func (s *Server) pollLoop(ctx context.Context) {
 			}
 			// From the last fast read, before this sync or within it: a full sync
 			// never puts one off.
-			nextFull, nextQueue = time.Now().Add(delay), queueDue(s.jobs.queueStart, s.queueInterval(ctx))
+			nextFull, nextQueue = time.Now().Add(delay), s.jobs.nextQueue(s.queueInterval(ctx))
 		}
 		if s.jobs.retry.wantsFull() {
 			woken = true // asked for while that read ran
@@ -161,7 +164,7 @@ func (p *pollCycle) roomForLists() bool { return p.share >= 0.5 }
 // request is not: the read may have been cut before that run.
 func (p *pollCycle) queueTurn() {
 	s := p.server
-	if s.jobs.queueStart.IsZero() || p.ctx.Err() != nil || time.Now().Before(queueDue(s.jobs.queueStart, p.queueInterval)) {
+	if s.jobs.queueStart.IsZero() || p.ctx.Err() != nil || time.Now().Before(s.jobs.nextQueue(p.queueInterval)) {
 		return
 	}
 	s.jobs.queueStart = time.Now()
@@ -171,7 +174,7 @@ func (p *pollCycle) queueTurn() {
 	// the jobs the sync stores after it.
 	now := s.Now().UTC().Truncate(time.Second)
 	p.readAt = maxTime(p.readAt, now)
-	if _, err := s.fastRead(p.ctx, now); err != nil && p.ctx.Err() == nil {
+	if _, err := s.fastRead(p.ctx, now, true); err != nil && p.ctx.Err() == nil {
 		s.Log.Warn("could not run GitHub queue read")
 	}
 }
@@ -247,9 +250,14 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 		status.NextRetryAt, status.RateRemaining, status.LastError = nil, nil, ""
 		// What the queue is known from was another credential's (SPEC.md §3.1
 		// "Queue read").
+		last, err := s.Store.QueueRead(ctx)
+		if err != nil {
+			return delay, err
+		}
 		if err := s.Store.QueueNewCredential(ctx); err != nil {
 			return delay, err
 		}
+		s.logPause(ctx, last, api.QueueRead{}, now, key)
 		// The replaced credential's budget row goes with the key change (#44),
 		// unless a stored token still uses it (retiredBudgetKey).
 		retired, err := s.retiredBudgetKey(ctx, previous)
@@ -362,6 +370,7 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 			return delay, err
 		}
 		s.queueWasRead(ctx, now, nil)
+		s.noteIncomplete(ctx, now, false)
 		at := s.Now().UTC().Truncate(time.Second)
 		if err := s.recordQueueSample(ctx, at); err == nil {
 			s.offerBurstSample(ctx, at)
@@ -509,6 +518,17 @@ func (p *pollCycle) run(names []string, backfillHours int) {
 		if p.record(repo.name, "read pending runs", err) {
 			return
 		}
+		// The jobs of these runs were open when they were last read, and hold
+		// stops and drains until they are read again. Once each: a job that
+		// GitHub never closes is left to the backfill.
+		ended, err := st.EndedRuns(p.ctx, []string{repo.name}, -1)
+		if p.record(repo.name, "read ended runs", err) {
+			return
+		}
+		holds := map[int64]bool{}
+		for _, r := range ended {
+			holds[r.Run.ID] = true
+		}
 		var open []github.Run
 		for _, run := range runs {
 			if run.Status != "completed" {
@@ -517,7 +537,7 @@ func (p *pollCycle) run(names []string, backfillHours int) {
 				} else if p.queueRun(repo, &repo.active, run, false) {
 					return
 				}
-			} else if !run.Created.Before(repo.liveFrom) &&
+			} else if holds[run.ID] || !run.Created.Before(repo.liveFrom) &&
 				!maxTime(run.Created, run.Updated).Before(p.now.Add(-liveJobHorizon)) {
 				if p.queueRun(repo, &repo.recent, run, false) {
 					return
@@ -843,7 +863,7 @@ func (p *pollCycle) refreshRunners(repo string) bool {
 			checked.Error, checked.Status = failure.Error(), failure.Status
 			// Drop stale metadata on a definitive permission or missing-repo
 			// response so readers do not display it as fresh.
-			if err := st.SaveGitHubRunners(p.ctx, repo, nil, p.now); err != nil {
+			if err := st.ClearGitHubRunners(p.ctx, repo); err != nil {
 				return p.record(repo, "clear inaccessible runners", err)
 			}
 			return p.record(repo, "save runner capability", st.PutState(p.ctx, runnerPollStatusKey+repo, checked))

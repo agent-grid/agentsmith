@@ -23,6 +23,25 @@ for (const edit of [
 say(await overview("queuepending"));
 // A wait is measured to the read, and pending jobs show beside no waiting ones.
 console.log("read: " + scopeText(await overview("queuepending", o => { o.live.oldest_created_at = ago(340); o.github.queue.read_at = ago(40); }), "tile:Waiting for a runner").match(/Oldest \S+ \S+/)[0]);
+// So is each row's in Live jobs (#594); from a server that does not say when it read the job, to now.
+for (const read of [{ confirmed_at: ago(40) }, {}])
+  console.log("row: " + scopeText(await overview("queuepending", o => { o.running = [{ ...o.running[0], id: 9001, status: "queued", unconfirmed: false, last_known: false, started_at: null, created_at: ago(345), confirmed_at: undefined, ...read }]; }), "job:9001").match(/\d+m \d\ds/)[0]);
+// A row an earlier read brought says when that was, and only such a row (#765), also one
+// the server counts nowhere as read earlier: a pending one.
+const reads = o => {
+  const job = (id, read, status = "requested") => ({ ...o.running[0], id, status, unconfirmed: false, last_known: false, started_at: null, created_at: ago(400), confirmed_at: read });
+  o.github.queue.read_at = ago(40); o.running = [job(9002, o.github.queue.read_at), job(9003, ago(100)), job(9004, ago(100), "pending")];
+};
+const mixed = await overview("queuepending", reads);
+for (const id of [9002, 9003, 9004]) console.log("mixed: " + / at (\d+ \w+, )?\d\d:\d\d/.test(scopeText(mixed, "job:" + id)));
+// While the whole sync is outdated the panel says so, and no row does (#773).
+const outdated = await overview("queuepending", o => { reads(o); o.github.stale = true; });
+console.log("outdated: " + / at (\d+ \w+, )?\d\d:\d\d/.test(scopeText(outdated, "job:9003")) + " " + /\d+m \d\ds/.test(scopeText(outdated, "job:9003")));
+const { queueCell } = await import("./js/ui.js");
+const wait = c => queueCell({ status: "requested", created_at: ago(400), confirmed_at: c });
+console.log("cell: " + wait(ago(100)).textContent + " | " + wait(ago(100)).attrs.title.replace(/\d+/g, "N") + " | " + wait(undefined).attrs.title);
+// A job an approval let go after days waits since then (#686).
+console.log("let go: " + queueCell({ status: "queued", created_at: ago(500000), released_at: ago(400), confirmed_at: ago(100) }).textContent);
 console.log("only: " + scopeText(await overview("queuepending", o => { o.live.waiting = o.live.queued = 0; o.live.oldest_created_at = null; o.waiting.groups = []; }), "pending"));
 // The full sync's own mark comes first; a server without the queue read says nothing of it.
 console.log("sync: " + scopeText(await overview("queuestale", o => { o.github.stale = true; }), "tile:Waiting for a runner").includes("queue read"));
@@ -51,7 +70,7 @@ console.log(head);
 process.exit(0);`)
 	const as = `As of (?:\d+ \w+, )?\d\d:\d\d \S+, 4m ago; `
 	const never = `As of [^\n|]*; no full sync has succeeded yet with this GitHub connection\.`
-	twice := func(why string) string { return as + why + ` \| ` + as + why } // on both cards
+	twice := func(why string) string { return as + why + ` \| ` + as + why + ` \| ` + as + why } // on both cards and the Live jobs panel
 	want := regexp.MustCompile(`^queue-read: queue read 4m ago
 stale: ` + twice(`the last queue read failed\.`) + `
 pending: 
@@ -63,20 +82,28 @@ why:
 queue-read: queue read \d\ds ago
 stale: 
 pending: 12 waiting their turn
-tile:Waiting for a runner: .*206 Oldest [^\n]* 12 waiting their turn
+tile:Waiting for a runner: .*206 Oldest [^\n]* 12 waiting their turn GitHub read \d\ds ago
 read: Oldest 5m 0\ds
+row: 5m 0\ds
+row: 5m 4\ds
+mixed: false
+mixed: true
+mixed: true
+outdated: false true
+cell: (?:5m 0\ds|4m 5\ds) \| Waited when GitHub was last read for this job, [^\n|]* \| Waiting so far
+let go: (?:5m 0\ds|4m 5\ds)
 only: 12 waiting their turn
 sync: false
 queue-read: 
 stale: 
 pending: 
 tile:Waiting for a runner: .*218 Oldest [^\n]*
-unread: 3 runs not read yet
-unread: 1 run not read yet
-unread: 3\+ runs not read yet
-unread: not all runs read yet
-never: ` + never + ` \| ` + never + `
-failing: As of [^\n|]*; the last queue read failed\. \| As of [^\n|]*; the last queue read failed\.; unread: 
+unread: 3 runs not read yet \| 3 runs not read yet
+unread: 1 run not read yet \| 1 run not read yet
+unread: 3\+ runs not read yet \| 3\+ runs not read yet
+unread: not all runs read yet \| not all runs read yet
+never: ` + never + ` \| ` + never + ` \| ` + never + `
+failing: As of [^\n|]*; the last queue read failed\. \| As of [^\n|]*; the last queue read failed\. \| As of [^\n|]*; the last queue read failed\.; unread: 
 waits: [1-9]\d* warnings, true
 waits: 0 warnings, false
 held: As of (?:\d+ \w+, )?\d\d:\d\d \S+, \d\ds ago; sync slowed to save GitHub requests: next in 5 min\.

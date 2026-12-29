@@ -74,7 +74,13 @@ func DefaultBurstSettings() BurstSettings {
 type BurstState struct {
 	Mode   string    `json:"mode"`
 	AsOf   time.Time `json:"as_of"`
-	Wanted int       `json:"wanted"` // VMs the waiting jobs call for now, within the limits
+	Wanted int       `json:"wanted"` // VMs the waiting jobs call for now, and Kept, within the limits
+	// Kept: of Wanted, the VMs in no group. The last read of the queue did not
+	// see every waiting job, or may not have (SPEC.md §3.7 rule 7), so Wanted
+	// does not fall below the last decision recorded since the mode was last
+	// switched on from off, within the limits and while under half of each daily
+	// one is used.
+	Kept int `json:"kept,omitempty"`
 	// Unserved: overdue jobs a VM could take that a limit (Reason) leaves waiting.
 	Unserved int    `json:"unserved"`
 	Reason   string `json:"reason,omitempty"` // what holds Wanted down fleet-wide: stale, hours_cap, spend_cap or max_vms
@@ -83,7 +89,8 @@ type BurstState struct {
 	VMUSDPerHour float64      `json:"vm_usd_per_hour"`
 	Groups       []BurstGroup `json:"groups"` // waiting label sets, oldest first
 	// EarlierRead: of the jobs in Groups, those the last read of the queue did
-	// not see. They count as waiting, and Wanted leaves them out.
+	// not see. They count as waiting and call for no VM. Kept VMs may be there
+	// for these very jobs, so don't add them to Wanted.
 	EarlierRead *EarlierRead `json:"earlier_read,omitempty"`
 	Day         BurstUsage   `json:"day"`
 	// ExistingNoAgent: online runners without an agent that carry a pool's

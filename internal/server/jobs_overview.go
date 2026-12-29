@@ -36,6 +36,7 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 		// The list shows re-run copies, marked copied; no statistic counts
 		// them (SPEC.md §6 "Re-run copies").
 		IncludeCopies: true,
+		LetGo:         true,
 	}
 	// The Overview's Running and likely done: its counts' own rules.
 	if q.Status == api.JobsRunning || q.Status == api.JobsLikelyDone {
@@ -175,6 +176,15 @@ func (s *Server) githubStatus(ctx context.Context) (api.GitHubStatus, error) {
 	status.Source = "" // now, not that of the last cycle
 	if status.Configured {
 		status.Source = cred.Source
+		var b githubBudget // one row, so no lock: a page never waits for a request being counted
+		if _, err = s.Store.GetState(ctx, cred.BudgetKey, &b); err != nil {
+			return status, err
+		}
+		limit, err := s.hourlyLimit(ctx, cred)
+		if err != nil {
+			return status, err
+		}
+		status.RequestsUsed = b.requestsUsed(s.Now().UTC(), cred, limit)
 	}
 	if status.TokenSource, err = s.tokenSourceView(ctx); err != nil {
 		return status, err
@@ -185,7 +195,8 @@ func (s *Server) githubStatus(ctx context.Context) (api.GitHubStatus, error) {
 }
 
 func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
-	window, d, ok := parseOverviewWindow(w, r, "24h")
+	ctx := s.withRequestNow(r.Context())
+	window, ok := parseOverviewWindow(w, r, s.requestNow(ctx))
 	if !ok {
 		return
 	}
@@ -197,9 +208,9 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ctx, done := s.withSteps(r.Context(), "overview "+window)
+	ctx, done := s.withSteps(ctx, "overview "+window.name)
 	defer done()
-	out, err := s.computeOverviewScoped(ctx, window, d, filter, repos...)
+	out, err := s.computeOverviewScoped(ctx, window, filter, repos...)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -211,47 +222,34 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 // The MCP fleet_summary tool uses it too, so its numbers are the
 // dashboard's.
 //
-// Job-based fields (the job tiles, minutes, providers, recent jobs and the
-// daily queue trend) cover the whole window. Sample-based ones
-// (utilization, coverage and the timeseries) cover the sample window: the
-// window itself up to 7 days, else the last 7 days, since machine samples
-// are kept 7 days (SPEC.md §5.2). They are then exactly the 7-day answer,
-// never padded with zeros or empty buckets for the older part.
+// Jobs and charts cover the whole window. Utilization and coverage use
+// only the retained raw samples (at most seven days).
 func (s *Server) computeOverview(ctx context.Context, window string, d time.Duration, repos ...string) (api.Overview, error) {
-	return s.computeOverviewScoped(ctx, window, d, runnerFilter{}, repos...)
+	ctx = s.withRequestNow(ctx)
+	return s.computeOverviewScoped(ctx, presetOverviewWindow(window, d, s.requestNow(ctx)), runnerFilter{}, repos...)
 }
 
 // computeOverviewScoped is computeOverview under a runner filter: its
 // runner numbers cover the runners in scope (overviewScope).
-func (s *Server) computeOverviewScoped(ctx context.Context, window string, d time.Duration, filter runnerFilter, repos ...string) (api.Overview, error) {
+func (s *Server) computeOverviewScoped(ctx context.Context, window overviewWindow, filter runnerFilter, repos ...string) (api.Overview, error) {
 	var out api.Overview
 	now := s.requestNow(ctx)
-	from := now.Add(-d)
-	sampleWindow, sd := sampleSpan(window, d)
-	sfrom := now.Add(-sd)
-	samples, err := s.jobSamples(ctx, sfrom, now)
-	if err != nil {
-		return out, err
-	}
+	from, last := window.from, window.last
 	scope, err := s.overviewRunnerScope(ctx, now, repos, filter)
 	if err != nil {
 		return out, err
 	}
 	scoped := scope != nil && scope.info.Scoped
-	if scoped {
-		samples = scope.samples(samples)
-	}
-	step(ctx, "samples")
-	records, err := s.Store.QueryJobs(ctx, store.JobQuery{From: from, To: now, Repos: repos})
+	records, err := s.Store.QueryJobs(ctx, store.JobQuery{From: from, To: last, Repos: repos})
 	if err != nil {
 		return out, err
 	}
-	waits, err := s.Store.Waits(ctx, records, from, now, store.JobQuery{Repos: repos})
+	waits, err := s.Store.Waits(ctx, records, from, last, store.JobQuery{Repos: repos})
 	if err != nil {
 		return out, err
 	}
 	step(ctx, "jobs")
-	recent, err := s.Store.QueryJobs(ctx, store.JobQuery{From: from, To: now, CompletedNewestFirst: true, Limit: 20, Repos: repos})
+	recent, err := s.Store.QueryJobs(ctx, store.JobQuery{From: from, To: last, CompletedNewestFirst: true, Limit: 20, Repos: repos})
 	if err != nil {
 		return out, err
 	}
@@ -269,23 +267,6 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 		return out, err
 	}
 	step(ctx, "live_jobs")
-	bucket := bucketFor(sd)
-	starts, err := s.Store.JobStarts(ctx, sfrom, now, bucket, repos...)
-	if err != nil {
-		return out, err
-	}
-	step(ctx, "job_starts")
-	machinesSeen, err := s.Store.JobSampleMachines(ctx, sfrom, now)
-	if err != nil {
-		return out, err
-	}
-	if scoped {
-		machinesSeen = scope.machineIDs(machinesSeen)
-	}
-	intervals, err := s.Store.DrainIntervals(ctx, sfrom, now)
-	if err != nil {
-		return out, err
-	}
 	settings, err := s.Store.Settings(ctx)
 	if err != nil {
 		return out, err
@@ -302,10 +283,16 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 		}
 		machines, runners = scope.counts(stopped)
 	}
+	liveRunners, err := s.liveRunners(ctx, now, repos, scope)
+	if err != nil {
+		return out, err
+	}
 	step(ctx, "fleet_counts")
 
-	out = api.Overview{JobsFrozenSince: status.JobsFrozenSince(), Window: window, SampleWindow: sampleWindow, Machines: machines, Runners: runners, GitHub: status,
-		Recent: jobItems(recent), Running: jobItems(running), Live: live, QueueTrend: []api.QueueDay{}}
+	out = api.Overview{JobsFrozenSince: status.JobsFrozenSince(), Window: window.name, SampleWindow: window.sampleWindow, Range: window.custom,
+		ChartEnd: window.to, ChartStepS: int(window.bucket / time.Second),
+		Machines: machines, Runners: runners, GitHub: status,
+		Recent: jobItems(recent), Running: jobItems(running), Live: live, LiveRunners: liveRunners, QueueTrend: []api.QueueDay{}}
 	if len(repos) > 0 {
 		out.Repos, out.FleetWide = repos, overviewFleetWide
 		if scoped {
@@ -335,14 +322,6 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 	}
 	out.Agents = s.agentCounts(machineRows)
 	step(ctx, "agents")
-	// Drain intervals leave utilization, coverage and the runner series;
-	// job minutes and the CPU series are kept whole (SPEC.md §6).
-	drains := analytics.NewDrains(intervals, now)
-	weights := analytics.WindowWeights(samples, drains, sfrom)
-	totals := analytics.Totals(weights)
-	totals.ExcludeDrains(machinesSeen, drains, now, sd)
-	out.UtilizationPct, out.CoveragePct = totals.Utilization(), totals.Coverage(sd)
-	step(ctx, "utilization")
 	out.Draining, err = s.drainSummaries(ctx, now)
 	if err != nil {
 		return out, err
@@ -379,24 +358,16 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 	fleet.AddWaits(waits)
 	out.Jobs = fleet.Summary()
 	step(ctx, "job_stats")
-	if d >= 14*24*time.Hour {
-		// Starts by start time alone: a job created any time before the
-		// window that starts in it counts.
-		starts, err := s.Store.FleetStartsByDay(ctx, analytics.TrendOrigin(from), from, now, repos...)
-		if err != nil {
-			return out, err
-		}
-		out.QueueTrend = analytics.QueueTrend(waits, starts, from, now)
-		step(ctx, "queue_trend")
+	if err := s.overviewQueueTimes(ctx, &out, window, waits); err != nil {
+		return out, err
 	}
-	out.Timeseries = overviewSeries(sfrom, sd, starts, weights)
-	step(ctx, "timeseries")
+	step(ctx, "queue_trend")
 	// Waiting jobs: live, and over time from queue samples (SPEC.md §6).
 	wait, err := s.waitingPicture(ctx, now, repos...)
 	if err != nil {
 		return out, err
 	}
-	fleetRunners, listing, queued := wait.runners, wait.listing, wait.queued // before a runner filter narrows them
+	serving, listing, queued := wait.serving, wait.listing, wait.queued // before a runner filter narrows them
 	if scoped {
 		if wait, err = wait.scoped(scope); err != nil {
 			return out, err
@@ -407,7 +378,19 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 		out.Runners.Reserved = wait.reserved
 	}
 	step(ctx, "waiting")
-	usage, err := s.Store.JobUsageSince(ctx, from)
+	var usage map[int64]api.JobUsageStats
+	if window.custom != nil {
+		// An old link must not read every usage record since its start.
+		var ids []int64
+		for _, j := range records {
+			if j.RanOn == api.RanOnFleet {
+				ids = append(ids, j.ID)
+			}
+		}
+		usage, err = s.Store.JobUsage(ctx, ids)
+	} else {
+		usage, err = s.Store.JobUsageSince(ctx, from)
+	}
 	if err != nil {
 		return out, err
 	}
@@ -418,6 +401,12 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 	}
 	setCapability(&out, wait, records, usage)
 	step(ctx, "capability")
+	if out.MachineTiming, err = s.machineTimingSummary(ctx, from, last, now); err != nil {
+		return out, err
+	}
+	if out.MachineTiming != nil && len(repos) > 0 {
+		out.FleetWide = append(slices.Clone(out.FleetWide), "machine_timing")
+	}
 	// Burst is decided for the whole fleet: a project or runner filter
 	// narrows the view, never the decision.
 	if settings.Burst.Mode != api.BurstOff {
@@ -429,16 +418,89 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 			queued = fleet.Ready
 			out.FleetWide = append(slices.Clone(out.FleetWide), "burst")
 		}
-		if out.Burst, err = s.burstNow(ctx, fleetRunners, listing, queued, settings, status, now); err != nil {
+		if out.Burst, err = s.burstNow(ctx, serving, listing, queued, settings, status, now); err != nil {
 			return out, err
 		}
 		step(ctx, "burst")
 	}
-	queue, err := s.Store.QueueSamples(ctx, sfrom.Add(-queueSampleSpanMax), now, repos...)
-	if err != nil {
-		return out, err
+	poll := max(settings.PollIntervalS, status.PollIntervalS)
+	err = s.overviewChart(ctx, &out, window, scope, records, queueSampleSpan(poll))
+	return out, err
+}
+
+// overviewSamples uses only the retained part of the selection.
+func (s *Server) overviewSamples(ctx context.Context, out *api.Overview, window overviewWindow, scope *overviewScope) ([]analytics.WeightedSample, error) {
+	sfrom, to := window.sampleFrom, window.to
+	if !sfrom.Before(to) {
+		return nil, nil
 	}
-	queueSeries(out.Timeseries, queue, bucket, queueSampleSpan(max(settings.PollIntervalS, status.PollIntervalS)), now)
+	sd := to.Sub(sfrom)
+	samples, err := s.jobSamples(ctx, sfrom, window.last)
+	if err != nil {
+		return nil, err
+	}
+	machinesSeen, err := s.Store.JobSampleMachines(ctx, sfrom, window.last)
+	if err != nil {
+		return nil, err
+	}
+	scoped := scope != nil && scope.info.Scoped
+	if scoped {
+		samples = scope.samples(samples)
+		machinesSeen = scope.machineIDs(machinesSeen)
+	}
+	step(ctx, "samples")
+	intervals, err := s.Store.DrainIntervals(ctx, sfrom, to)
+	if err != nil {
+		return nil, err
+	}
+	// Drain intervals leave utilization, coverage and the runner series.
+	// Job minutes and the CPU series are kept whole (SPEC.md §6).
+	drains := analytics.NewDrains(intervals, to)
+	weights := analytics.WindowWeights(samples, drains, sfrom)
+	totals := analytics.Totals(weights)
+	totals.ExcludeDrains(machinesSeen, drains, to, sd)
+	out.UtilizationPct, out.CoveragePct = totals.Utilization(), totals.Coverage(sd)
+	step(ctx, "utilization")
+	return weights, nil
+}
+
+func (s *Server) overviewChart(ctx context.Context, out *api.Overview, w overviewWindow, scope *overviewScope, records []store.JobRecord, span time.Duration) error {
+	weights, err := s.overviewSamples(ctx, out, w, scope)
+	if err != nil {
+		return err
+	}
+	scoped := scope != nil && scope.info.Scoped
+	var hours []store.RunnerHour
+	var peaks []store.QueueSample
+	if !w.archiveTo.IsZero() {
+		hours, peaks, err = s.Store.OverviewHours(ctx, w.from, w.archiveTo, s.requestNow(ctx), out.Repos...)
+		if err != nil {
+			return err
+		}
+		if scoped {
+			hours = scope.runnerHours(hours)
+		}
+	}
+	origin := w.origin(w.bucket)
+	starts, err := s.Store.OverviewJobStarts(ctx, origin, w.from, w.last, w.bucket, w.custom != nil, out.Repos...)
+	if err != nil {
+		return err
+	}
+	step(ctx, "job_starts")
+	out.Timeseries = overviewSeries(origin, w.to.Sub(origin), w.bucket, starts, weights, hours...)
+	step(ctx, "timeseries")
+	for _, q := range peaks {
+		// A peak belongs only to the bucket containing its whole hour.
+		queuePeak(&out.Timeseries[q.T.Sub(origin)/w.bucket], q)
+	}
+	if w.sampleFrom.Before(w.to) {
+		queue, err := s.Store.QueueSamples(ctx, w.queueFrom, w.last, out.Repos...)
+		if err != nil {
+			return err
+		}
+		queueSeries(out.Timeseries, queue, w.bucket, span, w.to)
+	}
+	out.Timeseries[0].T = w.from
 	if scoped {
 		// Queue samples record idle_cant_take for the whole fleet only:
 		// under a runner scope it is unknown, never another group's runners.
@@ -447,38 +509,21 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 		}
 	}
 	step(ctx, "queue_series")
-	if status.Configured {
-		// Jobs created before the series (up to 72 h, like live jobs) still
-		// count for the buckets their run overlaps: only those that ran
-		// outside the fleet into it (runningAfter keeps exactly those).
-		var earlier, inSeries []store.JobRecord
-		if sd == d {
-			// The store narrows to a superset first.
-			earlier, err = s.Store.QueryJobs(ctx, store.JobQuery{From: sfrom.Add(-72 * time.Hour), To: sfrom.Add(-time.Second), Repos: repos,
-				OutsideRunningAfter: sfrom})
-			if err != nil {
-				return out, err
-			}
-			inSeries = records
-		} else {
-			// A longer window already holds them: the 7-day answer's jobs,
-			// split on whole seconds exactly as the store's queries above
-			// (created_at >= sfrom, and >= sfrom − 72 h, as Unix seconds), so
-			// a clock with a fraction of a second gives the same buckets.
-			lo, hi := sfrom.Add(-72*time.Hour).Unix(), sfrom.Unix()
-			for _, j := range records {
-				switch c := j.CreatedAt.Unix(); {
-				case c >= hi:
-					inSeries = append(inSeries, j)
-				case c >= lo:
-					earlier = append(earlier, j)
-				}
-			}
+	if out.GitHub.Configured && out.HistoryStart != nil && out.HistoryStart.Before(w.to) {
+		// The lookback and records are disjoint, even on expired links.
+		earlier, err := s.Store.QueryJobs(ctx, store.JobQuery{From: w.from.Add(-72 * time.Hour), To: w.from.Add(-time.Second),
+			Repos: out.Repos, OutsideRunningAfter: w.from})
+		if err != nil {
+			return err
 		}
-		outsideBusy(out.Timeseries, append(runningAfter(earlier, sfrom), inSeries...), bucket, now)
+		points := out.Timeseries
+		for len(points) > 1 && !points[1].T.After(*out.HistoryStart) {
+			points = points[1:]
+		}
+		outsideBusy(points, append(records, runningAfter(earlier, w.from)...), w.bucket, w.to)
 		step(ctx, "outside_series")
 	}
-	return out, nil
+	return nil
 }
 
 // overviewFleetWide: what a project filter can't narrow (SPEC §7.1).
@@ -490,24 +535,38 @@ var overviewFleetWide = []string{"machines", "runners", "utilization_pct", "cove
 	"timeseries.busy_runners", "timeseries.online_runners", "timeseries.cpu_pct", "timeseries.idle_cant_take",
 	"waiting.idle_runners", "waiting.reserved_labels", "machine_alerts"}
 
-func overviewSeries(from time.Time, d time.Duration, starts map[int]int, samples []analytics.WeightedSample) []api.OverviewPt {
-	bucket := bucketFor(d)
-	points := make([]api.OverviewPt, int(d/bucket))
+func overviewSeries(from time.Time, d, bucket time.Duration, starts map[int]int, samples []analytics.WeightedSample, hours ...store.RunnerHour) []api.OverviewPt {
+	points := make([]api.OverviewPt, (d+bucket-1)/bucket)
 	for i := range points {
 		points[i].T = from.Add(time.Duration(i) * bucket)
 	}
-	index := func(t time.Time) int { return min(int(t.Sub(from)/bucket), len(points)-1) }
 	for i, count := range starts {
 		points[min(i, len(points)-1)].JobsStarted += count
 	}
 	type machinePoint struct{ Seconds, Online, Busy, CPU, CPUSeconds float64 }
-	grouped := make([]map[string]machinePoint, len(points))
-	for _, sample := range samples {
-		i := index(sample.T)
+	grouped := make([]map[string]*machinePoint, len(points))
+	at := func(t time.Time, id string) *machinePoint {
+		i := min(int(t.Sub(from)/bucket), len(points)-1)
 		if grouped[i] == nil {
-			grouped[i] = make(map[string]machinePoint)
+			grouped[i] = make(map[string]*machinePoint)
 		}
-		current := grouped[i][sample.MachineID]
+		p := grouped[i][id]
+		if p == nil {
+			p = &machinePoint{}
+			grouped[i][id] = p
+		}
+		return p
+	}
+	// A wide bucket can contain both old hours and raw readings.
+	// Combine eligible seconds before taking each machine's average.
+	for _, h := range hours {
+		current := at(h.Hour, h.MachineID)
+		current.Seconds += float64(h.Seconds)
+		current.Online += float64(h.Online) * float64(h.Seconds)
+		current.Busy += float64(h.Busy) * float64(h.Seconds)
+	}
+	for _, sample := range samples {
+		current := at(sample.T, sample.MachineID)
 		// CPU is a host chart: drains do not clip it.
 		current.CPU += sample.CPU * sample.HostSeconds
 		current.CPUSeconds += sample.HostSeconds
@@ -516,7 +575,6 @@ func overviewSeries(from time.Time, d time.Duration, starts map[int]int, samples
 			current.Online += float64(*sample.Online) * sample.RunnerSeconds
 			current.Busy += float64(*sample.Busy) * sample.RunnerSeconds
 		}
-		grouped[i][sample.MachineID] = current
 	}
 	for i, machines := range grouped {
 		var cpu, online, busy float64
@@ -573,15 +631,20 @@ func jobItems(records []store.JobRecord) []api.Job {
 }
 
 // outsideBusy sets each point's average count of jobs running outside the
-// fleet, from the jobs' start and completion times; a job still running
-// counts until now.
-func outsideBusy(points []api.OverviewPt, records []store.JobRecord, bucket time.Duration, now time.Time) {
+// fleet, from job times clipped to the bucket and selection end.
+func outsideBusy(points []api.OverviewPt, records []store.JobRecord, bucket time.Duration, to time.Time) {
 	busy := make([]float64, len(points))
+	until := func(i int) int64 {
+		if i+1 < len(points) {
+			return points[i+1].T.Unix()
+		}
+		return to.Unix()
+	}
 	for _, job := range records {
 		if job.Provider == "" || job.Provider == api.ProviderFleet || job.StartedAt == nil {
 			continue
 		}
-		start, end := job.StartedAt.Unix(), now.Unix()
+		start, end := job.StartedAt.Unix(), to.Unix()
 		if job.CompletedAt != nil {
 			end = job.CompletedAt.Unix()
 		} else if job.Unconfirmed {
@@ -591,15 +654,18 @@ func outsideBusy(points []api.OverviewPt, records []store.JobRecord, bucket time
 				end = max(start, job.ConfirmedAt.Unix())
 			}
 		}
-		for i, p := range points {
-			lo, hi := max(start, p.T.Unix()), min(end, p.T.Add(bucket).Unix())
+		end = min(end, to.Unix())
+		// A clipped first bucket can put this estimate one bucket early.
+		first := max(0, int((start-points[0].T.Unix())/int64(bucket/time.Second)))
+		for i := first; i < len(points) && points[i].T.Unix() < end; i++ {
+			lo, hi := max(start, points[i].T.Unix()), min(end, until(i))
 			if hi > lo {
 				busy[i] += float64(hi - lo)
 			}
 		}
 	}
 	for i := range points {
-		v := busy[i] / bucket.Seconds()
+		v := busy[i] / float64(until(i)-points[i].T.Unix())
 		points[i].OutsideBusyRunners = &v
 	}
 }

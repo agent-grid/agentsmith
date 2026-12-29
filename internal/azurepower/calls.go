@@ -19,9 +19,11 @@ const (
 	opRead op = iota
 	opStart
 	opDeallocate
+	opSchedule
 )
 
-// call is a request on one VM: its resource id, then suffix and query.
+// call is a request on one VM: its resource id, then suffix and query. That of
+// opSchedule goes to scheduleID instead.
 type call struct {
 	method, suffix, query string
 }
@@ -37,28 +39,33 @@ var calls = map[op]call{
 	opRead:       {http.MethodGet, "", "&$expand=instanceView"},
 	opStart:      {http.MethodPost, "/start", ""},
 	opDeallocate: {http.MethodPost, "/deallocate", ""},
+	opSchedule:   {http.MethodGet, "", ""},
 }
 
 // readPauses are the waits before a read is sent again: three sends at most.
 var readPauses = []time.Duration{500 * time.Millisecond, 2 * time.Second}
 
 // do sends one call for one VM. Only a read is sent again when there was no
-// usable answer; a start or deallocate goes out once.
-func (c *Client) do(ctx context.Context, o op, vmID string, dst any) *Error {
+// usable answer; a start goes out once, or twice after a 401.
+// A deallocate has its own way: DeallocateOnce.
+func (c *Client) do(ctx context.Context, o op, vmID string, dst any, dispatched func()) *Error {
 	k, known := calls[o]
-	if !known || !validVMID(vmID) {
+	if !known || o == opDeallocate || !validVMID(vmID) {
 		return &Error{Code: CodeInvalid, Definite: true}
 	}
 	if now := c.now(); now.Before(c.cert.notBefore) || !now.Before(c.cert.notAfter) {
 		return &Error{Code: CodeCredential, Definite: true}
 	}
 	address := c.management + vmID + k.suffix + "?api-version=" + computeVersion + k.query
+	if o == opSchedule {
+		address = c.management + scheduleID(vmID) + "?api-version=" + scheduleVersion
+	}
 	if k.method != http.MethodGet {
-		return c.once(ctx, k.method, address, dst)
+		return c.once(ctx, k.method, address, dst, dispatched)
 	}
 	var failure *Error
 	for i := 0; ; i++ {
-		failure = c.once(ctx, k.method, address, dst)
+		failure = c.once(ctx, k.method, address, dst, nil)
 		if failure != nil {
 			// A read changes nothing, whatever became of it.
 			failure = &Error{Code: failure.Code, Definite: true}
@@ -72,7 +79,7 @@ func (c *Client) do(ctx context.Context, o op, vmID string, dst any) *Error {
 // once sends a request to the management host and decodes a 200 answer into
 // dst, unless dst is nil: then the status alone is the answer. A 401 means
 // nothing was done, so it is sent once more with a new token.
-func (c *Client) once(ctx context.Context, method, address string, dst any) *Error {
+func (c *Client) once(ctx context.Context, method, address string, dst any, dispatched func()) *Error {
 	unavailable := &Error{Code: CodeUnavailable}
 	var status int
 	var answer []byte
@@ -80,16 +87,19 @@ func (c *Client) once(ctx context.Context, method, address string, dst any) *Err
 	for range 2 {
 		bearer, failure := c.bearer(ctx, used)
 		if failure != nil {
-			return failure // without a token the request itself was never sent
+			return failure
 		}
 		used = bearer
-		req, err := http.NewRequestWithContext(ctx, method, address, http.NoBody)
-		if err != nil {
-			return &Error{Code: CodeInvalid, Definite: true}
+		req, failure := c.request(ctx, method, address, bearer)
+		if failure != nil {
+			return failure
 		}
-		req.Header.Set("Authorization", "Bearer "+bearer)
+		if dispatched != nil && ctx.Err() == nil {
+			dispatched()
+			dispatched = nil // a 401 can cause a second POST
+		}
 		var ok bool
-		status, answer, ok = c.roundTrip(req)
+		status, _, answer, ok = roundTrip(c.http, req)
 		// What was accepted stays so when its body is cut off.
 		if !ok && (dst != nil || !accepted(status)) {
 			return unavailable
@@ -107,33 +117,49 @@ func (c *Client) once(ctx context.Context, method, address string, dst any) *Err
 	return nil
 }
 
+// request is the only place that builds one for the management host.
+func (c *Client) request(ctx context.Context, method, address, bearer string) (*http.Request, *Error) {
+	req, err := http.NewRequestWithContext(ctx, method, address, http.NoBody)
+	if err != nil {
+		return nil, &Error{Code: CodeInvalid, Definite: true}
+	}
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	return req, nil
+}
+
 func accepted(status int) bool {
 	return status == http.StatusOK || status == http.StatusAccepted
 }
 
 // roundTrip sends req and reads its whole answer. ok is false when there is
-// none, or it is cut off or too big. The error itself is dropped: it can
+// none (status 0), or it is cut off or too big. The error itself is dropped: it can
 // hold the URL and what was sent.
-func (c *Client) roundTrip(req *http.Request) (status int, body []byte, ok bool) {
+func roundTrip(client *http.Client, req *http.Request) (status int, header http.Header, body []byte, ok bool) {
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "agentsmith")
-	resp, err := c.http.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
-		return 0, nil, false
+		return 0, nil, nil, false
 	}
 	defer resp.Body.Close()
 	body, err = io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
-	return resp.StatusCode, body, err == nil && len(body) <= maxBody
+	return resp.StatusCode, resp.Header, body, err == nil && len(body) <= maxBody
 }
 
-// classify turns a failed answer of the management host into a fixed code.
-func classify(status int, body []byte) *Error {
+// errorCode is the code in Azure's JSON of a failure, "" when it is none.
+func errorCode(body []byte) string {
 	var answer struct {
 		Error struct {
 			Code string `json:"code"`
 		} `json:"error"`
 	}
-	_ = json.Unmarshal(body, &answer) // no code when it is not Azure's JSON
+	_ = json.Unmarshal(body, &answer)
+	return answer.Error.Code
+}
+
+// classify turns a failed answer of the management host into a fixed code.
+func classify(status int, body []byte) *Error {
+	code := errorCode(body)
 	definite := func(code string) *Error { return &Error{Code: code, Definite: true} }
 	switch {
 	case status == http.StatusTooManyRequests:
@@ -144,10 +170,10 @@ func classify(status int, body []byte) *Error {
 		return definite(CodeCredential)
 	case status == http.StatusForbidden:
 		return definite(CodeForbidden)
-	case status == http.StatusNotFound && answer.Error.Code == "":
+	case status == http.StatusNotFound && code == "":
 		// Not Azure's own answer: nothing is known about the VM.
 		return &Error{Code: CodeUnavailable}
-	case status == http.StatusNotFound && strings.Contains(strings.ToLower(answer.Error.Code), "subscription"):
+	case status == http.StatusNotFound && strings.Contains(strings.ToLower(code), "subscription"):
 		// The sign-in does not see the subscription: that says nothing about the VM.
 		return definite(CodeForbidden)
 	case status == http.StatusNotFound:

@@ -24,7 +24,7 @@ type Capability struct {
 	// are there for their unknown labels. They are never in Runners.
 	PossibleUnknown, PossibleUnknownBusy int
 	// Waiting jobs ask for the set now; Oldest is when the oldest of them
-	// was created (zero with none).
+	// began to wait (zero with none).
 	Waiting int
 	Oldest  time.Time
 	// WaitingRunners are the Runners able to serve a repo whose jobs wait:
@@ -41,7 +41,7 @@ type Capability struct {
 	WaitingUnknown, WaitingUnknownBusy int
 	// IdleCanTake are the idle runners among WaitingRunners.
 	// TakeableSince is when the oldest waiting job such a runner can take
-	// was created, of those the last read saw (Job.Unseen; zero with none).
+	// began to wait, of those the last read saw (Job.Unseen; zero with none).
 	IdleCanTake   int
 	TakeableSince time.Time
 	// Jobs is how many of the window's jobs asked for the set.

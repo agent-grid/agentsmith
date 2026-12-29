@@ -179,13 +179,13 @@ function loadSize(pct) {
   return n <= 1 ? 'just over' : `about ${n} times`;
 }
 
-// "94% disk-full and swapping", from one matching machine's pressure codes.
+// "94% disk-full and short of memory", from one matching machine's pressure codes.
 // size: with how much it is overloaded, for tips.
 export function pressureWords(m, size = false) {
   const p = (m && m.pressure) || [];
   const parts = [];
   if (p.includes('disk_full')) parts.push(`${m.disk_pct != null ? Math.round(m.disk_pct) : 90}% disk-full${m.disk_mount ? ` on ${m.disk_mount}` : ''}`);
-  if (p.includes('memory_swap')) parts.push('swapping');
+  if (p.includes('memory_swap')) parts.push('short of memory');
   // Never as a bare figure: load as a share of the cores ("327%") says nothing
   // by itself. Last, as its size follows a colon.
   if (p.includes('load_high')) parts.push(`overloaded${size && m.load_pct > 0 ? `: ${loadSize(m.load_pct)} the work its processors can do` : ''}`);
@@ -250,7 +250,7 @@ function causeWords(g) {
   return null;
 }
 
-// ", which is 94% disk-full and swapping", after a match line that ends on the
+// ", which is 94% disk-full and short of memory", after a match line that ends on the
 // one machine; "; mac-1 is overloaded" when it does not. '' without pressure.
 function pressedWords(g, size = false) {
   const ms = g.matching || [], hot = g.cause === 'saturated' ? ms.filter(m => (m.pressure || []).length) : [];

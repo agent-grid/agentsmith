@@ -295,7 +295,9 @@ func TestBurstOneWayOut(t *testing.T) {
 		"burst/azure internal/server/burst.go":             {"Config", "DefaultVMSize"},
 		"burst/ghrunners internal/server/burst_clients.go": {"New"},
 		"azurepower internal/server/scaler_azure.go": {"Config", "New", "VM", "Error", "Power", "Running", "Starting", "Stopping", "Deallocated", "Stopped", "Unknown",
-			"CodeCredential", "CodeForbidden", "CodeNotFound", "CodeInvalid", "CodeUnavailable"},
+			"CodeCredential", "CodeForbidden", "CodeNotFound", "CodeInvalid", "CodeUnavailable", "CodeRateLimited", "CodeLocked",
+			"StopAnswer", "OperationState", "OperationSucceeded", "OperationFailed", "OperationOpen", // what became of one stop
+			"Schedule"}, // the answer of a read: when Azure itself turns a VM off
 	}
 	// The scaler reads every runner right before it acts, and changes none.
 	orgReads := map[string][]string{"internal/server/scaler_act.go": {"OrgRunners"}}
@@ -586,6 +588,7 @@ func TestBurstLoopsStartAndStop(t *testing.T) {
 		orphan := burst.VMName(testInstall, burst.NewRowID())
 		e.out.vms[orphan] = burst.VM{Name: orphan}
 		ctx, stop := context.WithCancel(t.Context())
+		defer func() { stop(); e.srv.Wait() }() // also when a check stops the test
 		listing := make(chan struct{})
 		if tc.want {
 			e.out.onList = func(ctx context.Context) { close(listing); <-ctx.Done(); e.out.err = ctx.Err() }

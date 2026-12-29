@@ -70,7 +70,7 @@ func TestMachinesHeldRunners(t *testing.T) {
 		if want[0] == "mini-3" {
 			label = "macos"
 		}
-		got := runJS(t, strings.Replace(cardHarness, `const ov = await import`, mockScenario(scenario)+`const ov = await import`, 1)+`
+		got := runJS(t, strings.Replace(cardHarness, `const ov = await import`, mockScenario(scenario)+`const ov = await import`, 1)+waitForJS+`
 const page = await import("./js/pages/machines.js");
 // How many runners are busy moves with the mock's clock: the test reads the
 // words and the other numbers, and writes N for that one.
@@ -79,7 +79,7 @@ for (const filter of ["", "runner_labels=`+label+`"]) {
   const main = new Node("main"), ctx = { main, query: new URLSearchParams(filter), params: {}, reload() {}, repaint() {}, setQuery() {} };
   // The runner filter's counts come in the background: render once they are in.
   await page.load(ctx);
-  await new Promise(r => setTimeout(r, 150));
+  await waitFor(() => ctx.runnerLabels.loaded, "runner filter counts");
   page.view(ctx, await page.load(ctx));
   let row = null;
   walk(main, n => { if (n.tag === "tr" && text(n).startsWith("`+want[0]+`")) row = n; });
@@ -114,19 +114,21 @@ func TestMachinesOfflineRunnersWarn(t *testing.T) {
 		// Then the machine itself went down: offline, never held.
 		"undraineddown": {"build-1", "– not available | warn: none", "5 runners with this label none online 5 offline | warn: none"},
 	} {
-		got := runJS(t, strings.Replace(cardHarness, `const ov = await import`, mockScenario(scenario)+`const ov = await import`, 1)+`
+		got := runJS(t, strings.Replace(cardHarness, `const ov = await import`, mockScenario(scenario)+`const ov = await import`, 1)+waitForJS+`
 const page = await import("./js/pages/machines.js");
 const text = n => n.textContent.replace(/\s+/g, " ").trim().replace(/\b\d+ (of|busy of) (?=[1-9])/g, "N $1 ");
 for (const filter of ["", "runner_labels=linux"]) {
   const main = new Node("main"), ctx = { main, query: new URLSearchParams(filter), params: {}, reload() {}, repaint() {}, setQuery() {} };
   await page.load(ctx);
-  await new Promise(r => setTimeout(r, 150));
+  await waitFor(() => ctx.runnerLabels.loaded, "runner filter counts");
   page.view(ctx, await page.load(ctx));
   let row = null, warn = [];
   walk(main, n => { if (n.tag === "tr" && text(n).startsWith("`+want[0]+`")) row = n; });
   const cell = row.kids.filter(k => k && k.tag === "td")[3];
   walk(cell, n => { if (n.classList && n.classList.contains("warn") && n.classList.contains("flag")) warn.push(text(n)); });
-  console.log(text(cell) + " | warn: " + (warn.join(",") || "none"));
+  // Its part in the jobs waiting now, last in the cell, hangs on the simulated
+  // jobs (TestOverviewLocallyUndrainedWaiting has that).
+  console.log(text(cell).replace(/ (Whole machine: )?\d+ idle can't take the waiting jobs.*$/, "") + " | warn: " + (warn.join(",") || "none"));
 }
 process.exit(0);`)
 		if got != want[1]+"\n"+want[2] {
@@ -140,12 +142,12 @@ process.exit(0);`)
 // card, Capacity and Machines say the same, and none calls them offline.
 func TestStopMarkedMachineIsHeldEverywhere(t *testing.T) {
 	t.Parallel()
-	got := runJS(t, strings.Replace(cardHarness, `const ov = await import`, mockScenario("heldmachine")+`const ov = await import`, 1)+liveCards+`
+	got := runJS(t, strings.Replace(cardHarness, `const ov = await import`, mockScenario("heldmachine")+`const ov = await import`, 1)+liveCards+waitForJS+`
 const cap = await import("./js/pages/capacity.js");
 async function draw(page, q) {
   const main = new Node("main"), ctx = { main, query: new URLSearchParams(q), params: {}, reload() {}, repaint() {}, setQuery() {} };
   await page.load(ctx);
-  await new Promise(r => setTimeout(r, 150));
+  await waitFor(() => ctx.runnerLabels.loaded, "runner filter counts");
   page.view(ctx, await page.load(ctx));
   return main;
 }

@@ -83,6 +83,10 @@ type ProvisionFact struct {
 	// predates role labels.
 	Roles    map[string][]string
 	Draining bool // drain_desired = drain (draining or drained)
+	// Undrained: Draining, and undone on the machine itself, so the drain holds
+	// nothing (drainHoldsSQL). For what the pages show; orders, the scaler,
+	// burst and routing go by Draining.
+	Undrained bool
 }
 
 // provisionAudit is the fixed detail of a provision audit row: never a
@@ -146,7 +150,8 @@ func storeProvisionAllow(ctx context.Context, tx *sql.Tx, machineID string, now 
 
 // ProvisionFacts returns each live machine's provision facts.
 func (s *Store) ProvisionFacts(ctx context.Context) (map[string]ProvisionFact, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT id, provision_allow_json, provision_roles_json, drain_desired, admission_closed, degraded_json FROM machines WHERE revoked_at IS NULL`)
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, provision_allow_json, provision_roles_json, drain_desired, admission_closed, degraded_json,
+		drain_desired = 'drain' AND NOT `+drainHoldsSQL+` FROM machines m WHERE revoked_at IS NULL`)
 	if err != nil {
 		return nil, err
 	}
@@ -155,10 +160,11 @@ func (s *Store) ProvisionFacts(ctx context.Context) (map[string]ProvisionFact, e
 	for rows.Next() {
 		var id, desired, closed, degraded string
 		var allow, roles sql.NullString
-		if err := rows.Scan(&id, &allow, &roles, &desired, &closed, &degraded); err != nil {
+		var undrained bool
+		if err := rows.Scan(&id, &allow, &roles, &desired, &closed, &degraded, &undrained); err != nil {
 			return nil, err
 		}
-		f := ProvisionFact{Draining: desired == "drain", AdmissionClosed: closed}
+		f := ProvisionFact{Draining: desired == "drain", Undrained: undrained, AdmissionClosed: closed}
 		_ = json.Unmarshal([]byte(degraded), &f.Degraded)
 		if allow.Valid {
 			f.Advertised = true
@@ -177,16 +183,18 @@ func (s *Store) ProvisionFacts(ctx context.Context) (map[string]ProvisionFact, e
 
 // RunnerRow is one runner of a machine's latest snapshot.
 type RunnerRow struct {
-	MachineID string
-	RootHash  string
-	Name      string
-	Scope     string
-	GitHubID  *int64
-	Listener  bool
-	Busy      bool
-	Stopped   bool // on purpose (runnerStoppedSQL)
-	Managed   bool
-	Labels    []string
+	// SnapshotAt is zero when the latest heartbeat did not include these runners.
+	SnapshotAt int64
+	MachineID  string
+	RootHash   string
+	Name       string
+	Scope      string
+	GitHubID   *int64
+	Listener   bool
+	Busy       bool
+	Stopped    bool // on purpose (runnerStoppedSQL)
+	Managed    bool
+	Labels     []string
 	// ServiceHint is a Windows service identity's flattened `owner-repo`
 	// scope (or a legacy runner's flattened scope, legacyWindowsServiceHint):
 	// a hint, never a registration. Empty otherwise.
@@ -212,7 +220,8 @@ var runnerListed = `(EXISTS (SELECT 1 FROM gh_runners l WHERE l.repo = LOWER(r.s
 func (s *Store) AllRunners(ctx context.Context) ([]RunnerRow, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT r.machine_id, r.root_hash, r.name, r.scope, r.github_runner_id, r.listener, r.busy, `+runnerStoppedSQL+`, r.managed, r.labels_json,
 		CASE WHEN r.identity_source = 'service' AND r.scope = '' THEN r.service_scope_hint
-			WHEN `+legacyWindowsServiceHint("r", "m")+` THEN r.scope ELSE '' END, `+runnerListed+`
+			WHEN `+legacyWindowsServiceHint("r", "m")+` THEN r.scope ELSE '' END, `+runnerListed+`,
+		CASE WHEN m.runner_snapshot_current=1 THEN COALESCE(m.last_seen_at,0) ELSE 0 END
 		FROM runners r JOIN machines m ON m.id = r.machine_id WHERE m.revoked_at IS NULL ORDER BY r.machine_id, r.name`)
 	if err != nil {
 		return nil, err
@@ -223,7 +232,7 @@ func (s *Store) AllRunners(ctx context.Context) ([]RunnerRow, error) {
 		var r RunnerRow
 		var gid sql.NullInt64
 		var labels string
-		if err := rows.Scan(&r.MachineID, &r.RootHash, &r.Name, &r.Scope, &gid, &r.Listener, &r.Busy, &r.Stopped, &r.Managed, &labels, &r.ServiceHint, &r.Listed); err != nil {
+		if err := rows.Scan(&r.MachineID, &r.RootHash, &r.Name, &r.Scope, &gid, &r.Listener, &r.Busy, &r.Stopped, &r.Managed, &labels, &r.ServiceHint, &r.Listed, &r.SnapshotAt); err != nil {
 			return nil, err
 		}
 		if gid.Valid {

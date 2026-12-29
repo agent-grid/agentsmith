@@ -144,7 +144,15 @@ func TestOverviewScopedToRunnerGroup(t *testing.T) {
 	if want := (api.RunnerLabelCounts{Total: 10, Online: 10, Busy: 4}); matching.Matching != want {
 		t.Fatalf("matching runners now: %+v, want %+v", matching.Matching, want)
 	}
+	// Seven are busy, none on the second machine. A runner filter does not
+	// narrow the jobs, so not the busy runners here either.
+	if want := (api.LiveRunners{Busy: 7, IdleMachines: 1}); all.LiveRunners == nil || *all.LiveRunners != want {
+		t.Fatalf("live runners: %+v, want %+v", all.LiveRunners, want)
+	}
 	ci := overview("runner_groups=acme:1")
+	if ci.LiveRunners == nil || *ci.LiveRunners != *all.LiveRunners {
+		t.Fatalf("live runners under a runner filter: %+v", ci.LiveRunners)
+	}
 	s := ci.RunnerScope
 	if s == nil || !s.Scoped || s.GroupsStatus != "partial" || s.SharedMachines != 1 ||
 		len(s.Groups) != 1 || s.Groups[0].Name != "ci" {

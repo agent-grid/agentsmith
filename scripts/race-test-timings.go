@@ -39,20 +39,25 @@ type report struct {
 }
 
 func main() {
-	if len(os.Args) != 3 {
-		fmt.Fprintln(os.Stderr, "usage: race-test-timings REPORT TEST_STATUS")
+	if len(os.Args) != 3 && len(os.Args) != 4 {
+		fmt.Fprintln(os.Stderr, "usage: race-test-timings REPORT TEST_STATUS [WEIGHTS]")
 		os.Exit(2)
 	}
-	if err := summarize(os.Stdin, os.Args[1], os.Args[2] != "0"); err != nil {
+	weights := ""
+	if len(os.Args) == 4 {
+		weights = os.Args[3]
+	}
+	if err := summarize(os.Stdin, os.Args[1], os.Args[2] != "0", weights); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func summarize(input io.ReadSeeker, path string, failed bool) error {
+func summarize(input io.ReadSeeker, path string, failed bool, weights string) error {
 	decoder := json.NewDecoder(input)
 	result := report{Tests: []timing{}}
 	failedTests := make(map[string]bool)
+	running := make(map[string]bool)
 	started, paused := make(map[string]time.Time), make(map[string]bool)
 	last := make(map[string]string) // each test's latest log line
 	var skipped []string
@@ -81,6 +86,12 @@ func summarize(input io.ReadSeeker, path string, failed bool) error {
 				}
 			}
 			continue
+		}
+		switch e.Action {
+		case "run":
+			running[e.Test] = true
+		case "pass", "fail", "skip":
+			delete(running, e.Test)
 		}
 		switch e.Action {
 		case "output":
@@ -114,6 +125,10 @@ func summarize(input io.ReadSeeker, path string, failed bool) error {
 		}
 	}
 	if failed {
+		// A killed test binary ends none of the tests it was running.
+		for test := range running {
+			failedTests[test] = true
+		}
 		if err := printFailureLogs(input, failedTests); err != nil {
 			return err
 		}
@@ -135,6 +150,12 @@ func summarize(input io.ReadSeeker, path string, failed bool) error {
 		for _, test := range result.Tests[:min(20, len(result.Tests))] {
 			fmt.Printf("%8.3fs  %s (%s)\n", test.Seconds, test.Test, test.Outcome)
 		}
+		if weights != "" {
+			// Only a note: without it the report is still worth having.
+			if err := noteUnmeasured(result.Tests, weights); err != nil {
+				fmt.Fprintln(os.Stderr, "could not look for tests without a weight:", err)
+			}
+		}
 	}
 	// Nothing is left out silently: name each skipped test and case, and why.
 	if len(skipped) != 0 {
@@ -150,8 +171,38 @@ func summarize(input io.ReadSeeker, path string, failed bool) error {
 	return os.WriteFile(path, append(data, '\n'), 0600)
 }
 
+// unmeasuredSeconds is what the planner counts for a test without a weight
+// (unmeasuredMS in server-race-shards.go).
+const unmeasuredSeconds = 3
+
+// noteUnmeasured prints a GitHub notice that names the tests that have no
+// weight and take longer than the planner assumes. It fails nothing.
+func noteUnmeasured(tests []timing, path string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var file struct {
+		Weights map[string]int `json:"weights_ms"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		return err
+	}
+	var slow []string
+	for _, test := range tests {
+		if _, ok := file.Weights[test.Test]; !ok && test.Outcome == "pass" && test.Seconds > unmeasuredSeconds {
+			slow = append(slow, fmt.Sprintf("%s (%.1f s)", test.Test, test.Seconds))
+		}
+	}
+	if len(slow) != 0 {
+		fmt.Printf("::notice title=Slow server tests without a race weight::%s. The race lanes count each as %d s. Refresh scripts/server-race-weights.json (SPEC.md, Ordinary CI).\n",
+			strings.Join(slow, ", "), unmeasuredSeconds)
+	}
+	return nil
+}
+
 // Go's JSON mode records verbose output even from passing tests. On failure,
-// replay only package diagnostics and output associated with failed tests.
+// replay only package diagnostics and the output of failed and unfinished tests.
 func printFailureLogs(input io.ReadSeeker, failedTests map[string]bool) error {
 	if _, err := input.Seek(0, io.SeekStart); err != nil {
 		return err

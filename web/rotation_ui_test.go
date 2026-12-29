@@ -18,8 +18,8 @@ say(await overview("backlog"));
 process.exit(0);`)
 	// Just after midnight the time carries its date: "23 Dec, 23:48 PT".
 	const note = `last read (?:\d+ \w+, )?\d\d:\d\d \S+`
-	want := regexp.MustCompile(`(?s)^tile:Waiting for a runner: .*Read earlier 92 ` + note + ` .*167 Oldest .*
-tile:Running: .*Read earlier 8 ` + note + ` .*30 All with agent
+	want := regexp.MustCompile(`(?s)^tile:Waiting for a runner: .*Read earlier 92 ` + note + ` .*167 Oldest .*GitHub read \d\ds ago · 92 read earlier
+tile:Running: .*Read earlier 8 ` + note + ` .*30 All with agent GitHub read \d\ds ago · 8 read earlier
 stale: 
 Live jobs 30 running · 8 ` + note + ` · 167 waiting · 92 ` + note + ` .*
 --

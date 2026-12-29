@@ -31,7 +31,7 @@ for (const min of [5, 15, 45]) {
     + " | " + txt(head));
 }
 process.exit(0);`)
-	want := strings.TrimSuffix(strings.Repeat("Both runners that can take them are busy. | Why true | Machines and runners: fleet-wide\n", 3), "\n")
+	want := strings.TrimSuffix(strings.Repeat("Both runners that can take them are busy. | Why true | Machines and runners: fleet-wide · live from agents\n", 3), "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
@@ -61,7 +61,7 @@ The one runner that can take it is busy.
 2 runners that can take them are free: GitHub should start one soon.
 No online runner can take them.
 No runner is sure to take them: 1 org runner might, but it is busy (group access not verified).
-Both runners that can take them are busy, on mac-1, which is 94% disk-full and swapping.
+Both runners that can take them are busy, on mac-1, which is 94% disk-full and short of memory.
 A runner that can take them is free: GitHub should start one soon.
 All 3 runners that can take them are busy, on mac-1 and mac-1; some of these machines are short of disk or memory, or overloaded.
 It asks for GitHub-hosted runners: none of your runners takes it.

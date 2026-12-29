@@ -90,6 +90,19 @@ func (s *Store) MountFullSince(ctx context.Context, machineID, mount string, pct
 	return at, rows.Err()
 }
 
+// LastDisks is the newest disk list that the machine gave, however old.
+func (s *Store) LastDisks(ctx context.Context, machineID string) (disks []api.DiskMount, err error) {
+	var raw string
+	err = s.DB.QueryRowContext(ctx, `SELECT disks_json FROM samples WHERE machine_id = ? AND disks_json IS NOT NULL ORDER BY t DESC LIMIT 1`, machineID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err == nil {
+		err = json.Unmarshal([]byte(raw), &disks)
+	}
+	return disks, err
+}
+
 func intPtr(v sql.NullInt64) *int {
 	if !v.Valid {
 		return nil
@@ -178,10 +191,10 @@ func (s *Store) SeriesBuckets(ctx context.Context, machineID string, since time.
 
 // JanitorResult counts what one janitor pass deleted.
 type JanitorResult struct {
-	Samples, QueueSamples, DroppedRunners, JobUsage, ScalerActions, Sessions, JoinTokens int64
+	Samples, QueueSamples, DroppedRunners, JobUsage, ScalerActions, ScalerStops, Sessions, JoinTokens int64
 }
 
-// Janitor deletes machine and queue samples and dropped runners older than SampleRetention, job
+// Janitor archives expiring samples and deletes dropped runners older than SampleRetention, job
 // usage no job matched within JobUsageUnmatchedRetention,
 // scaler rows decided and over for ScalerRetention, expired sessions and join tokens that expired or have no uses left.
 func (s *Store) Janitor(ctx context.Context, now time.Time) (JanitorResult, error) {
@@ -191,11 +204,13 @@ func (s *Store) Janitor(ctx context.Context, now time.Time) (JanitorResult, erro
 		arg int64
 		n   *int64
 	}{
-		{`DELETE FROM samples WHERE t < ?`, Unix(now.Add(-SampleRetention)), &out.Samples},
-		{`DELETE FROM queue_samples WHERE t < ?`, Unix(now.Add(-SampleRetention)), &out.QueueSamples},
 		{`DELETE FROM dropped_runners WHERE dropped_at < ?`, Unix(now.Add(-SampleRetention)), &out.DroppedRunners},
 		{`DELETE FROM job_usage WHERE job_id IS NULL AND ended_ms < ?*1000`, Unix(now.Add(-JobUsageUnmatchedRetention)), &out.JobUsage},
 		{`DELETE FROM scaler_actions WHERE at < ?1 AND ended_at < ?1 AND NOT (kind = 'auto' AND ended_at = 0)`, Unix(now.Add(-ScalerRetention)), &out.ScalerActions},
+		// One that may still work, that may yet be sent or whose hold is not
+		// closed stays. Those never sent are many: each check that says no is one.
+		{`DELETE FROM scaler_stops WHERE state IN ('off', 'refused', 'never_sent') AND ended_at < CASE state WHEN 'never_sent' THEN ?1 + ` + neverSentSooner + ` ELSE ?1 END
+			AND NOT EXISTS (SELECT 1 FROM scaler_holds h WHERE h.id = scaler_stops.hold_id AND h.phase <> 'closed')`, Unix(now.Add(-ScalerRetention)), &out.ScalerStops},
 		{`DELETE FROM sessions WHERE expires_at <= ?`, Unix(now), &out.Sessions},
 		// Short codes stay a day past expiry so the dashboard can still say
 		// who used one; long tokens go as soon as they are dead.
@@ -208,7 +223,8 @@ func (s *Store) Janitor(ctx context.Context, now time.Time) (JanitorResult, erro
 		}
 		*st.n, _ = res.RowsAffected()
 	}
-	return out, nil
+	err := s.archiveOverview(ctx, now, &out)
+	return out, err
 }
 
 // SampleNear returns the runner counts of the machine's sample nearest t

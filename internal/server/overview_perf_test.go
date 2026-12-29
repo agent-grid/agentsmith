@@ -287,6 +287,10 @@ func seedBusyWeek(ctx context.Context, st *store.Store, now time.Time, size perf
 			}
 		}
 	}
+	// A run with a job in progress has not finished.
+	if _, err := tx.ExecContext(ctx, `UPDATE runs SET status='in_progress',conclusion='' WHERE id IN (SELECT run_id FROM jobs WHERE status='in_progress')`); err != nil {
+		return err
+	}
 	// A queue sample a minute: the fleet row and both repos.
 	for at := start; at.Before(now); at = at.Add(size.queue) {
 		w := int((at.Unix() / 60) % 5)

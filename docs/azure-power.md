@@ -2,23 +2,27 @@
 
 The dashboard can read, start and deallocate Azure VMs that already exist, so that runner machines cost nothing while no job needs them. It signs in to Azure as an app registration with a certificate. This page is for the operator who sets that up: the certificate, and the rights the app needs.
 
-It can never create, delete, resize or reconfigure a VM: the dashboard has no code for it, and the role below gives no right to it.
+It can never create, delete, resize or reconfigure a VM, nor change its shutdown time: the dashboard has no code for it, and the role below gives no right to it.
 
 Every name and id on this page is a placeholder.
 
 ## What the dashboard asks Azure
 
-Three requests, each for one VM named by its full resource id, and one sign-in:
+These requests, each for one VM named by its full resource id, and one sign-in:
 
 | Request | Why |
 |---|---|
-| `GET` the VM with its instance view | power state and tags |
+| `GET` the VM with its instance view | power state, tags and optional VM size for timing history |
 | `POST …/start` | start it |
 | `POST …/deallocate` | stop it and give up its hardware, which ends the compute bill |
+| `GET` the operation that a `deallocate` or an enrolled `start` began | whether Azure still works on it |
+| `GET` the VM's shutdown schedule, only with `guard_lead_s` set | whether Azure would turn it off by itself |
 
 It never sends `powerOff`: a VM stopped that way keeps its hardware and keeps costing. Disks and a static public address are billed while a VM is deallocated.
 
-A start or deallocate is sent once. When Azure gives no clear answer, the dashboard reads the VM again instead of sending it a second time.
+When Azure gives no clear answer, the dashboard reads the VM instead of asking again. Before enrollment in the owner inventory, a start that had no effect after a minute is sent again, at most three times. After enrollment a start is sent only once. Check the operation in Azure using the request id in `agentsmith server scaler handsoff show`. An unresolved start raises an alert after 15 minutes. Verify that the request failed before using `handsoff settle-start` as described in SPEC §3.10. A saved operation must be readable and failed, and Azure must show the VM off. **A deallocate is sent once and never again:** a second one that comes late could turn off a machine that is on again and works.
+
+So a stop with a lost answer stays open until Azure says that the VM is deallocated. Until then the machine gets no other start or stop, and after 15 minutes an alert says so (`stop_slow`). If the VM still runs, check it in Azure and deallocate it there: that ends the stop.
 
 ## 1. The app registration
 
@@ -60,7 +64,14 @@ The dashboard runs on macOS and Linux; on Windows every key file is refused.
 
 No CI runner may run as that account, and no runner account may be able to read that directory or become that account.
 
-**Renewal.** The certificate above ends after 90 days. Once it has ended the dashboard no longer signs in and neither starts nor stops anything. To renew, make a new key and certificate the same way in a new directory, upload the new certificate with `--append`, point the settings at the new files, check that the dashboard can read the machines, then remove the old certificate from the app registration and delete the old files.
+**Renewal.** The certificate above ends after 90 days. Once it has ended the dashboard no longer signs in and neither starts nor stops anything. To renew:
+
+1. Make a new key and certificate the same way in a new directory, and upload the new certificate with `--append`.
+2. Move both new files over the old ones, at the paths in the settings. The dashboard needs no restart and no change of its settings: it reads the files again from 14 days before the end, and whenever Azure refuses the sign-in. Until both are replaced and fit together it keeps the certificate it has, and the warning says what is wrong with the files.
+3. If you renew earlier than that, before the warning shows, restart the dashboard. Until then it uses the old certificate, and the next step would check the wrong one.
+4. Check that the warning about the certificate is gone and the dashboard can read the machines. Then remove the old certificate from the app registration.
+
+You can also point the settings at the new files instead. While a machine is being started or stopped that is refused, unless Azure can't be read.
 
 ## 3. The rights, per machine
 
@@ -92,9 +103,70 @@ az role assignment create --assignee <client-id> --role "AgentSmith VM power" \
   --scope /subscriptions/<subscription-id>/resourceGroups/<group>/providers/Microsoft.Compute/virtualMachines/build-1
 ```
 
-Checked against Azure with a read-only run: the certificate sign-in is accepted, the read with instance view (`GET` on the VM with `$expand=instanceView`) works with this role, and a VM or resource group without the assignment is refused with `403 AuthorizationFailed`. Whether the read also works without the `instanceView/read` right has not been tried, and Microsoft's pages don't say; it is a read-only right, so it stays in the role. Start and deallocate have not been tried against Azure yet.
+The dashboard also reads the operation that a deallocate began, at `/subscriptions/<subscription-id>/providers/Microsoft.Compute/locations/<location>/operations/<id>`. This role is enough for that (tried against Azure). If Azure refuses it all the same, or has no such record any more, the VM's power state decides; when the read fails for another reason, the stop stays open until it works again.
+
+Checked against Azure with a read-only run: the certificate sign-in is accepted, the read with instance view (`GET` on the VM with `$expand=instanceView`) works with this role, and a VM or resource group without the assignment is refused with `403 AuthorizationFailed`. Whether the read also works without the `instanceView/read` right has not been tried, and Microsoft's pages don't say; it is a read-only right, so it stays in the role. Start and deallocate work with it too, tried on a throwaway VM:
+
+- Azure accepts a deallocate also while the VM starts, while another deallocate is under way, and when the VM is off already.
+- The VM service repeats our request id, in what it accepts and in what it refuses (`OperationNotAllowed`, `NotFound`). Azure Resource Manager in front of it does not: `AuthorizationFailed`, `InvalidAuthenticationToken` and `ScopeLocked` (a read-only lock) come without it. The dashboard counts these three as refused too; any other refusal without the id leaves the stop open.
+
+`TestLive` in `internal/azurepower` asks these questions again. It is skipped unless its settings are given; use a throwaway VM only.
 
 Don't use `Virtual Machine Contributor`: it can also delete and reconfigure. A machine without the assignment can be listed in the settings, but the dashboard can't read it and so never stops or starts it.
+
+## Start only machines that Azure turns off by itself
+
+When the dashboard is down, nothing stops a machine that is on. Each VM can have a daily shutdown time in Azure ("auto-shutdown") that turns it off without any computer of yours. For that to be a guard and not a nuisance, a loop **outside the dashboard** has to keep moving the time on, for example every 15 minutes to 6 hours ahead. If the loop stops, Azure turns the machine off at the last time that was set, with any job on it.
+
+The dashboard never writes that time. With `guard_lead_s` in the scaler's settings it checks it before every start: the schedule is enabled, for this VM, daily and in UTC, at least `guard_lead_s` seconds are left, and the time was seen to move forward in the last 40 minutes. Set it to the loop's lead less twice its interval, such as `19800` (5½ hours) for 6 hours. The least is 2700.
+
+The loop must also renew machines that are off, since those are the ones to be started.
+
+It needs one more right, on each VM's **schedule** and read-only: `Microsoft.DevTestLab/schedules/read`. Not yet tried with a role that holds only this right. Until it is there, every start is refused with "its shutdown time in Azure can't be read: Azure does not allow it".
+
+```json
+{
+  "Name": "AgentSmith shutdown time reader",
+  "Description": "Read the shutdown schedule of a VM. Nothing else.",
+  "Actions": ["Microsoft.DevTestLab/schedules/read"],
+  "NotActions": [],
+  "AssignableScopes": ["/subscriptions/<subscription-id>"]
+}
+```
+
+```sh
+az role assignment create --assignee <client-id> --role "AgentSmith shutdown time reader" \
+  --scope /subscriptions/<subscription-id>/resourceGroups/<group>/providers/Microsoft.DevTestLab/schedules/shutdown-computevm-build-1
+```
+
+To undo it: set `guard_lead_s` to 0 first, or no machine is started any more, then run `az role assignment delete` with the same three arguments.
+
+### The alarm when the loop stops
+
+As soon as `guard_lead_s` is set, also with starts off or the scaler in mode `off`, the dashboard watches the shutdown times of all listed machines, on or off. Settings shows how many are renewed.
+
+| The dashboard says | Meaning |
+|---|---|
+| `guard_ends` | Azure turns off a machine that is on: its time was not renewed for over 40 minutes, or too little is left. Repair the loop, or move the time on in Azure by hand. The dashboard does not do it |
+| `guard_silent` | the same for machines that are off now |
+| `guard_unread` | the times can't be read, so nobody knows here whether they are renewed. If it says that Azure does not let AgentSmith read them, check the right above |
+| `guard_missing` | a machine has no usable shutdown time |
+
+The alarm comes 40 to 50 minutes after the last renewal, so keep the loop's lead well above 50 minutes. Run the loop on another computer than the dashboard, or both go silent together.
+
+**A machine that you set aside** (`handsoff`) may be left out by the loop. Then whoever holds it moves its shutdown time on in Azure. If it is on, the alarm comes when less than half of `guard_lead_s`, or less than an hour, is left. If it is off, there is none, except the warning `guard_missing` when its schedule is on but not a daily one in UTC. The dashboard knows only its own list: a machine that is left out by the loop alone raises the full alarm. So set it aside here too.
+
+**After you first set it, starts are refused for up to about 20 minutes** with "waiting to see its shutdown time in Azure renewed once". That is no fault: one look can't tell a time that is renewed from one that is left over. Turning starts on is refused until then as well. A restart of the dashboard does not begin the wait again.
+
+## Limit starts on a shared Linux machine
+
+In its entry in the scaler's `machines` list, set `"os":"linux"` and add a nonempty list such as `"linux_wake_labels":["docs","linux-checks"]`. A matching runner must have access to the repository and every requested label. Platform labels can narrow a match. They cannot start the machine on their own. Read them back from the scaler settings in the API.
+
+An observed service disabled on purpose cannot start a shared machine. Keep its registration available for the final offline and assignment checks. An unexplained missing listener prevents a stop.
+
+Leaving out the field lets any matching job request a start under the ordinary rules. Removing it or adding labels requires the admin password while either switch is on. An empty array is rejected. To prevent all starts for one machine, take it off the list. Do this before rolling back to a server that predates this setting. See SPEC.md §3.10 for the checks before sending and after a start.
+
+The scaler checks jobs and runners again before stopping. If these checks take too long, the machine stays on and the warning shows how long it has waited. A job assigned after the final read can still be interrupted. Use the job ID in the alert to check the run before retrying it.
 
 ## What can go wrong
 
@@ -104,6 +176,7 @@ Don't use `Virtual Machine Contributor`: it can also delete and reconfigure. A m
 | `forbidden` | Signed in, but the role is not assigned on this VM |
 | `not_found` | No VM with this resource id |
 | `conflict` | The VM is busy with another operation, or in a state that does not allow this one |
+| `locked` | A read-only lock is on the VM, its resource group or the subscription, so a stop is refused |
 | `rate_limited` | Azure asks for fewer requests |
 | `unavailable` | No usable answer from Azure. A start or stop may have happened all the same: the dashboard reads the VM to find out |
 | `invalid` | Not the full resource id of one VM (`/subscriptions/…/resourceGroups/…/providers/Microsoft.Compute/virtualMachines/…`), so nothing was sent; or Azure called the request itself wrong |

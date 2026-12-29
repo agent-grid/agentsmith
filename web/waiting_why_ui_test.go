@@ -40,7 +40,7 @@ console.log([
 ].join("\n"));`)
 	want := strings.Join([]string{
 		"macOS · mac-ci",
-		"2 match, both busy, on mac-1, which is 94% disk-full and swapping",
+		"2 match, both busy, on mac-1, which is 94% disk-full and short of memory",
 		"4 idle are Linux ARM64, registered to acme/api · 2 idle don't have the mac-ci label (macOS ARM64) · 2 idle are kept for releases (acme-release, mac-release)",
 		"no online runner matches",
 		"2 match, 1 idle, on mac-1",
@@ -63,8 +63,21 @@ console.log([
 	}
 }
 
+// The mock judges memory like the server: by stalls, else the level, and only
+// without either by full memory with swap in use (#769).
+func TestMockMemoryPressure(t *testing.T) {
+	t.Parallel()
+	got := runJS(t, `const { machinePressure } = await import("./js/mock_waiting.js");
+const GiB = 2 ** 30, host = { mem_total: 100 * GiB }, full = { mem_used: 95 * GiB, swap_used: 35 * GiB }, calm = { mem_used: 5 * GiB, swap_used: 0 };
+console.log([[calm, { mem_some_pct: 10 }], [full, { mem_some_pct: 9.9 }], [full, { mem_some_pct: 0, mem_level: 4 }], [calm, { mem_level: 2 }], [full, { mem_level: 1 }], [full, null], [calm, null]]
+  .map(([l, pressure]) => machinePressure(host, { ...l, pressure }).pressure.join("+") || "-").join(" "));`)
+	if want := "memory_swap - - memory_swap - memory_swap -"; got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+}
+
 // ?mock=saturated reproduces #187: seven waiting on mac-1's busy, disk-full,
-// swapping runners, beside eight idle runners that can't take them.
+// memory-short runners, beside eight idle runners that can't take them.
 func TestMockSaturated(t *testing.T) {
 	t.Parallel()
 	got := runJS(t, mockPrelude+`

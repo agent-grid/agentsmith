@@ -35,16 +35,18 @@ const (
 // routeRunner is one runner a machine reports, with its labels as GitHub
 // matches them.
 type routeRunner struct {
-	rootHash string
-	name     string
-	githubID int64  // 0 when the agent could not read it
-	scope    string // where GitHub has it registered, as far as we know
+	snapshotAt int64 // receipt time of a complete current inventory
+	rootHash   string
+	name       string
+	githubID   int64  // 0 when the agent could not read it
+	scope      string // where GitHub has it registered, as far as we know
 	// reported: the repo the agent reports instead, when GitHub's record
 	// says scope (registrations); "" when they agree.
 	reported string
 	// repos: for an org runner, the watched repos its runner group is
 	// verified to allow (routing.Access); nil without fresh evidence.
-	repos []string
+	repos    []string
+	accessAt time.Time // when GitHub verified this runner's group and repository access
 	// possible: an org runner whose access to the repo at hand is not
 	// verified (set by loadRouteFleet).
 	possible bool
@@ -61,6 +63,9 @@ type routeRunner struct {
 	unknown string
 	// ghLabels are labels when GitHub gave them, else nil.
 	ghLabels []string
+	// renamed: the list has its name, but not surely as this runner: under another
+	// id, as it may have registered again, or for more than one without an id.
+	renamed bool
 	// listed: GitHub's list of its scope has it, online and busy as it was then.
 	listed, ghOnline, ghBusy bool
 }
@@ -74,13 +79,21 @@ func (r routeRunner) routing(machineID string) routing.Runner {
 type routeMachine struct {
 	row      store.MachineRow
 	current  bool
-	draining bool
-	drained  bool
-	runners  []routeRunner
+	draining bool // the intent: what the scaler, burst and routing go by
+	// undrained: that drain was undone on the machine itself and holds nothing.
+	// Only counted reads it (#682).
+	undrained bool
+	drained   bool
+	runners   []routeRunner
 }
 
-// serving reports whether the machine's runners can take a job now.
+// serving reports whether the machine's runners can take a job now, by the
+// drain's intent: for what decides (the scaler, burst, routing, runner orders).
 func (m routeMachine) serving() bool { return m.current && !m.draining }
+
+// counted is serving for what the pages show: a machine whose drain was undone
+// on the machine itself counts too, as in every other count (#678, #682).
+func (m routeMachine) counted() bool { return m.serving() || m.current && m.undrained }
 
 // routeFleet is what routing reads once per request.
 type routeFleet struct {
@@ -191,7 +204,7 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 	agents := make([]agentRunner, len(snap))
 	var out []routeMachine
 	for _, m := range machines {
-		rm := routeMachine{row: m, current: m.Current(now), draining: facts[m.ID].Draining}
+		rm := routeMachine{row: m, current: m.Current(now), draining: facts[m.ID].Draining, undrained: facts[m.ID].Undrained}
 		if rm.draining {
 			if rm.drained, err = s.Store.DrainReady(ctx, m.ID, now); err != nil {
 				return nil, listing, err
@@ -200,7 +213,8 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 		for _, i := range byMachine[m.ID] {
 			r := snap[i]
 			var labels, repos []string
-			var listed, online, busy bool
+			var accessAt time.Time
+			var listed, online, busy, renamed bool
 			scope, name := strings.ToLower(r.Scope), strings.ToLower(r.Name)
 			agents[i] = agentRunner{scope: scope, id: ids[i].id, name: name}
 			if n, byID := ghID[scope][ids[i].id]; byID && sameName(n, name) {
@@ -220,10 +234,12 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 				if known && g.state != nil {
 					listed, online, busy = true, g.state.Online, g.state.Busy
 				}
+				renamed = !listed && reg.groups.hasName(ids[i].owner, ids[i].name)
 				// Access is only ever taken from fresh evidence: stale
 				// membership or repo access leaves the runner possible.
 				if g.fresh {
 					repos = g.repos
+					accessAt = g.verifiedAt
 				}
 			}
 			var ghLabels []string
@@ -239,9 +255,9 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 					return nil, listing, err
 				}
 			}
-			rm.runners = append(rm.runners, routeRunner{rootHash: r.RootHash, name: r.Name, scope: r.Scope, reported: reg.reported[i], managed: r.Managed,
-				listener: r.Listener, busy: r.Busy, stopped: r.Stopped, labels: labels, unknown: unknown, repos: repos, hinted: hinted[i], githubID: ids[i].id, ghLabels: ghLabels,
-				listed: listed, ghOnline: online, ghBusy: busy})
+			rm.runners = append(rm.runners, routeRunner{snapshotAt: r.SnapshotAt, rootHash: r.RootHash, name: r.Name, scope: r.Scope, reported: reg.reported[i], managed: r.Managed,
+				listener: r.Listener, busy: r.Busy, stopped: r.Stopped, labels: labels, unknown: unknown, repos: repos, accessAt: accessAt, hinted: hinted[i], githubID: ids[i].id, ghLabels: ghLabels,
+				listed: listed, renamed: renamed, ghOnline: online, ghBusy: busy})
 		}
 		out = append(out, rm)
 	}
@@ -421,7 +437,7 @@ func (s *Server) placementFor(ctx context.Context, j store.JobRecord) (api.Place
 		return p, err
 	}
 	// Eligible runners for its labels, and how many were idle at the sample
-	// nearest its creation (per machine: at most its eligible runners).
+	// nearest the start of its wait (per machine: at most its eligible runners).
 	idle, sampled := 0, false
 	for _, m := range fleet.machines {
 		line := routeLine(m, j.Labels)
@@ -429,7 +445,7 @@ func (s *Server) placementFor(ctx context.Context, j store.JobRecord) (api.Place
 			continue
 		}
 		p.Eligible += line.EligibleRunners
-		on, busy, err := s.Store.SampleNear(ctx, m.row.ID, j.CreatedAt, placementSampleWithin)
+		on, busy, err := s.Store.SampleNear(ctx, m.row.ID, j.WaitsSince(), placementSampleWithin)
 		if err != nil {
 			return p, err
 		}

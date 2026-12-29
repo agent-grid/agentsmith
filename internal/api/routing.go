@@ -111,7 +111,7 @@ type Placement struct {
 	Labels []string `json:"labels"`
 	// Eligible is the eligible runners for its labels now (runner history is
 	// not kept); Idle how many of them were idle at the sample nearest the
-	// job's creation, approximate.
+	// start of the job's wait (Job.WaitsSince), approximate.
 	Eligible        int      `json:"eligible"`
 	Idle            *int     `json:"idle,omitempty"`
 	IdleApproximate bool     `json:"idle_approximate"`

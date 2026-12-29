@@ -20,6 +20,7 @@ import (
 type zipEntry struct {
 	name, body string
 	mode       fs.FileMode // the entry's type; 0 is a regular file
+	store      bool        // write without compression
 	attrs      uint32      // extra external (DOS) attributes
 	declared   uint64      // when not 0: the size the header claims, whatever body holds
 }
@@ -39,6 +40,9 @@ func makeZIP(t *testing.T, entries []zipEntry) (string, []byte) {
 	w := zip.NewWriter(&buf)
 	for _, e := range entries {
 		h := &zip.FileHeader{Name: e.name, Method: zip.Deflate}
+		if e.store {
+			h.Method = zip.Store
+		}
 		if e.mode != 0 {
 			h.SetMode(e.mode | 0777)
 		}
@@ -173,7 +177,7 @@ func TestRunnerZIPRefusals(t *testing.T) {
 	}
 	many := make([]zipEntry, maxArchiveEntries+1)
 	for i := range many {
-		many[i].name = fmt.Sprintf("f%d", i)
+		many[i] = zipEntry{name: fmt.Sprintf("f%d", i), store: true}
 	}
 	cases = append(cases, refusal{"too many entries", many, "excessive"})
 	for _, tc := range cases {

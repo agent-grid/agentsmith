@@ -53,11 +53,33 @@ globalThis.requestAnimationFrame = f => setTimeout(f, 0);
 globalThis.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
 `
 
+// waitForJS polls a condition for up to 10 seconds, then names it on timeout.
+const waitForJS = `
+async function waitFor(cond, what) {
+  const deadline = performance.now() + 10000;
+  while (!cond()) {
+    if (performance.now() >= deadline) throw new Error("Timed out waiting for " + what);
+    await new Promise(r => setTimeout(r, 10));
+  }
+}
+`
+
+// A resumed flow replaces the initial card, even when already connected.
+const cardReady = waitForJS + `
+if (GH_STATE === "connected_pending") {
+  await waitFor(() => card.textContent.includes("Copy code and open GitHub"), "the resumed device code");
+} else if (GH_STATE === "ownconfirm" || GH_STATE === "connected_ownconfirm") {
+  await waitFor(() => card.textContent.includes("Yes, connect as"), "GitHub account confirmation");
+} else {
+  await waitFor(() => !card.textContent.includes("Loading repos…") && !card.textContent.includes("Sync: checking…"), "GitHub repos and sync status");
+}
+`
+
 // runCardJS renders the GitHub card for one mock ?gh= state and prints the
 // card's text once the repo list has loaded.
 func runCardJS(t *testing.T, ghState string) string {
 	t.Helper()
-	return runCardScript(t, ghState, `await new Promise(r => setTimeout(r, 600));
+	return runCardScript(t, ghState, cardReady+`
 console.log(card.textContent.replace(/\s+/g, " ").trim());`)
 }
 
@@ -65,13 +87,12 @@ console.log(card.textContent.replace(/\s+/g, " ").trim());`)
 // visible text before and right after "Copy code and open GitHub".
 func runCardFlowJS(t *testing.T) string {
 	t.Helper()
-	return runCardScript(t, "connect", `document.createRange = () => ({ selectNodeContents() {} });
+	return runCardScript(t, "connect", waitForJS+`document.createRange = () => ({ selectNodeContents() {} });
 const find = (n, id) => n.attrs && n.attrs.id === id ? n : n.kids.map(k => find(k, id)).find(Boolean);
 const visible = n => n.classList && n.classList.contains("hidden") ? "" : n.tag === "#text" ? n.s : n.kids.map(visible).join(" ");
 const flat = n => visible(n).replace(/\s+/g, " ").trim();
-await new Promise(r => setTimeout(r, 100));
 find(card, "gh-connect").listeners.click[0]();
-await new Promise(r => setTimeout(r, 600));
+await waitFor(() => find(card, "gh-go"), "the GitHub device link");
 console.log(flat(card));
 find(card, "gh-go").listeners.click[0]();
 console.log(flat(card));`)
@@ -87,9 +108,7 @@ func runCardWithAPI(t *testing.T, ghState, setup, tail string) string {
 	t.Helper()
 	node := testutil.NodePath(t)
 	dir := t.TempDir()
-	if err := os.CopyFS(filepath.Join(dir, "js"), os.DirFS("static/js")); err != nil {
-		t.Fatal(err)
-	}
+	copyTestJS(t, dir)
 	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"type": "module"}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -145,6 +164,67 @@ func TestConnectShowsOpenLinkAfterClick(t *testing.T) {
 		strings.Contains(parts[0], "dedicated GitHub account") || !strings.Contains(parts[0], "Only use a code you started here") ||
 		!strings.Contains(parts[1], "Didn't open? Open github.com/login/device") || !strings.Contains(parts[1], "WDJB-MJHT") {
 		t.Fatalf("before/after click:\n%s", out)
+	}
+}
+
+// Connected, with a flow this session started for a saved own app still
+// pending: a reload brings the code screen back instead of the connected
+// view, and the old connection stays active until the confirm.
+func TestConnectedResumesPendingCandidateFlow(t *testing.T) {
+	t.Parallel()
+	out := runCardJS(t, "connected_pending")
+	if !strings.Contains(out, "WDJB-MJHT") || !strings.Contains(out, "Copy code and open GitHub") ||
+		!strings.Contains(out, "Only use a code you started here") || strings.Contains(out, "@octo-admin") ||
+		strings.Contains(out, "Disconnect") {
+		t.Fatalf("card: %q", out)
+	}
+}
+
+// Connected, own app approved on GitHub and waiting for the confirm: the
+// card asks to confirm the account, keeps the old app until then, and the
+// confirm makes the saved app the active connection.
+func TestConnectedOwnConfirmKeepsOldThenActivatesNewApp(t *testing.T) {
+	t.Parallel()
+	out := runCardScript(t, "connected_ownconfirm", cardReady+`
+const visible = n => n.classList && n.classList.contains("hidden") ? "" : n.tag === "#text" ? n.s : n.kids.map(visible).join(" ");
+const flat = n => visible(n).replace(/\s+/g, " ").trim();
+const findByText = (n, tag, text) => n.tag === tag && n.textContent.includes(text) ? n : n.kids.map(k => findByText(k, tag, text)).find(Boolean);
+console.log(flat(card));
+console.log((await api.settings()).github_app.client_id);
+await findByText(card, "button", "Yes, connect as @octo-admin").listeners.click[0]();
+const app = (await api.settings()).github_app;
+console.log(app.state + "," + app.client_id + "," + (app.candidate ? "candidate" : "none"));`)
+	parts := strings.Split(out, "\n")
+	if len(parts) != 3 || !strings.Contains(parts[0], "One more step: confirm it's you") ||
+		!strings.Contains(parts[0], "Yes, connect as @octo-admin") || !strings.Contains(parts[0], "Your current connection stays until you confirm.") {
+		t.Fatalf("confirm card: %q", out)
+	}
+	if parts[1] != "Iv23liSxKSwA1fXRMZZ9" {
+		t.Fatalf("old app changed before confirm: %q", parts[1])
+	}
+	if parts[2] != "connected,Iv23liMOCKAPP001,none" {
+		t.Fatalf("after confirm: %q", parts[2])
+	}
+}
+
+// A flow that ends without a new connection leaves the connected card, never
+// "Reconnect needed": the current connection still works (#754).
+func TestConnectedCardSurvivesAFailedFlow(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ setup, wait, want string }{
+		"no code to show": {`let asked = 0, cancelled = 0;
+api.githubDeviceStatus = async () => { asked++; return { state: "pending" }; };
+api.githubDeviceCancel = async () => { cancelled++; };`, `asked === 2 && cancelled === 1`, ""},
+		"the confirm fails": {`api.githubDeviceStatus = async () => ({ state: "awaiting_confirmation", flow_id: "f" });
+api.githubDeviceConfirm = async () => { throw new Error("GitHub did not answer."); };`, `card.textContent.includes("GitHub did not answer.")`, "GitHub did not answer."},
+	} {
+		out := runCardWithAPI(t, "connected_pending", tc.setup, waitForJS+`
+await waitFor(() => `+tc.wait+`, "the end of the flow");
+await waitFor(() => card.textContent.includes("Disconnect"), "the connected card");
+console.log(card.textContent.replace(/\s+/g, " ").trim());`)
+		if !strings.Contains(out, "@octo-admin") || !strings.Contains(out, tc.want) || strings.Contains(out, "Reconnect needed") || strings.Contains(out, "Connecting…") {
+			t.Errorf("%s: %q", name, out)
+		}
 	}
 }
 

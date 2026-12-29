@@ -181,6 +181,8 @@ export const SCENARIOS = [
     const toggles = () => page.run(s => document.querySelectorAll(`${s} .fold`).length, CARD);
     await page.goto('/?mock=waiting#/overview');
     await page.see('[data-scope="tile:Busy runners"] .stat-ladder', 'no runner');
+    await page.see('[data-scope="tile:Machines online"] .stat-ladder', 'with busy runners');
+    await page.see('[data-scope="tile:Running"] .stat-sub', 'GitHub');
     await page.check();
     same([await tall(), await toggles()], [[4, true], 0]);
     await env.shot('cards');
@@ -195,6 +197,203 @@ export const SCENARIOS = [
     const [count, listed] = await page.run(s => [parseInt(document.querySelector(s).textContent, 10), document.querySelectorAll('[data-scope="tile:Machines online"] .tip-list')[0].children.length], OFFLINE);
     same(listed, count);
   } },
+  { name: 'overview-lanes', views: only('desktop-light', 'phone-dark'), async run(page) {
+    for (const period of ['7d', '14d', '1h', '24h', '30d', '90d']) {
+      await page.goto('/?mock=1#/overview?window=' + period);
+      await page.see('main:not([aria-busy]) h2', 'Runners · last ' + (period === '1h' ? 'hour' : period.replace('d', ' days')));
+      await page.see('.runner-states .queue-time-lane', 'Queue time');
+      await page.check();
+      same(await page.run(() => {
+        const chart = document.querySelector('.runner-states');
+        const waiting = chart.querySelector('.waiting-lane').getBoundingClientRect();
+        const queue = chart.querySelector('.queue-time-lane').getBoundingClientRect();
+        chart.showPoint(0);
+        return [waiting.bottom <= queue.top, !!document.querySelector('.queue-trend'),
+          document.querySelector('.spark-tip').textContent.includes('Queue time')];
+      }), [true, false, true]);
+    }
+    ok(await page.run(() => innerWidth > 600 || document.querySelector('[data-key="runners-chart:toggle"]').getBoundingClientRect().height >= 44));
+    await page.click('[data-key="runners-chart:toggle"]');
+    await page.see('.runner-data table caption', 'Queue time');
+    await page.check();
+    same(await page.run(() => {
+      const data = document.querySelector('.runner-data');
+      const [queue, runners] = data.querySelectorAll('table');
+      // Read the rightmost runner column, then scroll straight back up.
+      // The narrower queue table must still be on screen.
+      const box = data.getBoundingClientRect();
+      data.scrollTop = runners.offsetTop;
+      data.scrollLeft = data.scrollWidth;
+      const last = runners.querySelector('tbody td:last-child').getBoundingClientRect();
+      data.scrollTop = 0;
+      const q = queue.getBoundingClientRect();
+      return [last.right <= box.right + 1, q.left >= box.left - 1 && q.right <= box.right + 1, document.documentElement.scrollWidth <= innerWidth];
+    }), [true, true, true]);
+  } },
+
+  // A real browser refuses focus inside a hidden tip. Exercise the same
+  // snapshot and restore as a quiet refresh, without racing the page timer.
+  { name: 'overview-machine-lists', views: only('desktop-light', 'phone-dark'), async run(page) {
+    await page.goto('/?mock=heldmachine#/overview');
+    await page.see('[data-tip-key="machines:stopped"]');
+    const problems = await page.run(async () => {
+      const { liveTiles } = await import('/js/livecards.js');
+      const { snapshot, restore } = await import('/js/kit/preserve.js');
+      const root = document.querySelector('[data-scope="row:Live now"] .stat-grid');
+      const kinds = ['offline', 'draining', 'stopped'], errors = [];
+      const machines = kinds.flatMap(kind => Array.from({ length: 16 }, (_, i) => ({
+        id: kind + i, display_name: 'build-' + i, status: 'offline',
+        drain: kind === 'draining' && { state: 'drained' },
+        stopped: kind === 'stopped' && { by: 'user', at: new Date().toISOString() },
+      })));
+      const data = { machines: { online: 0, total: 48, offline: 16, draining: 16, stopped: 16 }, runners: { online: 0, busy: 0, offline: 0 } };
+      const draw = items => root.replaceChildren(liveTiles(data, { waiting: 0, running: 0 }, { machines: items })[0]);
+      draw(machines);
+      const boxes = [...root.querySelectorAll('.infotip-btn.text')].map(b => b.getBoundingClientRect());
+      if (innerWidth <= 600 && boxes.some((r, i) => r.height < 44 || (i && r.top < boxes[i - 1].bottom))) errors.push('mobile targets');
+      for (const items of [machines, null]) for (const kind of kinds) {
+        const tip = () => root.querySelector(`[data-tip-key="machines:${kind}"]`);
+        draw(items);
+        tip().querySelector('button').click();
+        const link = () => tip().querySelector(items ? 'li:nth-last-child(3) a' : 'a');
+        link().focus({ preventScroll: true });
+        const list = tip().querySelector('ul');
+        if (list) list.scrollTop = list.scrollHeight;
+        const top = list?.scrollTop;
+        const state = snapshot(root);
+        draw(items);
+        restore(root, state);
+        const name = items ? kind : kind + ' fallback';
+        if (document.activeElement !== link() || !link().checkVisibility()) errors.push(name + ' focus');
+        if (items && (!top || tip().querySelector('ul').scrollTop !== top)) errors.push(name + ' scroll');
+        const change = snapshot(root);
+        draw(items ? null : machines);
+        restore(root, change);
+        if (document.activeElement !== tip().querySelector('button')) errors.push(name + ' replacement');
+      }
+      return errors;
+    });
+    same(problems, []);
+  } },
+  { name: 'overview-zoom', views: only('desktop-light', 'phone-dark'), async run(page) {
+    const chart = 'main:not([aria-busy]) .runner-states', undo = '.custom .stat-row-head > button';
+    const zoom = (start = 'Home', commit = true) => page.run((start, commit) => {
+      const svg = document.querySelector('.runner-states');
+      svg.focus();
+      const keys = [start, start === 'Home' ? 'ArrowRight' : 'ArrowLeft'];
+      if (commit) keys.push('Enter');
+      for (const key of keys) {
+        svg.dispatchEvent(new KeyboardEvent('keydown', { key, shiftKey: key.startsWith('Arrow'), cancelable: true }));
+      }
+    }, start, commit);
+    const hidden = () => page.run(() => !document.querySelector('.spark-tip:not([hidden])'));
+    await page.goto('/?mock=waiting#/overview?window=7d');
+    await page.see(chart);
+    // Focus scrolls the chart into view. Let that scroll finish before the
+    // selection keys show a tooltip, since scrolling dismisses the tooltip.
+    await page.run(s => document.querySelector(s).focus(), chart);
+    await page.check();
+    await page.focus('focusing the Runners chart');
+    // A refresh requested before the selection must not replace its scale
+    // or dismiss its readout when the answer arrives. Resize cancels it.
+    await page.run(async () => {
+      const { api } = await import('/js/api.js');
+      const load = api.overview;
+      api.overview = async (...args) => {
+        api.overview = load;
+        const data = await load(...args);
+        await new Promise(done => { window.resumeRefresh = done; });
+        return data;
+      };
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await page.wait('pending refresh', () => !!window.resumeRefresh);
+    await zoom('Home', false);
+    const selected = () => page.run(() => document.querySelector('.runner-states[data-selecting]') &&
+      document.querySelector('.spark-tip:not([hidden])')?.textContent);
+    const range = await selected();
+    ok(range);
+    await page.run(() => window.resumeRefresh());
+    await page.check();
+    same(await selected(), range);
+    await page.run(() => window.dispatchEvent(new Event('resize')));
+    same(await selected(), null);
+    same(await page.run(() => location.hash), '#/overview?window=7d');
+    await zoom();
+    await page.see(undo, 'Back to 7d');
+    const parent = await page.run(() => location.hash);
+    // Hold the inner zoom. Another selection and either return button on
+    // the old view cannot add or remove a level before the new one renders.
+    await page.run(async () => {
+      const { api } = await import('/js/api.js');
+      const load = api.overview;
+      api.overview = async (...args) => {
+        api.overview = load;
+        await new Promise(done => { window.releaseZoom = done; });
+        return load(...args);
+      };
+    });
+    await zoom();
+    await page.wait('pending zoom', () => !!window.releaseZoom);
+    await zoom('End');
+    same(await page.run(() => history.state.zoom.length), 1);
+    for (const button of [undo, '.chart-back button']) {
+      await page.run(s => document.querySelector(s).click(), button);
+      same(await page.run(() => history.state.zoom.length), 1);
+    }
+    ok(await hidden());
+    await page.run(() => window.releaseZoom());
+    await page.see(undo, 'Zoom out');
+    await page.click(undo);
+    await page.see(chart);
+    same(await page.run(() => location.hash), parent);
+    // A failed zoom drops the old plot and tip. Retry the exact child.
+    await page.run(async () => {
+      const { api, ApiError } = await import('/js/api.js');
+      const load = api.overview;
+      api.overview = async () => { api.overview = load; throw new ApiError(500); };
+    });
+    await zoom();
+    await page.see('main button', 'Retry');
+    const failed = await page.run(() => location.hash);
+    ok(await hidden());
+    await page.run(() => [...document.querySelectorAll('main button')].find(b => b.textContent.includes('Retry')).click());
+    await page.see(undo, 'Zoom out');
+    same(await page.run(() => location.hash), failed);
+    await page.click(undo);
+    await page.see(undo, 'Back to 7d');
+    await page.click(undo);
+    await page.see('main:not([aria-busy]) .seg button.on', '7d');
+    same(await page.run(() => location.hash), '#/overview?window=7d');
+  } },
+
+  // Let the retained tail of one fixed URL expire with a tooltip open.
+  { name: 'overview-zoom-expiry', views: only('desktop-dark'), async run(page) {
+    await page.goto('/?mock=waiting#/overview');
+    await page.see('.runner-states');
+    const hash = await page.run(() => {
+      const cutoff = Math.floor(Date.now() / 1000) * 1000 - 7 * 86400000;
+      const iso = t => new Date(t).toISOString().replace('.000Z', 'Z');
+      location.hash = '#/overview?' + new URLSearchParams({ window: '7d', from: iso(cutoff - 3600000), to: iso(cutoff + 60000) });
+      return location.hash;
+    });
+    await page.see('.samples-kept-line');
+    const jobs = () => page.run(() => document.querySelector('.custom .stat-value').textContent);
+    const before = await jobs();
+    ok(parseInt(before, 10) > 0);
+    await page.run(() => document.querySelector('.runner-states').showPoint(0));
+    await page.see('.spark-tip');
+    await page.run(() => {
+      const now = Date.now();
+      Date.now = () => now + 120000;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await page.see('main', 'Samples expired');
+    same(await page.run(() => location.hash), hash);
+    same(await jobs(), before);
+    ok(await page.run(() => !document.querySelector('.spark-tip:not([hidden])')));
+  } },
+
   { name: 'overview-window-cards', views: VIEWS, async run(page, env) {
     const CARD = '.stat-grid.five > .stat';
     const level = () => page.run(s => {
@@ -262,6 +461,68 @@ export const SCENARIOS = [
     await page.run(s => document.querySelector(s).scrollIntoView({ block: 'center' }), '#bill-said');
     await env.shot('import');
   } },
+
+  // Alarms: the steps from nothing to alarms that are on, each with what the
+  // card says after it, and the states that need something.
+  { name: 'alarms', views: VIEWS, async run(page, env) {
+    const SAID = '#alarms-said', NEXT = '#alarms-next';
+    await settings(page, '1');
+    const shot = async name => {
+      await page.check();
+      await page.run(() => document.querySelector('#alarms').scrollIntoView({ block: 'start' }));
+      await env.shot(name);
+    };
+    await page.see('#alarms-not-yet', 'No alarms are sent yet.');
+    await page.see(NEXT, 'Next: the bot.');
+    await shot('start');
+    await page.click('#alarms-token');
+    await page.type(`1234567890:${'OBVIOUSLY-FAKE-'.repeat(2)}`);
+    await page.click('#alarms-save');
+    await page.see(SAID, 'Telegram knows this token.');
+    await page.see(NEXT, 'Next: the group.');
+    await shot('bot');
+    await page.click('#alarms-group');
+    await page.see('#alarms-link', 'Open Telegram');
+    await page.see(SAID, 'Found the group “CI alarms”.');
+    await page.see(NEXT, 'Next: the test message.');
+    await shot('group');
+    await page.click('#alarms-test');
+    await page.see(SAID, 'Telegram confirmed the message.');
+    await page.see(NEXT, 'Next: switch the alarms on.');
+    await shot('tested');
+    await page.click('#alarms-on');
+    await page.see('#alarms-not-yet', 'Alarms are on.');
+    await page.see(NEXT, 'Alarms go to the group.');
+    await page.click('#alarms-names summary');
+    await page.click('#alarms-name-m_2');
+    await page.type('Long one');
+    await page.click('#alarms-names-save');
+    await page.see('#alarms-names-said', 'Saved.');
+    await shot('on');
+    // With a group, turning the alarms away asks for the password.
+    await page.click('#alarms-group');
+    await page.see(DIALOG, 'and no longer to “CI alarms”.');
+    await env.shot('password');
+    await escape(page);
+    await page.click('#alarms-off');
+    await page.see(DIALOG, 'Nobody is told of an alarm any more');
+    await env.shot('switch-off');
+    await escape(page);
+    await page.click('#alarms-remove');
+    await page.see(DIALOG, 'The server forgets the token and the group.');
+    await page.type('demo');
+    await page.press('Enter', 13);
+    await page.see(SAID, 'To end it, send /revoke to @BotFather.');
+    await page.see(NEXT, 'Next: the bot.');
+  } },
+  ...[['alarmsgroup', '#alarms-link', 'Open Telegram'], ['alarmsfail', '#alarms-check', 'The bot isn\'t in the group any more'], ['alarmsmoved', '#alarms-moved', 'Telegram gave it a new ID'],
+    ['alarmstoken', '#alarms-refused', 'Telegram doesn\'t accept the token'], ['alarmstest', '#alarms-untold', 'not confirmed: Telegram refused the message, though the bot is in the group'], ['alarmswaiting', '#alarms-late-step', 'The last message wasn\'t confirmed.'], ['alarmslate', '#alarms-late', 'Alarms may be missing.'], ['alarmsexpired', '#alarms-ended', 'The link has expired.'], ['alarmschannel', '#alarms-ended', 'posted in a channel']].map(([mock, part, words]) => ({ name: `alarms-${mock}`, views: VIEWS, async run(page, env) {
+    await settings(page, mock);
+    await page.see(part, words);
+    await page.check();
+    await page.run(() => document.querySelector('#alarms').scrollIntoView({ block: 'start' }));
+    await env.shot('settings');
+  } })),
 
   // The dry run on the Overview is one line at its end, which leads to the panel.
   { name: 'overview-dry-run', views: VIEWS, async run(page, env) {
@@ -391,8 +652,23 @@ export const SCENARIOS = [
     await page.see(`${SCALER} [data-scope=scaler-wait]`, 'Wait before a start');
     // No table is cut off at the side: on a phone its rows stack.
     same(await page.run(s => [...document.querySelectorAll(`${s} .table-wrap`)].filter(w => w.scrollWidth > w.clientWidth + 1).length, SCALER), 0);
+    // Actions from yesterday show their date visibly.
+    if (!['scaleroff', 'scalerfail'].includes(mock)) {
+      same(await page.run(s => [...document.querySelectorAll(`${s} .scaler-actions .scaler-day`)].some(e => e.checkVisibility() && /\S/.test(e.textContent)), SCALER), true);
+    }
     await env.shot('settings');
   } })),
+
+  // Offset timezone (e.g. UTC+13:45) wraps clock and zone cleanly on desktop.
+  { name: 'scaler-offset-zone', views: only('desktop-light'), async run(page, env) {
+    await page.tz('Pacific/Chatham');
+    await settings(page, 'scalerboth');
+    await page.click(`${SCALER} .fold-toggle`);
+    await page.see(`${SCALER} [data-scope=scaler-wait]`, 'Wait before a start');
+    same(await page.run(s => [...document.querySelectorAll(`${s} .table-wrap`)].filter(w => w.scrollWidth > w.clientWidth + 1).length, SCALER), 0);
+    same(await page.run(s => [...document.querySelectorAll(`${s} .scaler-actions .scaler-day`)].some(e => e.checkVisibility() && /\S/.test(e.textContent)), SCALER), true);
+    await env.shot('settings');
+  } },
 
   // A gate that fails: the server's reason is in the dialog and then in the
   // card, with what to do, and nothing is turned on.

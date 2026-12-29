@@ -11,14 +11,16 @@
 #
 # Each workflow is parsed as YAML (yq, pinned by scripts/ci-tool.sh), so
 # quoted or escaped keys and flow mappings are seen as GitHub sees them.
-# The dedicated agentsmith-ci group accepts the exact heavy and light job
-# selectors below. Every job that names a runner group also names a label: a
-# group alone could land on any runner in it, so no runner could be drained.
-# Labels match case-insensitively.
+# The dedicated agentsmith-ci group accepts only the jobs and the selector
+# below. Every job that names a runner group also names a label: a group alone
+# could land on any runner in it, so no runner could be drained. All ordinary
+# jobs use agentsmith-linux: on-demand machines are started for that label, and
+# a job with one that no machine is started for would wait until GitHub gives
+# up. Labels match case-insensitively.
 # Reusable workflow calls (jobs with `uses:`) are refused because they route
 # through selectors in the called workflow.
 #
-# The manual Linux fleet benchmark and the deploy build share the heavy
+# The manual Linux fleet benchmark and the deploy build share that
 # selector. deploy-build.yml must run on pushes to main only: a deploy takes its
 # files, so no other event may produce them.
 #
@@ -90,17 +92,17 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 		| ($labels | length) as $count
 		| strenv(WORKFLOW_FILE) as $file
 		| (($file == "ci.yml" and (.key == "race-server-first"
-			or .key == "race-server-rest" or .key == "race-server-third"))
+			or .key == "race-server-rest" or .key == "race-server-third"
+			or .key == "race-server-fourth" or .key == "race-server-fifth" or .key == "race-server-sixth"
+			or .key == "policy"
+			or .key == "test" or .key == "ui"))
 			or ($file == "bench-self-hosted.yml" and .key == "benchmark")
-			or ($file == "deploy-build.yml" and .key == "build")) as $heavy
-		| (($file == "ci.yml" and (.key == "changes" or .key == "policy" or .key == "test"
-			or .key == "ui"))
-			or ($file == "pages.yml" and (.key == "build" or .key == "deploy"))) as $light
+			or ($file == "deploy-build.yml" and .key == "build")
+			or ($file == "pages.yml" and (.key == "build" or .key == "deploy"))) as $linux
 		| (($selector | type) == "!!map" and ($selector | keys | length) == 2
 			and $selector.group == "agentsmith-ci" and ($list | type) == "!!seq"
 			and ($list | length) == 1 and $count == 1
-			and (($heavy and $labels[0] == "agentsmith-linux")
-				or ($light and $labels[0] == "agentsmith-light"))) as $dedicated
+			and $linux and $labels[0] == "agentsmith-linux") as $dedicated
 		| (($selector | type) == "!!map" and ($selector | keys | length) == 2
 			and $selector.group == "agentsmith-release" and ($list | type) == "!!seq"
 			and ($list | length) == 1 and $count == 1 and $file == "release.yml"

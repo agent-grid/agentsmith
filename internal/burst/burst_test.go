@@ -131,3 +131,48 @@ func TestDecideSharesIdleRunners(t *testing.T) {
 		}
 	}
 }
+
+// An incomplete read lowers nothing (SPEC.md §3.7 rule 7): the count stays at
+// the last one, within the limits.
+func TestDecideKeepsTheLastCountOnAnIncompleteRead(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		jobs, last         int
+		edit               func(*Input)
+		wanted, kept, seen int
+	}{
+		{name: "complete", jobs: 1, last: 3, edit: func(in *Input) { in.Incomplete = false }, wanted: 1, seen: 1},
+		{name: "fewer jobs seen", jobs: 1, last: 3, wanted: 3, kept: 2, seen: 1},
+		{name: "none seen", last: 3, wanted: 3, kept: 3},
+		{name: "more jobs seen", jobs: 3, last: 2, wanted: 3, seen: 3},
+		{name: "nothing recorded", jobs: 1, wanted: 1, seen: 1},
+		{name: "a lower VM limit", jobs: 1, last: 3, edit: func(in *Input) { in.Settings.MaxVMs = 2 }, wanted: 2, kept: 1, seen: 1},
+		{name: "the day's hours are used", jobs: 1, last: 3, edit: func(in *Input) { in.VMHours = 48 }},
+		{name: "the day's money is spent", jobs: 1, last: 3, edit: func(in *Input) { in.USD = 10 }},
+		{name: "just under half of the hours", jobs: 1, last: 3, edit: func(in *Input) { in.VMHours = 23.9 }, wanted: 3, kept: 2, seen: 1},
+		{name: "half of the hours", jobs: 2, last: 3, edit: func(in *Input) { in.VMHours = 24 }, wanted: 2, seen: 2},
+		{name: "just under half of the money", jobs: 1, last: 3, edit: func(in *Input) { in.USD = 4.99 }, wanted: 3, kept: 2, seen: 1},
+		{name: "half of the money", jobs: 2, last: 3, edit: func(in *Input) { in.USD = 5 }, wanted: 2, seen: 2},
+		{name: "half of the money, none seen", last: 3, edit: func(in *Input) { in.USD = 5 }},
+		{name: "half of the money, stale", jobs: 1, last: 3, edit: func(in *Input) { in.USD, in.Stale = 5, true }},
+		{name: "half of the money, more jobs than the last count", jobs: 3, last: 1, edit: func(in *Input) { in.USD = 9.99 }, wanted: 3, seen: 3},
+		{name: "stale", jobs: 1, last: 3, edit: func(in *Input) { in.Stale = true }, wanted: 3, kept: 3},
+		{name: "no pools", jobs: 1, last: 3, edit: func(in *Input) { in.Settings.Pools = nil }},
+	} {
+		in := Input{Now: now, Settings: settings(), Incomplete: true, Last: tc.last}
+		if tc.jobs > 0 {
+			in.Groups = []Group{{Repo: "acme/web", Labels: []string{"linux", "big"}, Jobs: ages([]int{30, 29, 28}[:tc.jobs]...)}}
+		}
+		if tc.edit != nil {
+			tc.edit(&in)
+		}
+		d := Decide(in)
+		seen := 0
+		for _, g := range d.Groups {
+			seen += g.Wanted
+		}
+		if d.Wanted != tc.wanted || d.Kept != tc.kept || seen != tc.seen {
+			t.Errorf("%s: wanted %d, kept %d, %d in groups; want %d, %d, %d", tc.name, d.Wanted, d.Kept, seen, tc.wanted, tc.kept, tc.seen)
+		}
+	}
+}

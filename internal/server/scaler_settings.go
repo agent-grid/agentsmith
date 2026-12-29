@@ -36,8 +36,13 @@ func scalerChange(cur api.ScalerSettings, raw []byte) (api.ScalerSettings, error
 		"hold_labels": func() { next.HoldLabels = nil },
 		"min_on":      func() { next.MinOn = nil },
 	} {
-		if _, ok := sent[key]; ok {
-			list()
+		// JSON decoding also matches case variants. Never decode an
+		// incoming list into the backing array used to check widening.
+		for field := range sent {
+			if strings.EqualFold(field, key) {
+				list()
+				break
+			}
 		}
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -75,8 +80,11 @@ func scalerWidens(cur, next api.ScalerSettings) bool {
 	if next.StopEnabled && !cur.StopEnabled || next.StartEnabled && !cur.StartEnabled {
 		return true
 	}
+	if next.StartEnabled && next.GuardLeadS < cur.GuardLeadS {
+		return true
+	}
 	return scalerLive(next) && (next.Azure != cur.Azure || next.Tag != cur.Tag || next.MaxOn > cur.MaxOn ||
-		slices.ContainsFunc(next.Machines, func(m api.ScalerMachine) bool { return otherVM(cur, m) }) ||
+		slices.ContainsFunc(next.Machines, func(m api.ScalerMachine) bool { return otherVM(cur, m) || moreWakeLabels(cur, m) }) ||
 		slices.ContainsFunc(cur.HoldLabels, func(l string) bool {
 			return !slices.ContainsFunc(next.HoldLabels, func(n string) bool { return strings.EqualFold(n, l) })
 		}))
@@ -85,6 +93,17 @@ func scalerWidens(cur, next api.ScalerSettings) bool {
 // otherVM: m is not on cur's list, or with another azure_id.
 func otherVM(cur api.ScalerSettings, m api.ScalerMachine) bool {
 	return !slices.ContainsFunc(cur.Machines, func(c api.ScalerMachine) bool { return c.MachineID == m.MachineID && c.AzureID == m.AzureID })
+}
+
+// Sending the old machine list from a client unaware of the field also
+// removes the restriction. Adding a restriction only narrows permission.
+func moreWakeLabels(cur api.ScalerSettings, m api.ScalerMachine) bool {
+	for _, old := range cur.Machines {
+		if old.MachineID == m.MachineID && old.LinuxWakeLabels != nil {
+			return m.LinuxWakeLabels == nil || slices.ContainsFunc(m.LinuxWakeLabels, func(l string) bool { return !slices.Contains(old.LinuxWakeLabels, l) })
+		}
+	}
+	return false
 }
 
 func cleanScalerSettings(in api.ScalerSettings) (api.ScalerSettings, error) {
@@ -100,6 +119,7 @@ func cleanScalerSettings(in api.ScalerSettings) (api.ScalerSettings, error) {
 		{"max_on", float64(in.MaxOn), 0, 200},
 		{"step", float64(in.Step), 1, 20},
 		{"assumed_start_s", float64(in.AssumedStart), 0, 3600},
+		{"guard_lead_s", float64(in.GuardLeadS), 0, 72000},
 		{"machines (their number)", float64(len(in.Machines)), 0, 200},
 		{"hold_labels (their number)", float64(len(in.HoldLabels)), 0, 20},
 		{"min_on (its number of entries)", float64(len(in.MinOn)), 0, 50},
@@ -107,6 +127,9 @@ func cleanScalerSettings(in api.ScalerSettings) (api.ScalerSettings, error) {
 		if !(f.v >= f.lo && f.v <= f.hi) {
 			return in, inputErrorf("scaler %s must be %g–%g", f.name, f.lo, f.hi)
 		}
+	}
+	if in.GuardLeadS != 0 && in.GuardLeadS < 2700 {
+		return in, inputErrorf("scaler guard_lead_s must be 0 (not checked) or 2700–72000")
 	}
 	word := func(what, v string) (string, error) {
 		v = strings.TrimSpace(v)
@@ -178,6 +201,22 @@ func cleanScalerSettings(in api.ScalerSettings) (api.ScalerSettings, error) {
 		if m.OS = strings.ToLower(strings.TrimSpace(m.OS)); !slices.Contains([]string{"", "linux", "windows", "macos"}, m.OS) {
 			return in, inputErrorf("scaler machine %d: os must be linux, windows or macos", i+1)
 		}
+		if m.LinuxWakeLabels != nil {
+			if m.OS != "linux" || len(m.LinuxWakeLabels) < 1 || len(m.LinuxWakeLabels) > 50 {
+				return in, inputErrorf("scaler machine %d: linux_wake_labels needs os linux and 1–50 labels", i+1)
+			}
+			if m.LinuxWakeLabels, err = labels("linux_wake_labels", m.LinuxWakeLabels); err != nil {
+				return in, err
+			}
+			for j, label := range m.LinuxWakeLabels {
+				label = strings.ToLower(label)
+				if !linuxWorkLabel(label) {
+					return in, inputErrorf("scaler machine %d: use only ordinary work labels in linux_wake_labels", i+1)
+				}
+				m.LinuxWakeLabels[j] = label
+			}
+			slices.Sort(m.LinuxWakeLabels)
+		}
 		machines = append(machines, m)
 	}
 	in.Machines = machines
@@ -233,8 +272,15 @@ func changeScaler(ctx context.Context, st *store.Store, passwordHash, actor stri
 			if a.Kind != api.ScalerAuto || a.Error != "" || slowAction(a, now) {
 				continue
 			}
-			if next.Azure != cur.Azure || slices.ContainsFunc(next.Machines, func(m api.ScalerMachine) bool {
-				return m.MachineID == a.MachineID && m.AzureID != a.AzureID && otherVM(cur, m)
+			// The last look could not read the VM. That says nothing of the
+			// action, so it opens only what can repair the read: the sign-in and
+			// the VM's id.
+			unread := a.StartReadError != nil && *a.StartReadError != ""
+			if !unread && next.Azure != cur.Azure || slices.ContainsFunc(next.Machines, func(m api.ScalerMachine) bool {
+				// Once removed, there is no earlier label list to prove
+				// that re-entry is at least as restrictive.
+				return m.MachineID == a.MachineID && (!unread && m.AzureID != a.AzureID && otherVM(cur, m) || moreWakeLabels(cur, m) ||
+					!slices.ContainsFunc(cur.Machines, func(old api.ScalerMachine) bool { return old.MachineID == m.MachineID }))
 			}) {
 				return cur, &conflictError{"scaler_action_open", "A machine is being started or stopped. Turn starts and stops off, and change this when it is over."}
 			}
@@ -269,6 +315,9 @@ func (s *Server) patchScaler(w http.ResponseWriter, r *http.Request, raw []byte,
 	}
 	var conflict *conflictError
 	switch {
+	case errors.Is(err, store.ErrHandsOff), errors.Is(err, store.ErrHandsOffRead):
+		writeError(w, http.StatusConflict, "scaler_changed", "Check the owner's inventory and power handover on the server before turning this on.")
+		return
 	case errors.As(err, &conflict):
 		writeError(w, http.StatusConflict, conflict.code, conflict.msg)
 		return
@@ -292,6 +341,9 @@ const scalerUsage = "usage: agentsmith server scaler set [--data-dir DIR] < sett
 // scaler: `server scaler set`, which changes the fields of the JSON object on
 // stdin. A running server takes them up at its next sync.
 func (c *cli) scaler(args []string) error {
+	if len(args) > 0 && args[0] == "handsoff" {
+		return c.handsOff(args[1:])
+	}
 	if len(args) == 0 || args[0] != "set" {
 		return cliutil.Usagef(scalerUsage)
 	}
@@ -318,7 +370,7 @@ func (c *cli) scaler(args []string) error {
 	defer st.Close()
 	set, err := changeScaler(context.Background(), st, "", store.ActorCLI, time.Now(), []byte(raw), nil)
 	if errors.Is(err, errScalerConfirm) {
-		return errors.New("only the dashboard can turn starts or stops on, or, while they are on, add a machine, raise max_on, remove a hold label or change Azure or the tag; turn them off first")
+		return errors.New("only the dashboard can turn starts or stops on, or, while they are on, add a machine, raise max_on, remove a hold label, widen start labels or change Azure or the tag. Turn them off first")
 	}
 	if err != nil {
 		return err

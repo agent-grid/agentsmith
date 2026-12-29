@@ -5,6 +5,99 @@ import (
 	"testing"
 )
 
+// A maintenance warning and every emergency release need independent dismissals,
+// even when both releases have the same timestamp and refer to the same machine.
+func TestExclusionDismissal(t *testing.T) {
+	got := runJS(t, cardHarness+`
+const local = new Map();
+globalThis.localStorage = { getItem: k => local.get(k), setItem: (k, v) => local.set(k, v), removeItem: k => local.delete(k) };
+const ctx = { query: new URLSearchParams("window=24h"), params: {}, reload() {}, repaint() {}, setQuery() {} };
+const d = await ov.load(ctx);
+const a = { code: "hands_off", severity: "warning", machine_id: "m1", machine: "build-1", text: "Set aside" };
+const first = { ...a, event_id: "first", since: "2026-01-02T00:00:00Z", text: "Emergency release" };
+const second = { ...first, event_id: "second" };
+const key = "warnings:dismiss:scaler:hands_off:m1";
+function visible(alerts) {
+  ctx.main = new Node("main");
+  d.ov.scaler_alerts = alerts;
+  ov.view(ctx, d);
+  const buttons = [];
+  walk(ctx.main, n => { if (n.attrs?.["data-key"]?.startsWith(key)) buttons.push(n); });
+  console.log(buttons.map(b => b.attrs["data-key"].slice(key.length) || "ordinary").join(",") || "none");
+  return buttons[0];
+}
+visible([a]).listeners.click[0]();
+visible([a, first])?.listeners.click[0]();
+visible([first, a]);
+visible([second, first, a]);
+visible([a, second, first]);
+process.exit(0);`)
+	if got != "ordinary\n:first\nnone\n:second\n:second" {
+		t.Errorf("dismissals crossed between exclusions: %q", got)
+	}
+}
+
+func TestLastOnBudgetDismissal(t *testing.T) {
+	got := runJS(t, cardHarness+`
+const local = new Map();
+globalThis.localStorage = { getItem: k => local.get(k), setItem: (k, v) => local.set(k, v), removeItem: k => local.delete(k) };
+const ctx = { query: new URLSearchParams("window=24h"), params: {}, reload() {}, repaint() {}, setQuery() {} };
+const d = await ov.load(ctx);
+const a = { code: "last_on_budget", severity: "warning", machine_id: "m1", machine: "build-1", text: "test",
+  requires: "acme/web: linux", usd_per_hour: 0.125, day_start: "2026-01-02T00:00:00Z" };
+function show(alerts) {
+  ctx.main = new Node("main");
+  d.ov.scaler_alerts = alerts;
+  ov.view(ctx, d);
+  let button;
+  walk(ctx.main, n => { if (n.attrs?.["data-key"] === "warnings:dismiss:scaler:last_on_budget:m1") button = n; });
+  return button;
+}
+for (const change of [{}, { requires: "acme/web: other" }, { usd_per_hour: 0.126 }, { day_start: "2026-01-03T00:00:00Z" }]) {
+  local.clear();
+  show([a]).listeners.click[0]();
+  show([]); // short gap between decisions, including across midnight
+  console.log(show([{ ...a, ...change }]) ? "visible" : "dismissed");
+}
+process.exit(0);`)
+	if got != "dismissed\nvisible\nvisible\nvisible" {
+		t.Errorf("same, new requirement, price, UTC day: %q", got)
+	}
+}
+
+// A dismissed alert about several machines shows again when another joins.
+func TestGuardAlertDismissal(t *testing.T) {
+	got := runJS(t, cardHarness+`
+const local = new Map();
+globalThis.localStorage = { getItem: k => local.get(k), setItem: (k, v) => local.set(k, v), removeItem: k => local.delete(k) };
+const ctx = { query: new URLSearchParams("window=24h"), params: {}, reload() {}, repaint() {}, setQuery() {} };
+const d = await ov.load(ctx);
+const a = { code: "guard_ends", severity: "critical", since: "2026-01-02T12:00:00Z", text: "Azure turns off 2 machines, from 13:00 UTC on",
+  machines: [{ id: "m1", name: "build-1" }, { id: "m2", name: "build-2" }] };
+let text;
+function show(alert) {
+  ctx.main = new Node("main");
+  d.ov.scaler_alerts = [alert];
+  ov.view(ctx, d);
+  text = ctx.main.textContent.replace(/\s+/g, " ");
+  let button;
+  walk(ctx.main, n => { if (n.attrs?.["data-key"] === "warnings:dismiss:scaler:guard_ends:") button = n; });
+  return button;
+}
+show(a).listeners.click[0]();
+console.log(show(a) ? "visible" : "dismissed");
+console.log(show({ ...a, text: a.text + " Last read at 12:50 UTC.", machines: [...a.machines].reverse() }) ? "visible" : "dismissed");
+console.log(show({ ...a, machines: [...a.machines, { id: "m3", name: "build-3" }] }) ? "visible" : "dismissed");
+console.log(show({ ...a, since: "2026-01-02T15:00:00Z" }) ? "visible" : "dismissed");
+console.log(text.includes("Several machines to be turned off by Azure soon"));
+show({ ...a, due_at: new Date(Date.now() - 60000).toISOString() });
+console.log(text.includes("Several machines turned off by Azure, or due to be"), text.includes("Azure soon"));
+process.exit(0);`)
+	if got != "dismissed\ndismissed\nvisible\nvisible\ntrue\ntrue false" {
+		t.Errorf("same, another text, another machine, the next outage, words: %q", got)
+	}
+}
+
 // The Overview Warnings section (SPEC.md §7): a count and severity summary,
 // per-row dismissal kept in localStorage by key and signature across
 // refreshes, a changed row (worse severity) shows again, a row gone for two
@@ -204,5 +297,40 @@ console.log("hidden " + hidden + ", restored " + !!byKey(s, "warnings:dismiss:a"
 `)
 	if got != "hidden true, restored true" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestExclusionNoticeDismissal(t *testing.T) {
+	got := runJS(t, cardHarness+`
+const local = new Map();
+globalThis.localStorage = { getItem: k => local.get(k), setItem: (k, v) => local.set(k, v), removeItem: k => local.delete(k) };
+const ctx = { query: new URLSearchParams("window=24h"), params: {}, reload() {}, repaint() {}, setQuery() {} };
+const d = await ov.load(ctx);
+const a = { code:"hands_off_new", severity:"warning", machine_id:"m1", machine:"build-1", event_id:"a", since:"2026-01-02T00:00:00Z", text:"Check Settings." };
+const active = { ...a, code:"hands_off", event_id:"active-a" };
+const end = { ...active, event_id:"a" };
+const key = "warnings:dismiss:scaler:";
+function show(alerts) {
+  ctx.main = new Node("main");
+  d.ov.scaler_alerts = alerts;
+  ov.view(ctx, d);
+  const buttons = [];
+  let settings = false;
+  walk(ctx.main, n => {
+    const id = n.attrs?.["data-key"];
+    if (id?.startsWith(key)) buttons.push(n);
+    if (n.attrs?.href === "#/settings") settings = true;
+  });
+  console.log(buttons.map(b=>b.attrs["data-key"].slice(key.length)).sort().join(",") + (settings ? " link" : ""));
+  return buttons[0];
+}
+show([a]).listeners.click[0]();
+show([a,active]).listeners.click[0]();
+show([a,active,end]);
+show([a,active,end,{...a,event_id:"b"},{...active,event_id:"active-b"}]);
+process.exit(0);`)
+	want := "hands_off_new:m1:a link\nhands_off:m1:active-a\nhands_off:m1:a\nhands_off:m1:a,hands_off:m1:active-b,hands_off_new:m1:b link"
+	if got != want {
+		t.Errorf("notice identity or settings link: %q", got)
 	}
 }

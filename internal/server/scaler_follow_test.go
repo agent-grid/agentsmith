@@ -20,6 +20,87 @@ func (l *liveFixture) one() {
 	l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.Step = 1 })
 }
 
+// Azure reports a running machine that never calls. It stays in the
+// power and cost accounting, but its job can try a healthy alternative.
+func TestScalerSilentStartFallback(t *testing.T) {
+	l := waiting(t)
+	l.one()
+	l.minute()
+	l.wantSent("start 1")
+	one := l.auto()[0]
+	if one.ConfirmedAt == nil || len(one.Takes) != 1 {
+		t.Fatalf("first assignment %+v", one)
+	}
+	for range 9 {
+		l.minute()
+	}
+	l.wantSent("start 1")
+	l.minute()
+	l.wantSent("start 1", "start 2")
+	rows := l.auto()
+	if len(rows) != 2 || rows[0].EndedAt != nil || l.read().On != 2 || !slices.Equal(rows[1].Takes, one.Takes) {
+		t.Fatalf("expected both machines counted for the same job, got %+v", rows)
+	}
+	l.on(1)
+	l.minute()
+	l.wantSent("start 1", "start 2")
+}
+
+// Removing a machine or switching the mode off can close a confirmed
+// action without proving that a runner came back. Neither is a success.
+func TestScalerDoneReleasesAssignment(t *testing.T) {
+	for _, step := range []string{"removed before deadline", "removed at cap", "mode off"} {
+		t.Run(step, func(t *testing.T) {
+			l := waiting(t)
+			l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.MaxOn = 1 })
+			l.minute()
+			l.wantSent("start 1")
+			first := l.auto()[0]
+			if first.ConfirmedAt == nil || len(first.Takes) != 1 {
+				t.Fatal(first)
+			}
+			switch step {
+			case "mode off":
+				l.e.mustStatus(200, "PATCH", "/api/ui/settings", `{"scaler":{"mode":"off"}}`)
+				l.up[0], l.down[0] = true, true
+				l.e.advance(scaler.StartTimeout)
+				l.beat() // agent alone, no list from after the deadline
+				l.look()
+				if got := l.auto()[0].Ended; got != scaler.EndDone {
+					t.Fatalf("off-mode end %q", got)
+				}
+				l.live(true, true)
+			default:
+				if step == "removed at cap" {
+					l.e.advance(scaler.StartTimeout)
+					l.minute()
+					if got := l.read().Refusals; !slices.ContainsFunc(got, func(r api.ScalerRefusal) bool { return r.Reason == scaler.MaxOn }) {
+						t.Fatalf("expected binding machine limit, got %+v", got)
+					}
+				}
+				l.set(func(s *api.ScalerSettings) {
+					l.liveSet(s)
+					s.MaxOn, s.Machines = 1, s.Machines[1:]
+				})
+				if step == "removed before deadline" {
+					l.minute()
+					l.wantSent("start 1")
+					if l.auto()[0].EndedAt != nil {
+						t.Error("early removal lost the pending assignment")
+					}
+					l.e.advance(scaler.StartTimeout)
+				}
+			}
+			l.minute()
+			l.wantSent("start 1", "start 2")
+			got := l.auto()
+			if len(got) != 2 || got[0].Ended != scaler.EndDone || !slices.Equal(got[1].Takes, first.Takes) {
+				t.Fatalf("no healthy alternative after administrative closure: %+v", got)
+			}
+		})
+	}
+}
+
 // The server is down for longer than a start may take, and Azure can't be read
 // when it is back: the row stays open until Azure says what became of it.
 func TestScalerStartAfterADowntime(t *testing.T) {
@@ -206,7 +287,7 @@ func TestScalerOldListSaysNothingIsDue(t *testing.T) {
 	l = waiting(t)
 	l.oldList(2*time.Minute, 0, false, false)
 	l.pass(true)
-	l.wantSent("start 1", "start 2")
+	l.wantSent("start 1")
 
 	// It shows a runner at work that has long been idle.
 	l = idling(t)
@@ -295,7 +376,7 @@ func TestScalerWronglyFreshJob(t *testing.T) {
 			t.Fatalf("the queue is not as fresh as it says: %+v", st)
 		}
 		// Right before the call as well, for a start that was decided already.
-		l.e.srv.act([]api.ScalerAction{{At: l.e.now(), MachineID: l.id[0], Action: "start", Kind: api.ScalerAuto, Demand: []string{"1"}}})
+		l.e.srv.act([]api.ScalerAction{{At: l.e.now(), MachineID: l.id[0], Action: "start", Kind: api.ScalerAuto, Demand: []string{"1"}, Takes: []string{"1"}}})
 		l.e.srv.Wait()
 		if got := l.az.calls(); len(got) != 0 || len(l.auto()) != 0 {
 			t.Errorf("%s: sent %q", name, got)
@@ -361,9 +442,11 @@ func TestScalerTwoStartsAtOnce(t *testing.T) {
 		} else {
 			l.limitForOne()
 		}
+		l.job("queued", "", time.Hour)
 		rows := []api.ScalerAction{}
-		for _, id := range l.id {
-			rows = append(rows, api.ScalerAction{At: l.e.now(), MachineID: id, Action: "start", Kind: api.ScalerAuto, Demand: []string{"1"}, Requires: requiresS})
+		jobs := []string{"1", "2"}
+		for i, id := range l.id {
+			rows = append(rows, api.ScalerAction{At: l.e.now(), MachineID: id, Action: "start", Kind: api.ScalerAuto, Demand: jobs, Takes: jobs[i : i+1], Requires: requiresS})
 		}
 		twoAtOnce(l, rows, want)
 	}
@@ -383,7 +466,7 @@ func (l *liveFixture) limitForOne() {
 	l.t.Helper()
 	for usd := 0.005; usd < 10; usd += 0.005 {
 		l.limit(usd)
-		in, _, err := l.e.srv.inputNow(l.t.Context(), nil, time.Time{})
+		in, _, _, err := l.e.srv.inputNow(l.t.Context(), nil, time.Time{})
 		if err != nil {
 			l.t.Fatal(err)
 		}
@@ -532,20 +615,20 @@ func TestScalerSettingsUnderAnAction(t *testing.T) {
 	}
 }
 
+// The fixture clock can jump past the App token's one-hour lifetime.
+// Reproduce the server's renewal, including access to the watched repo.
+func (l *liveFixture) renewTestToken() {
+	l.t.Helper()
+	l.hub(func() { l.runs = &queueHub{runs: map[string][]*hubRun{}, remaining: 4200} })
+	l.e.srv.renewAppToken(l.t.Context())
+	if _, ok, err := l.e.srv.scalerCredential(l.t.Context()); !ok || err != nil {
+		l.t.Fatalf("no App token: %v", err)
+	}
+}
+
 // The hour of rest counts from when it failed. A row can be open for hours.
 func TestScalerRestsAnHourAfterTheFailure(t *testing.T) {
 	l := waiting(t)
-	// The App token lasts an hour. The server renews it by itself, a test does
-	// not: GitHub would then be read with the login, for which no list counts.
-	renew := func() {
-		t.Helper()
-		// A new token counts only when it can read the watched repo.
-		l.hub(func() { l.runs = &queueHub{runs: map[string][]*hubRun{}, remaining: 4200} })
-		l.e.srv.renewAppToken(t.Context())
-		if _, ok, err := l.e.srv.scalerCredential(t.Context()); !ok || err != nil {
-			t.Fatalf("no App token: %v", err)
-		}
-	}
 	l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.Machines = s.Machines[:1] })
 	l.minute()
 	l.wantSent("start 1")
@@ -555,7 +638,7 @@ func TestScalerRestsAnHourAfterTheFailure(t *testing.T) {
 	if a := l.auto()[0]; a.Ended != "failed" || a.EndedAt.Sub(a.At) < 2*time.Hour {
 		t.Fatalf("row %+v", a)
 	}
-	renew()
+	l.renewTestToken()
 	for range 2 {
 		l.minute()
 		l.wantSent("start 1")
@@ -563,23 +646,28 @@ func TestScalerRestsAnHourAfterTheFailure(t *testing.T) {
 			t.Errorf("refusal %q", got)
 		}
 		l.e.advance(55 * time.Minute)
-		renew()
+		l.renewTestToken()
 	}
 	l.minute()
 	l.wantSent("start 1", "start 1")
 
 	l = idling(t)
-	l.az.set(func() { l.az.quiet = true })
+	l.az.set(func() { l.az.quiet, l.az.operation, l.az.state = true, "/op?1", "open" })
 	l.untilSent("deallocate 1")
 	l.az.power(0, vmStopping)
 	l.look()
 	l.quiet(2 * time.Hour)
 	l.az.power(0, vmRunning)
 	l.look()
+	if a := l.auto()[0]; a.EndedAt != nil {
+		t.Fatalf("ended while Azure still works on it: %+v", a)
+	}
+	l.az.set(func() { l.az.state = azureOperationFailed })
+	l.look()
 	if a := l.auto()[0]; a.Ended != "failed" {
 		t.Fatalf("row %+v", a)
 	}
-	renew()
+	l.renewTestToken()
 	for range 2 {
 		l.minute()
 		l.minute()
@@ -588,7 +676,7 @@ func TestScalerRestsAnHourAfterTheFailure(t *testing.T) {
 			t.Errorf("refusal %q", got)
 		}
 		l.quiet(50 * time.Minute)
-		renew()
+		l.renewTestToken()
 	}
 	for i := 0; i < 3 && len(l.az.calls()) < 2; i++ {
 		l.minute()
@@ -673,6 +761,7 @@ func TestScalerVMGone(t *testing.T) {
 		"confirmed start": {waiting, false, "start 1", []string{"on 1", "off 1"}},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			begin := func() *liveFixture {
 				l := c.start(t)
 				l.one()
@@ -796,7 +885,7 @@ func TestScalerStartsInABusyHour(t *testing.T) {
 		}
 		l.spent(c.spent, -1, time.Hour)
 		l.pass(true)
-		l.wantSent("start 1", "start 2")
+		l.wantSent("start 1")
 	}
 }
 
@@ -966,7 +1055,7 @@ func TestScalerQueueNotRead(t *testing.T) {
 	l = waiting(t)
 	unread(l)
 	l.minute()
-	l.wantSent("start 1", "start 2")
+	l.wantSent("start 1")
 
 	for _, start := range []func(*testing.T) *liveFixture{waiting, idling} {
 		l := start(t)
@@ -1161,7 +1250,7 @@ func TestScalerStopsNothingWhileTheQueueReadIsPaused(t *testing.T) {
 
 	l = waiting(t)
 	paused(l)
-	l.wantSent("start 1", "start 2")
+	l.wantSent("start 1")
 }
 
 // Without a request left, nothing starts. After 5 minutes a person is told, and
@@ -1178,7 +1267,7 @@ func TestScalerStartsHeldAlert(t *testing.T) {
 	l.wantAlerts("starts_held")
 	l.spent(0, -1, time.Hour)
 	l.minute()
-	l.wantSent("start 1", "start 2")
+	l.wantSent("start 1")
 	l.wantAlerts()
 }
 
@@ -1346,6 +1435,7 @@ func TestScalerOffUnderEveryAction(t *testing.T) {
 		}, "stopping", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			l := c.start(t)
 			if c.then != nil {
 				c.then(l)
@@ -1411,7 +1501,7 @@ func TestScalerNothingStartableAsksNothing(t *testing.T) {
 	}
 }
 
-// Fifty jobs wait and one start follows: one of them is asked for, its answer
+// Fifty jobs wait and two starts follow. Each needs its own job. Each answer
 // serves the next decision of the same minute, and the last check asks anew.
 func TestScalerAsksWhatAStartNeeds(t *testing.T) {
 	l := waiting(t)
@@ -1439,13 +1529,13 @@ func TestScalerAsksWhatAStartNeeds(t *testing.T) {
 	for _, c := range []struct {
 		after time.Duration
 		want  int // the job and its run
-	}{{time.Second, 2}, {59 * time.Second, 0}, {time.Second, 2}} {
+	}{{time.Second, 4}, {59 * time.Second, 0}, {time.Second, 4}} {
 		if n := jobs(again(c.after)); n != c.want {
 			t.Errorf("%s later: %d requests, want %d", c.after, n, c.want)
 		}
 	}
 	l.live(true, true)
-	row := api.ScalerAction{At: l.e.now(), MachineID: l.id[0], Action: "start", Kind: api.ScalerAuto, Demand: []string{"1"}, Requires: requiresS}
+	row := api.ScalerAction{At: l.e.now(), MachineID: l.id[0], Action: "start", Kind: api.ScalerAuto, Demand: []string{"1"}, Takes: []string{"1"}, Requires: requiresS}
 	if n := jobs(func() { l.e.srv.act([]api.ScalerAction{row}); l.e.srv.Wait() }); n != 2 {
 		t.Errorf("%d requests right before a start, want 2", n)
 	}
@@ -1494,9 +1584,7 @@ func TestScalerLowerPriceNeedsThePassword(t *testing.T) {
 
 	l = idling(t)
 	// 1 was on today: these agents send no samples, so its hours are written here.
-	for _, hour := range []time.Time{l.e.now(), l.e.now().Add(time.Hour)} { // it may be about to change
-		l.exec(`INSERT INTO machine_hours (machine_id, hour, on_s, idle_s) VALUES (?, ?, 600, 600)`, l.id[0], hour.Truncate(time.Hour).Unix())
-	}
+	l.exec(`INSERT INTO machine_hours (machine_id, hour, on_s, idle_s) VALUES (?, ?, 600, 600)`, l.id[0], l.e.now().Truncate(time.Hour).Unix())
 	l.off(0)
 	l.live(false, false)
 	l.minute()
@@ -1511,5 +1599,259 @@ func TestScalerLowerPriceNeedsThePassword(t *testing.T) {
 	st := l.read()
 	if !slices.Contains(st.NoPrice, l.id[0]) || !slices.ContainsFunc(st.Refusals, func(r api.ScalerRefusal) bool { return r.Action == "start" && r.Reason == "spend_unknown" }) {
 		t.Errorf("no price %q, refusals %+v", st.NoPrice, st.Refusals)
+	}
+}
+
+// The first observation must survive in the stored decision.
+func firstListenerMiss(t *testing.T) *liveFixture {
+	t.Helper()
+	l := newLiveFixtureN(t, 3)
+	l.prices(.01, .02, .03)
+	l.live(false, false)
+	for i := range 3 {
+		l.off(i)
+	}
+	l.minute()
+	l.set(func(s *api.ScalerSettings) {
+		l.liveSet(s)
+		s.Machines[0].LinuxWakeLabels = []string{"size-s"}
+	})
+	l.job("queued", "", time.Hour)
+	l.minute()
+	l.wantSent("start 1")
+	l.up[0], l.down[0] = true, true
+	l.minute()
+	l.wantSent("start 1")
+	var last scalerLast
+	if _, err := l.e.st.ScalerState(t.Context(), &last); err != nil || len(last.Misses) != 1 {
+		t.Fatalf("first observation %v, %v, rows %+v", last.Misses, err, l.auto())
+	}
+	return l
+}
+
+// A failure interrupts the proof, even while the first list is still
+// recent. An ordinary sync cannot bypass the retry pause.
+func TestSharedListenerReadInterrupted(t *testing.T) {
+	l := firstListenerMiss(t)
+	l.hub(func() { l.gh.down = true })
+	l.pass(true)
+	l.wantSent("start 1")
+	var last scalerLast
+	if _, err := l.e.st.ScalerState(t.Context(), &last); err != nil || len(last.Misses) != 0 {
+		t.Fatalf("failed read carried a miss %v, %v", last.Misses, err)
+	}
+	l.hub(func() { l.gh.down = false })
+	before := l.reads()
+	l.minute()
+	if l.reads() != before {
+		t.Fatal("retried inside the failure backoff")
+	}
+	l.minute()
+	l.wantSent("start 1") // first new observation
+	l.minute()
+	l.wantSent("start 1", "start 2")
+}
+
+func TestSharedListenerReadSpacing(t *testing.T) {
+	l := firstListenerMiss(t)
+	before := l.reads()
+	l.quiet(20 * time.Second)
+	l.sync()
+	l.decideNow()
+	if l.reads() != before {
+		t.Fatal("a new sync spent another checked read within the minute")
+	}
+	l.wantSent("start 1")
+	var last scalerLast
+	if _, err := l.e.st.ScalerState(t.Context(), &last); err != nil || len(last.Misses) != 1 {
+		t.Errorf("an intervening sync lost the checked observation: %v, %v", last.Misses, err)
+	}
+	l.quiet(40 * time.Second)
+	l.sync()
+	l.decideNow()
+	l.wantSent("start 1", "start 2")
+}
+
+func TestSharedListenerInterveningReturn(t *testing.T) {
+	l := firstListenerMiss(t)
+	l.down[0] = false // listener returned locally, even with GitHub still offline
+	l.quiet(20 * time.Second)
+	l.sync()
+	l.decideNow()
+	l.down[0] = true
+	l.quiet(40 * time.Second)
+	l.sync()
+	l.decideNow()
+	l.wantSent("start 1")
+}
+
+// The heartbeat and checked list can land just after the decision
+// began. Count their actual observation times without moving the decision.
+func TestSharedListenerCrossesSecond(t *testing.T) {
+	l := firstListenerMiss(t)
+	l.quiet(time.Minute)
+	l.sync()
+	s := l.e.srv
+	start := l.e.now().Add(-time.Second)
+	p, err := s.waitingPicture(t.Context(), start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings, err := l.e.st.Settings(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.scale(t.Context(), start, p, settings)
+	s.Wait()
+	l.wantSent("start 1", "start 2")
+}
+
+// Use three eligible machines so a third wake would be visible.
+func TestSharedListenerReplacement(t *testing.T) {
+	l := firstListenerMiss(t)
+	l.minute()
+	l.wantSent("start 1", "start 2")
+	rows := l.auto()
+	if len(rows) != 2 || rows[0].Ended != scaler.EndFailed || rows[0].Error != scaler.EndMissing || !slices.Equal(rows[0].Takes, rows[1].Takes) {
+		t.Fatalf("replacement %+v", rows)
+	}
+	if !slices.ContainsFunc(l.read().Alerts, func(a api.ScalerAlert) bool { return strings.Contains(a.Text, "two checks at least a minute apart") }) {
+		t.Errorf("missing reason in %+v", l.read().Alerts)
+	}
+	l.down[0] = false
+	l.on(0)
+	for range 11 { // even if the second agent never calls
+		l.minute()
+	}
+	l.wantSent("start 1", "start 2")
+}
+
+func TestSharedListenerAlternativeAfterPause(t *testing.T) {
+	l := firstListenerMiss(t)
+	l.set(func(s *api.ScalerSettings) {
+		l.liveSet(s)
+		s.Machines[0].LinuxWakeLabels = []string{"size-s"}
+		s.MaxOn = 1 // hold the replacement until the first machine goes off
+	})
+	l.minute()
+	l.wantSent("start 1")
+	if got := l.auto()[0].Error; got != scaler.EndMissing {
+		t.Fatalf("expected missing listener, got %q", got)
+	}
+	l.off(0)
+	l.e.advance(scaler.FailedHold)
+	l.renewTestToken()
+	l.minute()
+	l.wantSent("start 1", "start 2")
+	if got := l.auto(); len(got) != 2 || !slices.Equal(got[1].Takes, got[0].Takes) {
+		t.Fatalf("replacement after pause: rows %+v, refusals %+v", got, l.read().Refusals)
+	}
+}
+
+func TestSharedListenerEvidence(t *testing.T) {
+	route := newNeed("acme/web", sizeS)
+	now := time.Unix(1750000000, 0)
+	for _, change := range []string{"complete", "stale list", "partial list", "stale access", "incomplete inventory", "no heartbeat", "busy", "still listening", "offline registration gone",
+		"lost, served", "lost, access lost too", "lost, never recorded", "lost, served another route", "lost, not gone", "lost, not gone, served another route", "lost, new id", "listed again, access unknown", "another one lost"} {
+		t.Run(change, func(t *testing.T) {
+			r := routeRunner{scope: "acme", rootHash: "one", githubID: 7, repos: []string{"acme/web"}, labels: sizeS, listed: true, snapshotAt: now.Unix()}
+			read := listRead{at: now, checked: true, fresh: true}
+			m := scaler.Machine{Power: scaler.On, Heartbeat: now, Wake: map[string]bool{}, Slots: []scaler.Slot{{Offline: true}}}
+			switch change {
+			case "stale list":
+				read.at = now.Add(-2 * time.Minute)
+			case "partial list":
+				read.checked = false
+			case "stale access":
+				read.noAccess = true
+			case "incomplete inventory":
+				r.snapshotAt = 0
+			case "no heartbeat":
+				m.Heartbeat = time.Time{}
+			case "busy":
+				r.busy = true
+			case "still listening":
+				r.listener = true
+			case "offline registration gone":
+				r.listed = false
+				m.Slots[0].Gone = true
+			}
+			// A full sync also lost what GitHub said of it.
+			served := map[string]bool{"acme#7/one": true}
+			if strings.HasPrefix(change, "lost") {
+				r.listed, r.labels, r.repos, r.unknown = false, nil, nil, api.LabelsNotInGroups
+				m.Slots[0].Gone = true
+			}
+			runners := []routeRunner{r}
+			second := r // one that is proven missing
+			second.rootHash, second.githubID, second.listed, second.labels, second.repos, second.unknown = "two", 9, true, sizeS, []string{"acme/web"}, ""
+			switch change {
+			case "lost, access lost too":
+				runners[0].labels, runners[0].unknown = sizeS, "" // one AgentSmith registered
+			case "lost, never recorded":
+				served = nil
+			case "lost, served another route":
+				served["acme#7/one"] = false
+			case "lost, not gone":
+				m.Slots[0].Gone = false
+			case "lost, not gone, served another route":
+				served["acme#7/one"], m.Slots[0].Gone = false, false
+				runners = append(runners, second)
+				m.Slots = append(m.Slots, scaler.Slot{Offline: true})
+			case "lost, new id":
+				runners[0].githubID = 8
+			case "listed again, access unknown":
+				runners[0].repos, m.Slots[0].Gone = nil, true
+			case "another one lost":
+				runners = append(runners, routeRunner{scope: "acme", rootHash: "two", githubID: 9, unknown: api.LabelsNotInGroups, snapshotAt: now.Unix()})
+				m.Slots = append(m.Slots, scaler.Slot{Gone: true})
+			}
+			f := scalerFacts{now: now, lists: map[string]listRead{"acme": read}}
+			got := f.listenerMiss(routeMachine{runners: runners}, m, route, served)
+			if (len(got.Listeners) > 0) != slices.Contains([]string{"complete", "offline registration gone", "lost, served", "lost, access lost too"}, change) {
+				t.Errorf("got %+v", got)
+			}
+		})
+	}
+}
+
+// With the mode off a late start is failed once a list from after its deadline
+// shows no matching runner. Until there is one nobody can say, also when only
+// GitHub's list has the machine on.
+func TestScalerOffModeEnd(t *testing.T) {
+	for name, c := range map[string]struct {
+		agent, later, gone bool
+		want               string
+	}{
+		"agent, older list":            {true, false, false, scaler.EndDone},
+		"only on an older list":        {false, false, false, scaler.EndDone},
+		"agent, later list":            {true, true, false, scaler.EndFailed},
+		"only on the later list":       {false, true, false, scaler.EndFailed},
+		"agent, not on the later list": {true, true, true, scaler.EndDone},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := waiting(t)
+			l.minute()
+			l.wantSent("start 1")
+			l.e.mustStatus(200, "PATCH", "/api/ui/settings", `{"scaler":{"mode":"off"}}`)
+			l.hub(func() { // its runner came back without the job's label
+				l.up[0], l.runner[0].Online = c.agent, true
+				l.labels[0] = []string{"self-hosted", "linux", "docs"}
+			})
+			l.e.advance(scaler.StartTimeout - 30*time.Second)
+			l.groups(l.e.now())
+			l.e.advance(time.Minute)
+			if c.later {
+				if c.gone {
+					l.names[0] = ""
+				}
+				l.groups(l.e.now())
+			}
+			l.beat()
+			l.look()
+			if got := l.auto()[0]; got.Ended != c.want {
+				t.Errorf("ended %q, want %q", got.Ended, c.want)
+			}
+		})
 	}
 }

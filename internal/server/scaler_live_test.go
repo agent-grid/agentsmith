@@ -3,6 +3,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,19 +17,29 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/scaler"
 	"github.com/agent-grid/agentsmith/internal/store"
 	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // fakePower is Azure with the two machines of a scalerFixture.
 type fakePower struct {
+	starts time.Time // of the certificate
 	ends   time.Time // of the certificate
 	mu     sync.Mutex
 	vm     map[string]azureVM
-	fail   map[string]error  // by call, "read", "start" or "deallocate"
-	sent   []string          // "start 1", "deallocate 2"
-	quiet  bool              // a start or stop is accepted and does nothing
-	during func(call string) // while a call runs
+	clock  map[string]azureSchedule // the shutdown time
+	fail   map[string]error         // by call, "read", "schedule", "start" or "deallocate"
+	failVM map[string]error         // the read of one VM's shutdown time
+	sent   []string                 // "start 1", "deallocate 2"
+	quiet  bool                     // a start or stop is accepted and does nothing
+	during func(call string)        // while a call runs
+
+	beforePost func() error // sign-in after a successful power read
+
+	operation string // the reference that an accepted stop gets
+	state     azureOperation
+	over      time.Time
 }
 
 func (p *fakePower) name(id string) string { return id[strings.LastIndex(id, "vm-")+3:] }
@@ -44,9 +55,18 @@ func (p *fakePower) Read(ctx context.Context, id string) (azureVM, error) {
 	return vm, err
 }
 
-func (p *fakePower) act(call, id string, power azurePowerState) error {
+func (p *fakePower) Schedule(_ context.Context, id string) (azureSchedule, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.clock[id], cmp.Or(p.failVM[id], p.fail["schedule"])
+}
+
+func (p *fakePower) act(call, id string, power azurePowerState, dispatched func()) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if dispatched != nil {
+		dispatched()
+	}
 	p.sent = append(p.sent, call+" "+p.name(id))
 	err := p.fail[call]
 	var pe *azureError
@@ -58,12 +78,73 @@ func (p *fakePower) act(call, id string, power azurePowerState) error {
 	return err
 }
 
-func (p *fakePower) Start(_ context.Context, id string) error {
-	return p.act("start", id, vmRunning)
+func (p *fakePower) Start(_ context.Context, id string, dispatched func()) error {
+	p.mu.Lock()
+	signIn := p.beforePost
+	p.mu.Unlock()
+	if signIn != nil {
+		if err := signIn(); err != nil {
+			return err
+		}
+	}
+	return p.act("start", id, vmRunning, dispatched)
 }
-func (p *fakePower) Deallocate(_ context.Context, id string) error {
-	return p.act("deallocate", id, vmDeallocated)
+
+func (p *fakePower) StartOnce(ctx context.Context, id, request string, look func() bool) azureStop {
+	p.mu.Lock()
+	signIn := p.beforePost
+	p.mu.Unlock()
+	if signIn != nil {
+		if err := signIn(); err != nil {
+			return azureStop{Code: powerCode(err)}
+		}
+	}
+	if request == "" || !look() {
+		return azureStop{}
+	}
+	err := p.act("start", id, vmRunning, nil)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err == nil {
+		return azureStop{Sent: true, Operation: p.operation}
+	}
+	var e *azureError
+	return azureStop{Sent: true, Refused: errors.As(err, &e) && e.Definite, Code: powerCode(err)}
 }
+
+// DeallocateOnce: a definite failure is a refusal of this request, any other a
+// lost answer.
+func (p *fakePower) DeallocateOnce(_ context.Context, id, _ string, look func() bool) azureStop {
+	var e *azureError
+	p.mu.Lock()
+	signIn, operation := p.beforePost, p.operation
+	p.mu.Unlock()
+	if signIn != nil {
+		if err := signIn(); err != nil {
+			return azureStop{Code: powerCode(err)}
+		}
+	}
+	if !look() {
+		return azureStop{}
+	}
+	switch err := p.act("deallocate", id, vmDeallocated, nil); {
+	case err == nil:
+		return azureStop{Sent: true, Operation: operation}
+	case errors.As(err, &e):
+		return azureStop{Sent: true, Refused: e.Definite, Code: e.Code}
+	default:
+		return azureStop{Sent: true, Code: azureUnavailable}
+	}
+}
+
+func (p *fakePower) Operation(context.Context, string, string) (azureOperation, time.Time, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.state, p.over, p.fail["operation"]
+}
+
+func (p *fakePower) CertStarts() time.Time { return p.starts }
+
 func (p *fakePower) CertExpires() (ends time.Time) {
 	p.set(func() { ends = p.ends })
 	return ends
@@ -94,20 +175,24 @@ type liveFixture struct {
 	// runs answers for the runs that the poller reads; nil: there are none.
 	runs *queueHub
 	gh   struct {
-		down   bool
-		job    map[int64]string // status at the fresh read, else as stored
-		runs   string           // status of every run
-		labels map[int64][]string
-		busy   map[int64]bool
-		gone   map[int64]bool
-		reads  int // of the runner list
-		asked  int // all requests
-		during func()
-		noJobs bool                                     // a job can't be read
-		noRuns bool                                     // a run can't be read
-		stuck  bool                                     // a job is never answered
-		hang   map[int]chan struct{}                    // reads that wait, by number
-		groups func(http.ResponseWriter, *http.Request) // answers for the runner groups
+		down     bool
+		job      map[int64]string // status at the fresh read, else as stored
+		assigned string           // runner named at the direct read
+		runs     string           // status of run 1
+		heldJob  int64            // if set, this job belongs to run 2 awaiting approval
+		labels   map[int64][]string
+		busy     map[int64]bool
+		gone     map[int64]bool
+		reads    int // of the runner list
+		asked    int // all requests
+		during   func()
+		jobRead  func(id int64) // while a job is read directly
+		stopRead func(http.ResponseWriter, *http.Request)
+		noJobs   bool                                     // a job can't be read
+		noRuns   bool                                     // a run can't be read
+		stuck    bool                                     // a job is never answered
+		hang     map[int]chan struct{}                    // reads that wait, by number
+		groups   func(http.ResponseWriter, *http.Request) // answers for the runner groups
 	}
 }
 
@@ -133,13 +218,49 @@ func newLiveFixtureN(t *testing.T, n int) *liveFixture {
 	if err := e.st.PutSecret(t.Context(), store.SecretGitHubTokenURL, string(record)); err != nil {
 		t.Fatal(err)
 	}
-	e.freeze()
+	e.freezeAtNoon()
 	e.srv.renewAppToken(t.Context())
 	e.srv.scaler.newPower = func(api.ScalerAzure) (machinePower, error) { return l.az, nil }
 	l.scalerFixture = newScalerFixtureOn(t, e, n)
 	t.Cleanup(e.srv.Wait)
+	e.srv.scaler.holdOf = l.held
 	l.live(true, true)
 	return l
+}
+
+// held is a hold for every machine at once, for the tests of all other rules.
+func (l *liveFixture) held(ctx context.Context, machine string) (int64, error) {
+	st, now := l.e.st, l.e.srv.Now()
+	holds, err := st.ScalerHolds(ctx)
+	if err != nil {
+		return 0, err
+	}
+	for _, h := range holds {
+		if h.MachineID != machine {
+			continue
+		}
+		if h.ActionID == 0 && now.Sub(h.Since) < store.HoldSendFor {
+			return h.ID, nil
+		}
+		err := st.ReleaseHold(ctx, h.ID, now, "test")
+		if errors.Is(err, store.ErrHoldSent) {
+			return h.ID, nil // another try of the same stop
+		}
+		if err := errors.Join(err, st.CloseHold(ctx, h.ID, now)); err != nil {
+			return 0, err
+		}
+	}
+	h, err := st.AskHold(ctx, machine, []scaler.Listener{{Scope: "acme", ID: 1, Name: "build"}}, now)
+	return h.ID, err
+}
+
+// request is the state of the newest request to stop a machine, and its reason.
+func (l *liveFixture) request() (state, reason string) {
+	l.t.Helper()
+	if err := l.e.st.DB.QueryRow(`SELECT state, reason FROM scaler_stops ORDER BY rowid DESC LIMIT 1`).Scan(&state, &reason); err != nil {
+		l.t.Fatal(err)
+	}
+	return state, reason
 }
 
 // live turns stops and starts on or off, past the gates.
@@ -165,7 +286,9 @@ func (l *liveFixture) github(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch p := r.URL.Path; {
-	case p == "/orgs/acme/actions/runners":
+	case l.gh.stopRead != nil && (strings.HasSuffix(p, "/actions/runs") || strings.Contains(p, "/actions/runs/") && strings.HasSuffix(p, "/jobs")):
+		l.gh.stopRead(w, r)
+	case p == "/orgs/acme/actions/runners" || p == "/repos/acme/web/actions/runners" && l.repoRunners:
 		l.gh.reads++
 		if hang := l.gh.hang[l.gh.reads]; hang != nil {
 			l.mu.Unlock()
@@ -198,6 +321,13 @@ func (l *liveFixture) github(w http.ResponseWriter, r *http.Request) {
 			}
 			list = append(list, map[string]any{"id": id, "name": n, "status": status, "busy": l.runner[i].Busy || l.gh.busy[id], "labels": labels})
 		}
+		if id := cmp.Or(l.listed, secondID); l.second != nil && id > 0 {
+			labels := []map[string]string{}
+			for _, x := range l.labels[0] {
+				labels = append(labels, map[string]string{"name": x})
+			}
+			list = append(list, map[string]any{"id": id, "name": "build-1-b", "status": map[bool]string{false: "offline", true: "online"}[l.second.Online], "busy": l.second.Busy, "labels": labels})
+		}
 		testJSON(l.t, w, map[string]any{"total_count": len(list), "runners": list})
 	case strings.HasPrefix(p, "/repos/acme/web/actions/jobs/"):
 		if l.gh.noJobs {
@@ -211,6 +341,9 @@ func (l *liveFixture) github(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		id, _ := strconv.ParseInt(filepath.Base(p), 10, 64)
+		if l.gh.jobRead != nil {
+			l.gh.jobRead(id)
+		}
 		var status, labels string
 		var created int64
 		if err := l.e.st.DB.QueryRow(`SELECT status, labels_json, created_at FROM jobs WHERE id = ?`, id).Scan(&status, &labels, &created); err != nil {
@@ -220,7 +353,13 @@ func (l *liveFixture) github(w http.ResponseWriter, r *http.Request) {
 		if s, ok := l.gh.job[id]; ok {
 			status = s
 		}
-		testJSON(l.t, w, map[string]any{"id": id, "run_id": 1, "status": status, "labels": json.RawMessage(labels), "created_at": time.Unix(created, 0).UTC(), "runner_id": nil})
+		run := 1
+		if id == l.gh.heldJob {
+			run = 2
+		}
+		testJSON(l.t, w, map[string]any{"id": id, "run_id": run, "status": status, "labels": json.RawMessage(labels), "created_at": time.Unix(created, 0).UTC(), "runner_id": nil, "runner_name": l.gh.assigned})
+	case p == "/repos/acme/web/actions/runs/2" && l.gh.heldJob != 0:
+		testJSON(l.t, w, map[string]any{"id": 2, "status": "waiting"})
 	case p == "/repos/acme/web/actions/runs/1":
 		if l.gh.noRuns {
 			w.WriteHeader(http.StatusBadGateway)

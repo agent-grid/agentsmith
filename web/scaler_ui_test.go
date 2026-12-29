@@ -136,6 +136,22 @@ console.log("during another save: " + store.st.scaler.mode + " " + store.st.scal
 	}
 }
 
+func TestHandsoffWords(t *testing.T) {
+	got := runConnectJS(t, scalerHarness+`
+const { el } = await mount("scalerboth", { status: {
+  alerts: [{ machine: "build-1", code: "hands_off", text: "Set aside 25 hours ago (maintenance). Idle wait is 15 min." },
+  { machine: "build-1", code: "hands_off_wait", text: "Job waiting for acme/web: linux. The owner set this machine aside for maintenance." }],
+  refusals: [{ action: "stop", reason: "hands_off" }],
+} });
+console.log(scope(el, "scaler-alerts") + " " + scope(el, "scaler-refusals"));
+`)
+	for _, want := range []string{"build-1", "25 hours ago", "15 min", "acme/web: linux", "maintenance", "the owner has not authorized this machine"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in %q", want, got)
+		}
+	}
+}
+
 // Turning one on asks for the password. A gate that fails is listed with the
 // server's reason and nothing is turned on; with the gates held it is on.
 func TestScalerTurnOn(t *testing.T) {
@@ -223,15 +239,16 @@ console.log(all(el, n => n.tag === "th").map(text).join(","));
 console.log(all(el, n => n.tag === "tr" && n.attrs && /^scaler-machine:/.test(n.attrs["data-key"] || n.attrs["data-scope"] || "")).length + " machine rows, fold: " + text(find(el, n => n.classList && n.classList.contains("fold-label"))));
 console.log(["build-1", "build-3", "Stopping", "keep-on", "Confirmed", "$0.46"].map(w => whole.includes(w)).join(","));
 console.log("ids: " + ["00000000", "subscriptions", "resourceGroups", "example-rg", ".pem", "/home", "tenant", "client", "m-scaler"].filter(w => whole.includes(w)).join(",") + ".");
-console.log([{ refused: "max_usd" }, { refused: "runners_stale" }, { refused: "offers_unknown" }, { refused: "new_code" }, { lost_job: "acme/web#812" }, { refused: "queue_not_read" }, { refused: "queue_not_read", detail: "GitHub was asked for 40 of 55 runs" }, { refused: "job_not_checked" }, { kind: "auto", ended: "failed", error: "conflict" }, { kind: "auto", ended: "failed", error: "fell_back" }, { kind: "auto", ended: "failed", error: "turned_off" }, { kind: "auto", ended: "failed", error: "new_code" }, { kind: "auto", ended: "off", stage: "confirmed", error: "unavailable" }, { kind: "auto", stage: "stopping", error: "unavailable" }, { kind: "auto", ended: "dropped", error: "switched_off" }, { kind: "auto", ended: "work", error: "not_idle" }, { kind: "auto", ended: "gone" }, { kind: "auto", stage: "starting" }, { refused: "job_gone" }, { ended: "off" }, { kind: "dry_run" }, { kind: "auto", stage: "sent" }, { kind: "auto" }].map(actionResult).join(" | "));
+console.log([{ refused: "max_usd" }, { refused: "runners_stale" }, { refused: "offers_unknown" }, { refused: "new_code" }, { lost_job: "acme/web#812" }, { refused: "queue_not_read" }, { refused: "queue_not_read", detail: "GitHub was asked for 40 of 55 runs" }, { refused: "job_not_checked" }, { refused: "guard_unreadable", detail: "forbidden" }, { refused: "guard_unreadable", detail: "rate_limited" }, { refused: "guard_waiting" }, { kind: "auto", ended: "failed", error: "conflict" }, { kind: "auto", ended: "failed", error: "locked" }, { kind: "auto", ended: "failed", error: "fell_back" }, { kind: "auto", ended: "failed", error: "listener_missing" }, { kind: "auto", ended: "failed", error: "turned_off" }, { kind: "auto", ended: "failed", error: "new_code" }, { kind: "auto", ended: "off", stage: "confirmed", error: "unavailable" }, { kind: "auto", stage: "stopping", error: "unavailable" }, { kind: "auto", ended: "dropped", error: "switched_off" }, { kind: "auto", ended: "work", error: "not_idle" }, { kind: "auto", ended: "gone" }, { kind: "auto", ended: "on", error: "listeners_short" }, { kind: "auto", ended: "on", error: "unavailable" }, { kind: "auto", stage: "starting" }, { refused: "job_gone" }, { ended: "off" }, { kind: "dry_run" }, { kind: "auto", stage: "sent" }, { kind: "auto" }].map(actionResult).join(" | "));
 console.log(text(find(el, k => k.attrs && k.attrs["data-scope"] === "scaler-read")).replace(/\d[^·]*/g, "TIME ").trim());
+console.log([{ kind: "auto", action: "start", ended: "on" }, { kind: "auto", action: "start", ended: "done" }, { kind: "dry_run", action: "start", ended: "on" }, { kind: "dry_run", action: "start", ended: "done" }, { kind: "dry_run", action: "stop", ended: "done" }, { kind: "auto", action: "stop", ended: "off" }, { kind: "auto", action: "start", refused: "job_gone" }, { kind: "auto", action: "stop", refused: "too_much_to_read" }].map(actionResult).join(" | "));
 const { listAge } = await import("./js/scaler.js");
 const readLine = c => { const n = find(c, k => k.attrs && k.attrs["data-scope"] === "scaler-read"); return n ? text(n).replace(/\d[^·]*/g, "TIME ").trim() : ""; };
 // The list's age is missing before the first read, and all of it while the mode is off.
 console.log(listAge({ queue_read_at: "2026-01-02T21:59:00Z", queue_age_s: 12 }).replace(/^.*, /, "") + " | no list age: " + readLine((await mount("scalerdry", { status: { queue_read_at: undefined, queue_age_s: undefined } })).el) + " | off: " + readLine((await mount("scaleroff")).el));
 console.log(scope((await mount("scalerlimit")).el, "scaler-refusals"));
 // Every refusal code of the server has words for what to do.
-for (const code of ["no_machines", "no_tag", "no_limit", "github", "github_login", "history", "azure", "azure_id", "azure_read", "changed", "action_open", "new_one"])
+for (const code of ["no_machines", "no_tag", "no_limit", "github", "github_login", "history", "azure", "azure_id", "azure_read", "guard", "changed", "action_open", "new_one"])
   console.log(code + ": " + refusalWords({ code: "scaler_" + code, message: "The server's sentence" }).replace("The server's sentence. ", ""));
 const odd = await mount("scalerboth", { status: { no_price: ["m-scaler-2"], not_recorded: ["m-scaler-3"], clock_set_back_at: "2026-01-02T21:00:00Z", dry_run_usd_today: 3.1 } });
 console.log(scope(odd.el, "scaler-notes").replace(/go on from .*$/, "go on from TIME") + " | " + scope(odd.el, "scaler-dry-usd"));
@@ -242,8 +259,9 @@ console.log(scalerGates({ mode: "dry_run", machines: [{ machine_id: "a" }, { mac
 		"4 machine rows, fold: Numbers, machines and last actions",
 		"true,true,true,true,true,true",
 		"ids: .",
-		"Not done: daily limit reached | Not done: GitHub's list of runners is too old | Not done: can't read what it offers, so it is left alone | Not done: new_code | Job lost: acme/web#812 | Not done: not every waiting job is known | Not done: not every waiting job is known: GitHub was asked for 40 of 55 runs | Not done: its jobs could not be checked in time; a later decision goes on | Failed: Azure is doing something else with the VM | Failed: Azure turned it off again | Failed: it was on and then turned off, perhaps by a person | Failed: new_code | Went off | Stopping | Not sent: switched off | Not stopped: working, or not idle long enough | The VM no longer exists | Starting | Not done: the job no longer waits | Went off | Dry run | Sent | Decided",
+		"Not done: daily limit reached | Not done: GitHub's list of runners is too old | Not done: can't read what it offers, so it is left alone | Not done: new_code | Job lost: acme/web#812 | Not done: not every waiting job is known | Not done: not every waiting job is known: GitHub was asked for 40 of 55 runs | Not done: its jobs could not be checked in time; a later decision goes on | Not done: its shutdown time in Azure can't be read: Azure does not allow it | Not done: its shutdown time in Azure can't be read: Azure asks to wait | Not done: waiting to see its shutdown time in Azure renewed once, which takes up to about 20 minutes | Failed: Azure is doing something else with the VM | Failed: a read-only lock in Azure is on the VM | Failed: Azure turned it off again | Failed: two checks at least a minute apart found no runner for the job | Failed: it was on and then turned off, perhaps by a person | Failed: new_code | Went off | Stopping | Not sent: switched off | Not stopped: working, or not idle long enough | The VM no longer exists | Came on without a runner for every job | Came on | Starting | Not done: no job needs this start any more: none still waits, or another start covers it | Went off | Dry run | Sent | Decided",
 		"Last decision TIME · GitHub's list read TIME",
+		"Came on | Closed, not known whether a runner came back for every job | Came on | Done | Done | Went off | Not done: no job needs this start any more: none still waits, or another start covers it | Not done: making room would need too many reads at GitHub first",
 		"12s old | no list age: Last decision TIME | off: ",
 		"Start: daily limit reached",
 		"no_machines: List the machines on the dashboard machine with “agentsmith server scaler set”.",
@@ -255,6 +273,7 @@ console.log(scalerGates({ mode: "dry_run", machines: [{ machine_id: "a" }, { mac
 		"azure: Fix that Azure setting on the dashboard machine with “agentsmith server scaler set”. The certificate and key are described in docs/azure-power.md.",
 		"azure_id: Give it its Azure resource id on the dashboard machine with “agentsmith server scaler set”.",
 		"azure_read: Check in Azure that the role is assigned on that machine and that the certificate is still valid, then try again.",
+		"guard: Whoever keeps the shutdown times moving on has to repair that. When it is waiting for a renewal, try again in about 20 minutes. See docs/azure-power.md.",
 		"changed: The server's sentence.",
 		"action_open: The server's sentence.",
 		"new_one: Try again; if it stays, the server's log says more.",
@@ -311,10 +330,10 @@ console.log("a new one: " + scope(el, "scaler-state") + " | " + scope(el, "scale
 console.log(scope(el, "scaler-notes"));`)
 	want := strings.Join([]string{
 		"the mock, off:  0 0 0 0 ",
-		"Off | – not available Today, estimate | $100.00 Daily limit | 4 listed. Nothing looks at them while this is off, so their state is not known here.",
+		"Off | – not available Today, estimate | $100.00 Daily limit | 4 listed. No decision is made about them while this is off, so their state is not known here.",
 		"Switch off, Turn on stops…, Turn on starts… | gates: ",
 		"On · starts and stops · 3 machines on, at most 3 | $41.20 Today, estimate",
-		"Off | – not available Today, estimate | 4 listed. Nothing looks at them while this is off, so their state is not known here.",
+		"Off | – not available Today, estimate | 4 listed. No decision is made about them while this is off, so their state is not known here.",
 		"last actions keep their names: 4",
 		"Dry run · nothing is started or stopped | No decision yet · GitHub's list read TIME, 12s old | – not available Today, estimate | 4 listed. Their state is not known yet. | Switch off, Turn on stops…, Turn on starts…",
 		"The waiting jobs were read 4 min ago, so no machine is started or stopped. It holds back 1 machine. | other alerts: none",
@@ -475,7 +494,7 @@ fire(button(el, "Switch off"), "click");
 fire(button(el, "Switch off"), "click"); // a second click on its heels
 await tick(10);
 console.log("two clicks: " + sent.splice(0).length + " sent | " + said(el) + " | " + buttons(el));
-await tick(60);
+await waitFor(() => said(el).startsWith("No answer after"), "the switch-off timeout");
 console.log(said(el));
 console.log(T(scope(el, "scaler-state")) + " | " + buttons(el) + " | focus on the button: " + (document.activeElement === button(el, "Switch off")));
 // The server is back: the same button works.
@@ -486,11 +505,13 @@ console.log(said(el) + " | " + scope(el, "scaler-state"));
 
 // The answer comes after the limit: it is taken, and the state is read.
 ({ el, store, server } = await mount("scalerboth", { offLimitMs: 30 }));
-server.patch = async p => { await tick(70); return server.save(p); };
+let reply;
+server.patch = p => new Promise(r => { reply = () => r(server.save(p)); });
 fire(button(el, "Switch off"), "click");
-await tick(45);
+await waitFor(() => said(el).startsWith("No answer after"), "the timeout before the late reply");
 console.log("late: " + said(el).slice(0, 26) + " | " + T(scope(el, "scaler-state")));
-await tick(60);
+reply();
+await waitFor(() => said(el).startsWith("Switched off:"), "the state read after the late reply");
 console.log("then: " + T(said(el)) + " | " + scope(el, "scaler-state") + " | " + buttons(el));
 
 // A read was on its way when the button was pressed: its answer is dropped.
@@ -662,7 +683,7 @@ const main = document.createElement("main");
 let arrive;
 api.settings = () => new Promise(r => { arrive = r; });
 const loading = load({ main }, 20);
-await tick(40);
+await waitFor(() => button(main, "Switch off"), "the switch while settings load");
 console.log("slow: " + text(main).slice(0, 78));
 arrive({ ok: true });
 console.log("arrived: " + JSON.stringify(await loading) + " [" + text(main) + "]");
@@ -678,7 +699,7 @@ await press(el, "Switch off");
 console.log("sent " + sent.splice(0).join(" ") + " | " + said(el));
 api.patchSettings = never;
 fire(button(el, "Switch off"), "click");
-await tick(60);
+await waitFor(() => said(el).startsWith("No answer after"), "the fallback switch-off timeout");
 console.log(said(el).slice(0, 29) + " | " + buttons(el));
 
 // The settings arrive while the stand-in panel's "Switch off" is out: the panel stays until that
@@ -688,7 +709,7 @@ api.settings = () => new Promise(r => { settled = r; });
 api.patchSettings = p => { sent.push(JSON.stringify(p)); return new Promise((_, no) => { refuse503 = () => no(new ApiError(503, "http_503", "Request failed (503).")); }); };
 let back = false;
 const slow = load({ main }, 20).then(() => { back = true; });
-await tick(40);
+await waitFor(() => button(main, "Switch off"), "the switch while settings load");
 await press(main, "Switch off");
 settled({ ok: true });
 await tick(20);
@@ -741,6 +762,20 @@ console.log((await call("GET", "scaler", null)).mode);`)
 	}
 }
 
+func TestLastOnBudgetScenes(t *testing.T) {
+	for scene, want := range map[string]string{"scalerbudget": "3 3 true", "scalerrecovered": "0 0 true"} {
+		got := runJS(t, mockScenario(scene)+`
+Date.now = () => Date.parse("2026-01-02T22:00:00Z");
+globalThis.location = { search: "?mock=" + sessionStorage.getItem("agentsmith.mock") };
+const { api } = await import("./js/api.js");
+const a = (await api.overview("24h")).scaler_alerts || [], b = (await api.scaler()).alerts;
+console.log(a.length, new Set(b.map(x => x.machine_id)).size, JSON.stringify(a) === JSON.stringify(b));`)
+		if got != want {
+			t.Errorf("%s: Overview, distinct machines, same alerts: %q, want %q", scene, got, want)
+		}
+	}
+}
+
 // The page takes each scene's name from ?mock=: a name it does not know becomes the
 // plain mock, and the card would then show "Off" in every scene.
 func TestMockScalerNames(t *testing.T) {
@@ -751,7 +786,7 @@ globalThis.sessionStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v
 globalThis.location = { search: "" };
 const { mockMode } = await import("./js/api.js");
 const { scalerSettings } = await import("./js/mock_scaler.js");
-for (const name of ["scaleroff", "scalerdry", "scaleron", "scalerboth", "scalergate", "scalerlimit", "scalerstale", "scalerfail"]) {
+for (const name of ["scaleroff", "scalerdry", "scaleron", "scalerboth", "scalerbudget", "scalerrecovered", "scalergate", "scalerlimit", "scalerstale", "scalerfail"]) {
   location.search = "?mock=" + name;
   const set = scalerSettings(mockMode());
   console.log(mockMode(), set.mode, set.stop_enabled, set.start_enabled, set.machines.length);
@@ -761,6 +796,8 @@ for (const name of ["scaleroff", "scalerdry", "scaleron", "scalerboth", "scalerg
 		"scalerdry dry_run false false 4",
 		"scaleron dry_run true false 4",
 		"scalerboth dry_run true true 4",
+		"scalerbudget dry_run true true 3",
+		"scalerrecovered dry_run true true 3",
 		"scalergate dry_run false false 4",
 		"scalerlimit dry_run true true 4",
 		"scalerstale dry_run true false 4",

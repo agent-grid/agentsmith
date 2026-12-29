@@ -39,7 +39,7 @@ func TestOverviewSeriesGapsOfflineAndMidWindowMachine(t *testing.T) {
 	for s := 25 * 60; s < 26*60; s += 10 {
 		samples = append(samples, store.JobSample{MachineID: "build-3", T: at(s), CPU: 5})
 	}
-	pts := overviewSeries(from, time.Hour, nil, analytics.WindowWeights(samples, nil, from))
+	pts := overviewSeries(from, time.Hour, time.Minute, nil, analytics.WindowWeights(samples, nil, from))
 	if len(pts) != 60 {
 		t.Fatalf("%d points, want 60", len(pts))
 	}
@@ -110,7 +110,7 @@ func TestOverviewSeriesDrainedBucketIsNull(t *testing.T) {
 	}
 	end := at(120)
 	drains := analytics.NewDrains([]store.DrainInterval{{MachineID: "build-1", From: at(50), To: &end}}, at(3600))
-	pts := overviewSeries(from, time.Hour, nil, analytics.WindowWeights(samples, drains, from))
+	pts := overviewSeries(from, time.Hour, time.Minute, nil, analytics.WindowWeights(samples, drains, from))
 	if pts[0].BusyRunners == nil || *pts[0].BusyRunners != 0 {
 		t.Fatalf("bucket 0 = %+v, want a sampled 0", pts[0])
 	}

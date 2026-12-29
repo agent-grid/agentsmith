@@ -55,12 +55,17 @@ type waitPicture struct {
 	machine  map[string]int // machine id → idle runners that can't take (reserved left out)
 	machRes  map[string]int // machine id → online runners with a reserved label
 	machLbl  map[string][]string
-	machWait map[string]*api.MachineWaiting // serving machines, while self-hosted jobs wait
+	machWait map[string]*api.MachineWaiting // counted machines, while self-hosted jobs wait
 	// consent: machine id → the consent suggestion of the oldest waiting
 	// group naming it, the one source for Machine.runner_orders' command.
 	consent map[string]consentSuggestion
-	// The matcher's input: every serving runner and the waiting jobs.
+	// The matcher's input: every counted runner (routeMachine.counted) and the
+	// waiting jobs. For what is shown, never for a decision.
 	runners []routing.Runner
+	// serving are the runners burst decides on, by the drain's intent
+	// (routeMachine.serving): those of a machine undrained locally are in
+	// runners only (#682). Not narrowed by a runner filter: left out there.
+	serving []routing.Runner
 	jobs    []routing.Job
 	queued  []routing.Job // the jobs with status queued: ready for a runner now
 	// queueAt is the time waits are measured to (openJobsAt).
@@ -88,9 +93,9 @@ type consentSuggestion struct {
 	repo string
 }
 
-// waitingPicture reads the waiting jobs and the serving runners and
+// waitingPicture reads the waiting jobs and the runners that count and
 // classifies them (internal/routing). With a project filter (SPEC §7.1)
-// only the repos' jobs wait, like the Live jobs list; every serving runner
+// only the repos' jobs wait, like the Live jobs list; every counted runner
 // is still classified against them, and reserved runners stay fleet-wide.
 func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...string) (waitPicture, error) {
 	out := waitPicture{machine: map[string]int{}, machRes: map[string]int{}, machLbl: map[string][]string{}, consent: map[string]consentSuggestion{}}
@@ -116,12 +121,15 @@ func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...str
 	var online []routeRunner
 	var hosts []routeMachine // per runner, its machine
 	for _, m := range machines {
-		if !m.serving() {
+		if !m.counted() {
 			continue
 		}
 		for _, r := range m.runners {
 			if r.listener {
 				runners = append(runners, r.routing(m.row.ID))
+				if m.serving() {
+					out.serving = append(out.serving, r.routing(m.row.ID))
+				}
 				online = append(online, r)
 				hosts = append(hosts, m)
 			}
@@ -156,7 +164,13 @@ func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...str
 		if err != nil {
 			return pressureFacts{}, err
 		}
-		p := machinePressure(m.row.Host, latest)
+		var samples []store.UtilSample
+		if latest != nil {
+			if samples, err = s.utilSamples(ctx, m.row.ID, latest.T.Add(-memUnknownWindow), latest.T); err != nil {
+				return pressureFacts{}, err
+			}
+		}
+		p := machinePressure(m.row.Host, latest, samples, now)
 		press[m.row.ID] = p
 		return p, nil
 	}
@@ -361,7 +375,7 @@ func (s *Server) recordQueueSample(ctx context.Context, now time.Time) error {
 		if err != nil {
 			return err
 		}
-		b, err := s.burstNow(ctx, p.runners, p.listing, p.queued, settings, gh, now)
+		b, err := s.burstNow(ctx, p.serving, p.listing, p.queued, settings, gh, now)
 		if err != nil {
 			return err
 		}
@@ -374,6 +388,11 @@ func (s *Server) recordQueueSample(ctx context.Context, now time.Time) error {
 		return err
 	}
 	s.wakeScaler()
+	if settings.Scaler.Mode == api.ScalerOff {
+		// A start can end before a matching runner appears. The scaler
+		// no longer makes decisions, but the queue still has its lists.
+		s.observeStarts(ctx)
+	}
 	return nil
 }
 
@@ -387,42 +406,41 @@ func queueSampleSpan(pollIntervalS int) time.Duration {
 // never past now; a bucket it overlaps takes the most of each value. A
 // bucket no sample covers keeps nulls: no data, never 0.
 func queueSeries(points []api.OverviewPt, samples []store.QueueSample, bucket, span time.Duration, now time.Time) {
+	if len(points) == 0 {
+		return
+	}
 	for i, q := range samples {
-		end := q.T.Add(span)
-		if i+1 < len(samples) && samples[i+1].T.Before(end) {
-			end = samples[i+1].T
-		}
-		if end.After(now) {
-			end = now
-		}
-		if !end.After(q.T) {
-			end = q.T.Add(time.Second) // a sample at now still counts for its bucket
-		}
-		if len(points) == 0 {
+		if !q.T.Before(now) {
+			// Only presets include a reading exactly at the last edge.
+			if q.T.Equal(now) {
+				queuePeak(&points[len(points)-1], q)
+			}
 			return
+		}
+		end := minTime(q.T.Add(span), now)
+		if i+1 < len(samples) {
+			end = minTime(end, samples[i+1].T)
 		}
 		first := max(int(q.T.Sub(points[0].T)/bucket), 0)
 		for pi := first; pi < len(points) && points[pi].T.Before(end); pi++ {
-			p := &points[pi]
-			if !p.T.Add(bucket).After(q.T) {
-				continue
-			}
-			if p.WaitingJobs == nil || q.Waiting > *p.WaitingJobs {
-				v := q.Waiting
-				p.WaitingJobs = &v
-			}
-			if p.IdleCantTake == nil || q.IdleCantTake > *p.IdleCantTake {
-				v := q.IdleCantTake
-				p.IdleCantTake = &v
-			}
-			oldest := 0.0
-			if q.OldestWaitS != nil {
-				oldest = float64(*q.OldestWaitS)
-			}
-			if p.WaitingOldestS == nil || oldest > *p.WaitingOldestS {
-				p.WaitingOldestS = &oldest
-			}
+			queuePeak(&points[pi], q)
 		}
+	}
+}
+
+func queuePeak(p *api.OverviewPt, q store.QueueSample) {
+	if p.WaitingJobs == nil || q.Waiting > *p.WaitingJobs {
+		p.WaitingJobs = new(q.Waiting)
+	}
+	if p.IdleCantTake == nil || q.IdleCantTake > *p.IdleCantTake {
+		p.IdleCantTake = new(q.IdleCantTake)
+	}
+	oldest := 0.0
+	if q.OldestWaitS != nil {
+		oldest = float64(*q.OldestWaitS)
+	}
+	if p.WaitingOldestS == nil || oldest > *p.WaitingOldestS {
+		p.WaitingOldestS = &oldest
 	}
 }
 
@@ -488,11 +506,11 @@ func fullestDisk(l *api.Sample) (out fullDisk, ok bool) {
 }
 
 // machinePressure reads a machine's latest sample: its fullest disk at or above
-// attnDiskWarn, memory at or above pressureMemPct with pressureSwapBytes of
-// swap in use, or the 5-minute load above pressureLoadPct % of its cores.
+// attnDiskWarn, or the 5-minute load above pressureLoadPct % of its cores; and
+// from samples, those up to it, whether it is short of memory at now (memShort).
 // A machine without a load average (Windows: null) is never load_high, and
 // its load_pct stays null.
-func machinePressure(h api.Host, l *api.Sample) pressureFacts {
+func machinePressure(h api.Host, l *api.Sample, samples []store.UtilSample, now time.Time) pressureFacts {
 	p := pressureFacts{codes: []string{}}
 	if l == nil {
 		return p
@@ -507,9 +525,9 @@ func machinePressure(h api.Host, l *api.Sample) pressureFacts {
 		v := min(100, float64(l.MemUsed)/float64(h.MemTotal)*100)
 		swap := l.SwapUsed
 		p.mem, p.swap = &v, &swap
-		if v >= pressureMemPct && swap >= pressureSwapBytes {
-			p.codes = append(p.codes, api.PressureMemory)
-		}
+	}
+	if memShort(h.MemTotal, samples, now) {
+		p.codes = append(p.codes, api.PressureMemory)
 	}
 	if h.Cores > 0 && l.Load5 != nil {
 		v := *l.Load5 / float64(h.Cores) * 100

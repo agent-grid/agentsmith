@@ -231,8 +231,11 @@ func ensurePrivateDir(dir string) error {
 	return os.Chmod(dir, 0o700)
 }
 
-// securePaths tightens an existing data dir to 0700 and server.json and the
-// database files to 0600. It refuses a dir owned by another user unless
+// Both doctor and normal opens check these files when present.
+var serverDataFiles = [...]string{configFileName, dbFileName, dbFileName + "-wal", dbFileName + "-shm", dbFileName + ".handsoff"}
+
+// securePaths tightens an existing data dir to 0700 and its private
+// files to 0600. It refuses a dir owned by another user unless
 // running as root, and refuses a symlinked dir.
 func securePaths(dir string) error {
 	fi, err := os.Lstat(dir)
@@ -251,7 +254,7 @@ func securePaths(dir string) error {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return err
 	}
-	for _, name := range []string{configFileName, dbFileName, dbFileName + "-wal", dbFileName + "-shm"} {
+	for _, name := range serverDataFiles {
 		p := filepath.Join(dir, name)
 		fi, err := os.Lstat(p)
 		if errors.Is(err, os.ErrNotExist) {

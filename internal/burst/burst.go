@@ -37,6 +37,11 @@ type Input struct {
 	Groups   []Group
 	// Stale: GitHub has not been read recently, so the queue is not known.
 	Stale bool
+	// Incomplete: the last read may have missed waiting jobs, or is stale. Wanted
+	// then stays at Last or above, within the limits and while under half of
+	// each daily one is used: no VM is given up for a job that was not seen.
+	Incomplete bool
+	Last       int // VMs the last recorded decision called for
 	// VMHours used in the last 24 hours, and what they cost.
 	VMHours, USD float64
 }
@@ -46,6 +51,7 @@ type Input struct {
 // out: burst never serves them.
 type Decision struct {
 	Wanted   int
+	Kept     int    // of Wanted, those in no group: called for by Last only (Input.Incomplete)
 	Unserved int    // candidates a limit left without a VM
 	Reason   string // what held back the whole decision: stale, hours_cap, spend_cap or max_vms
 	Groups   []GroupDecision
@@ -137,6 +143,13 @@ func Decide(in Input) Decision {
 	}
 	if in.Stale {
 		out.Reason = api.BurstReasonStale
+	}
+	// From half of a day's limit on, the rest is for jobs that were seen: kept
+	// VMs alone never use it up (#801).
+	half := in.VMHours >= in.Settings.MaxVMHoursPerDay/2 || in.USD >= in.Settings.MaxUSDPerDay/2
+	if in.Incomplete && len(in.Settings.Pools) > 0 && !half {
+		out.Kept = max(min(in.Last, limit)-out.Wanted, 0)
+		out.Wanted += out.Kept
 	}
 	return out
 }

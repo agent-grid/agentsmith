@@ -70,7 +70,7 @@ func (s *Server) mcpFleetTools() []mcp.Tool {
 			Access:      mcp.ReadTool,
 			Name:        "list_machines",
 			Title:       "List machines",
-			Description: "One compact row per machine: status, runners, latest CPU, memory and disk, 24 h utilization, agent version and drain.",
+			Description: "One compact row per machine: status, runners, latest CPU, memory and disk, 24 h utilization, agent version, drain and since when it is idle. " + mcp.IdleText,
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
 				"status": mcp.Enum("Only machines in this state.", "online", "busy", "offline", "draining"),
 				"os":     mcp.Enum("Only this OS.", "darwin", "linux", "windows"),
@@ -85,7 +85,7 @@ func (s *Server) mcpFleetTools() []mcp.Tool {
 			Name:   "get_machine",
 			Title:  "Get machine",
 			Description: "One machine: its row, host facts, a bucketed series of CPU, memory, disk, load and busy runners, " +
-				"its runners and its last 5 jobs. Name it by id or exact display name.",
+				"its runners and its last 5 jobs. Name it by id or exact display name. " + mcp.IdleText,
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
 				"machine": mcp.Str("Machine id (m_…) or exact display name, case-insensitive.").With("maxLength", 256),
 				"window":  mcp.WindowArg("24h", "1h", "24h", "7d"),
@@ -122,7 +122,7 @@ func (s *Server) mcpNow() time.Time { return s.Now().UTC().Truncate(time.Second)
 // fields fleet_summary doesn't have (timeseries.*, exposed, setup); only
 // these are reported, so every name in fleet_wide is one the reply carries.
 var fleetSummaryFields = map[string]bool{"machines": true, "runners": true, "utilization_pct": true, "coverage_pct": true, "agents": true, "draining": true,
-	"waiting.idle_runners": true, "burst": true}
+	"waiting.idle_runners": true, "burst": true, "machine_timing": true}
 
 func mcpFleetWide(names []string) []string {
 	var out []string
@@ -132,6 +132,11 @@ func mcpFleetWide(names []string) []string {
 		}
 	}
 	return out
+}
+
+func mcpTimingStats(t api.TimingStats) mcp.TimingStats {
+	return mcp.TimingStats{Total: t.Total, Measured: t.Measured, Failed: t.Failed, Unknown: t.Unknown,
+		Pending: t.Pending, Retried: t.Retried, Slow: t.Slow, P50S: t.P50S, P95S: t.P95S}
 }
 
 func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any, int, error) {
@@ -185,25 +190,21 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 		Agents:        mcp.AgentDrift{Behind: ov.Agents.Behind, Ahead: ov.Agents.Ahead, Rejected: ov.Agents.Rejected},
 		Draining:      []mcp.DrainLine{},
 		GitHub:        mcpSync(ov.GitHub, s.Now()),
-		OpenJobs:      mcpOpenJobs(ov.GitHub, s.Now()),
+		OpenJobs:      mcpOpenJobs(ov.GitHub, s.Now(), at),
 		ServerVersion: api.Version,
 		Repos:         cleanRepos(ov.Repos),
 		FleetWide:     mcpFleetWide(ov.FleetWide),
 		SampleWindow:  ov.SampleWindow,
 		HistoryStart:  mcp.TimePtr(ov.HistoryStart),
 	}
+	if t := ov.MachineTiming; t != nil {
+		out.MachineTiming = &mcp.MachineTimingSummary{Starts: mcpTimingStats(t.Starts), Stops: mcpTimingStats(t.Stops)}
+	}
 	for _, q := range ov.QueueTrend {
 		out.QueueTrend = append(out.QueueTrend, mcp.QueueDay{Day: q.Day, JobsStarted: q.JobsStarted, N: q.N,
 			P50S: mcp.Seconds(q.P50S), P95S: mcp.Seconds(q.P95S), P99S: mcp.Seconds(q.P99S), Over5m: q.Over5m, Over5mPct: mcp.PctPtr(q.Over5mPct), Partial: q.Partial})
 	}
-	// Configured: there is a credential that can poll now (SPEC.md §4.1.1).
-	if cred, err := s.pollingCredential(ctx); err == nil {
-		ov.GitHub.Configured = cred.usable()
-		out.GitHub = mcpSync(ov.GitHub, s.Now())
-		if cred.usable() {
-			out.GitHub.Credential = cred.Source
-		}
-	}
+	out.GitHub.Credential = ov.GitHub.Source // that can poll now, as Configured (SPEC.md §4.1.1)
 	if att, err := s.attention(ctx); err == nil {
 		out.AttentionCount = ptr(len(att.Items))
 	} else if ctx.Err() != nil {
@@ -293,7 +294,7 @@ func mcpBurst(b *api.BurstState) *mcp.Burst {
 	if b == nil {
 		return nil
 	}
-	out := &mcp.Burst{Mode: b.Mode, Wanted: b.Wanted, Unserved: b.Unserved, Reason: b.Reason, Groups: []mcp.BurstGroup{},
+	out := &mcp.Burst{Mode: b.Mode, Wanted: b.Wanted, Kept: b.Kept, Unserved: b.Unserved, Reason: b.Reason, Groups: []mcp.BurstGroup{},
 		PeakVMs24h: b.Day.PeakVMs, PeakUnserved24h: b.Day.PeakUnserved, VMHours24h: b.Day.VMHours, HoursCovered24h: b.Day.HoursCovered,
 		USD24h: b.Day.USD, MaxUSDPerDay: b.MaxUSDPerDay, EarlierRead: mcpEarlierRead(b.EarlierRead),
 		ExistingNoAgent: b.ExistingNoAgent, NoAgentRead: mcpNoAgent(b.NoAgentRead)}
@@ -331,8 +332,10 @@ func mcpGroupLabels(set []string) (labels []string, more int) {
 }
 
 // mcpOpenJobs says whether the reply's open jobs are current (SPEC.md §3.1).
-// now is the time the read's age is counted to.
-func mcpOpenJobs(g api.GitHubStatus, now time.Time) mcp.OpenJobs {
+// now is the time the read's age is counted to. g is read before the jobs of
+// the reply, which has only those created up to until: complete_as_of is never
+// newer than either, also when a read ends while the reply is built.
+func mcpOpenJobs(g api.GitHubStatus, now, until time.Time) mcp.OpenJobs {
 	out := mcp.OpenJobs{Stale: g.Stale, AsOf: mcp.TimePtr(g.LastSuccessAt), NextRetryAt: mcp.TimePtr(g.NextRetryAt), PauseReason: g.PauseReason, Note: slowedNote(g),
 		ReadStale: store.QueueStale(g.Queue, now)}
 	if g.Queue != nil && g.Queue.ReadAt != nil {
@@ -340,6 +343,16 @@ func mcpOpenJobs(g api.GitHubStatus, now time.Time) mcp.OpenJobs {
 	}
 	if q := g.Queue; q != nil {
 		out.RunsUnread, out.ListCapped, out.NeverSynced = q.RunsUnread, q.ListCapped, q.NeverSynced
+		out.QueuePauseReason, out.QueuePausedUntil = q.PauseReason, mcp.TimePtr(q.PausedUntil)
+	}
+	if !g.Stale {
+		if at := store.QueueCompleteAsOf(g.Queue, now); at != nil && at.After(until) {
+			if now.Sub(until) <= store.QueueStaleAfter {
+				out.CompleteAsOf = mcp.TimePtr(&until)
+			}
+		} else {
+			out.CompleteAsOf = mcp.TimePtr(at)
+		}
 	}
 	return out
 }
@@ -369,6 +382,9 @@ func mcpSync(g api.GitHubStatus, now time.Time) mcp.SyncState {
 	out := mcp.SyncState{Configured: g.Configured, LastSuccessAt: mcp.TimePtr(g.LastSuccessAt), NextRetryAt: mcp.TimePtr(g.NextRetryAt),
 		PollIntervalS: g.PollIntervalS, RequestsPerHour: g.RequestsPerHour,
 		SlowedBy: g.SlowedBy, NextSyncAt: mcp.TimePtr(g.NextSyncAt), Note: slowedNote(g)}
+	if u := g.RequestsUsed; u != nil {
+		out.RequestsUsed = &mcp.RequestsUsed{Sync: u.Sync, SyncCap: u.SyncCap, Queue: u.Queue, QueueCap: u.QueueCap}
+	}
 	if g.LastError != "" {
 		out.Error = syncErrorCode(g.LastError)
 	}
@@ -379,6 +395,7 @@ func mcpSync(g api.GitHubStatus, now time.Time) mcp.SyncState {
 	out.OK = g.Configured && out.Error == "" && g.LastSuccessAt != nil && !g.Stale
 	if q := g.Queue; q != nil {
 		out.QueueReadAt, out.QueueStale, out.QueuePauseReason = mcp.TimePtr(q.ReadAt), store.QueueStale(q, now), q.PauseReason
+		out.QueuePausedUntil = mcp.TimePtr(q.PausedUntil)
 		if q.ReadAt != nil {
 			out.QueueAgeS = secondsSince(now, *q.ReadAt)
 		}
@@ -413,6 +430,7 @@ type mcpMachine struct {
 	m       api.Machine
 	runners []api.Runner
 	row     mcp.MachineRow
+	idle    map[[2]string]mcp.Idle // of each runner, by machine id and root hash
 }
 
 // mcpMachines builds every machine that is not revoked, by name.
@@ -430,6 +448,10 @@ func (s *Server) mcpMachines(ctx context.Context) ([]mcpMachine, error) {
 	if err != nil {
 		return nil, err
 	}
+	idle, runnerIdle, err := s.idleTimes(ctx, rows, now)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]mcpMachine, 0, len(rows))
 	for _, r := range rows {
 		m, err := s.buildMachine(ctx, r, counts[r.ID], now)
@@ -441,7 +463,9 @@ func (s *Server) mcpMachines(ctx context.Context) ([]mcpMachine, error) {
 			return nil, err
 		}
 		m.RunnerOrders = runnerOrders(r, facts[r.ID], "", "")
-		out = append(out, mcpMachine{m: m, runners: runners, row: machineRow(m, runners)})
+		one := mcpMachine{m: m, runners: runners, row: machineRow(m, runners), idle: runnerIdle}
+		one.row.Idle = idle[r.ID]
+		out = append(out, one)
 	}
 	return out, nil
 }
@@ -624,6 +648,20 @@ func (s *Server) toolGetMachine(ctx context.Context, raw json.RawMessage) (any, 
 		Series: make([]mcp.SeriesPt, 0, len(series)), Runners: make([]mcp.RunnerView, 0, len(m.runners)),
 		RecentJobs: make([]mcp.JobRow, 0, len(jobs)),
 	}
+	timing, err := s.recentMachineTiming(ctx, m.m.ID, now)
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, r := range timing {
+		out.MachineTiming = append(out.MachineTiming, mcp.MachineTiming{
+			ID: r.ID, Action: r.Action, Source: r.Source, VMSize: mcp.Clean(r.VMSize), At: mcp.TimePtr(r.At),
+			AttemptAt: mcp.TimePtr(r.AttemptAt), SentAt: mcp.TimePtr(r.SentAt),
+			TriedAt: mcp.TimePtr(r.TriedAt), Tries: r.Tries, DueAt: mcp.TimePtr(r.DueAt),
+			AzureAt: mcp.TimePtr(r.AzureAt), ReadyAt: mcp.TimePtr(r.ReadyAt), MatchingAt: mcp.TimePtr(r.MatchingAt),
+			FirstJobAt: mcp.TimePtr(r.FirstJobAt), WaitS: r.WaitS, CancelledWaiting: r.CancelledWaiting,
+			DurationS: r.DurationS, Outcome: r.Outcome, Slow: r.Slow,
+		})
+	}
 	if m.m.Latest != nil {
 		for _, d := range m.m.Latest.Disks {
 			out.Disks = append(out.Disks, mcp.Disk{Mount: mcp.CleanMount(d.Mount), Total: d.Total, Used: d.Used})
@@ -645,15 +683,19 @@ func (s *Server) toolGetMachine(ctx context.Context, raw json.RawMessage) (any, 
 	// The runner list is paged: cursor gives the runner offset, and a page
 	// over 64 KiB is cut short with next_cursor (MachineDetail.Cut).
 	for _, r := range m.runners[out.RunnerStart:] {
+		idle, ok := m.idle[[2]string{m.m.ID, r.RootHash}]
+		if !ok { // it joined between two reads
+			idle.Unknown = mcp.IdleNotProven
+		}
 		out.Runners = append(out.Runners, mcp.RunnerView{
 			Name: mcp.Clean(r.Name), RootHash: r.RootHash, Managed: r.Managed, Listener: r.Listener, Busy: r.Busy,
 			Failing: r.Failing, StoppedOnPurpose: r.StoppedOnPurpose(), Labels: cleanLabels(append(slices.Clone(r.Labels), r.GitHubLabels...)),
 			GitHubStatus: mcp.Clean(r.GitHubStatus), Scope: mcp.Clean(r.Scope), GitHubScope: mcp.Clean(r.GitHubScope),
-			LabelsUnknown: r.LabelsUnknown, ProvenLabels: cleanLabels(r.ProvenLabels),
+			LabelsUnknown: r.LabelsUnknown, ProvenLabels: cleanLabels(r.ProvenLabels), Idle: idle,
 		})
 	}
 	for _, j := range jobs {
-		row := jobRow(j.Job, s.mcpNow())
+		row := jobRow(j.Job, now)
 		row.ForkPR = j.ForkPR
 		out.RecentJobs = append(out.RecentJobs, row)
 	}
@@ -688,10 +730,12 @@ func jobURL(repo string, runID, jobID int64) string {
 }
 
 // jobRow is one job for the MCP tools. queue_s is the queue time
-// (started_at − created_at) once a runner started the job, or completed_at −
-// created_at when it was cancelled before one did; while it still
-// waits, the wait so far: up to now, or up to confirmed_at when unconfirmed
-// (SPEC.md §3.1), never an open-ended guess.
+// (started_at − WaitsSince) once a runner started the job, or completed_at −
+// WaitsSince when it was cancelled before one did; while it still
+// waits, the wait up to now, unlike every wait the dashboard shows: programs
+// outside act on it, and would act late by the age of the read. An unconfirmed
+// job may have started since, so its wait ends at confirmed_at (SPEC.md §3.1
+// "Queue read").
 func jobRow(j api.Job, now time.Time) mcp.JobRow {
 	out := mcp.JobRow{
 		ID: j.ID, Repo: mcp.Clean(j.Repo), Workflow: mcp.Clean(j.Workflow), Name: mcp.Clean(j.Name),
@@ -706,15 +750,15 @@ func jobRow(j api.Job, now time.Time) mcp.JobRow {
 		out.Machine = &mcp.MachineRef{ID: j.MachineID, Name: mcp.Clean(j.MachineName)}
 	}
 	if store.JobNotStarted(j.Status) && j.StartedAt == nil {
-		until := now
-		if j.Unconfirmed {
-			until = time.Time{}
-			if j.ConfirmedAt != nil {
-				until = *j.ConfirmedAt
+		until := &now
+		if j.Unconfirmed { // it may have started since
+			if until = j.ConfirmedAt; until != nil && until.IsZero() {
+				until = nil // never read
 			}
 		}
-		if !until.IsZero() && !until.Before(j.CreatedAt) {
-			wait := until.Sub(j.CreatedAt).Seconds()
+		if until != nil {
+			// A job created or let go while the read that brought it ran: it had not waited yet.
+			wait := max(until.Sub(j.WaitsSince()), 0).Seconds()
 			out.QueueS = mcp.Seconds(&wait)
 		}
 	}

@@ -19,6 +19,9 @@ type (
 	azureVM         = azurepower.VM
 	azureError      = azurepower.Error
 	azurePowerState = azurepower.Power
+	azureStop       = azurepower.StopAnswer
+	azureOperation  = azurepower.OperationState
+	azureSchedule   = azurepower.Schedule
 )
 
 const (
@@ -29,20 +32,33 @@ const (
 	vmStopped     = azurepower.Stopped
 	vmUnknown     = azurepower.Unknown
 
+	azureOperationSucceeded = azurepower.OperationSucceeded
+	azureOperationFailed    = azurepower.OperationFailed
+	azureOperationOpen      = azurepower.OperationOpen
+
 	azureCredential  = azurepower.CodeCredential
 	azureForbidden   = azurepower.CodeForbidden
 	azureNotFound    = azurepower.CodeNotFound
 	azureInvalid     = azurepower.CodeInvalid
 	azureUnavailable = azurepower.CodeUnavailable
+	azureRateLimited = azurepower.CodeRateLimited
+	azureLocked      = azurepower.CodeLocked
 )
 
 // machinePower reads, starts and deallocates one VM, named by its full resource
-// id. A nil error of Start and Deallocate means accepted, not done: Read says
-// when it is.
+// id. A nil error of Start means accepted, not done: Read says when it is. It
+// calls dispatched synchronously once at the first management POST, never for
+// sign-in or a failure before that POST. DeallocateOnce sends at most one
+// request, after look said yes; Operation says what became of it. Schedule only
+// reads when Azure itself turns the VM off.
 type machinePower interface {
 	Read(ctx context.Context, vmID string) (azureVM, error)
-	Start(ctx context.Context, vmID string) error
-	Deallocate(ctx context.Context, vmID string) error
+	Schedule(ctx context.Context, vmID string) (azureSchedule, error)
+	Start(ctx context.Context, vmID string, dispatched func()) error
+	StartOnce(ctx context.Context, vmID, requestID string, look func() bool) azureStop
+	DeallocateOnce(ctx context.Context, vmID, requestID string, look func() bool) azureStop
+	Operation(ctx context.Context, vmID, ref string) (azureOperation, time.Time, error)
+	CertStarts() time.Time
 	CertExpires() time.Time
 }
 
@@ -63,11 +79,100 @@ func newMachinePower(cfg api.ScalerAzure) (machinePower, error) {
 	return c, nil
 }
 
-// azurePower is the client for cfg, kept while cfg stays the same.
-func (c *scalerState) azurePower(cfg api.ScalerAzure) (machinePower, error) {
+// sharedPower is the client that every caller shares. Once Azure refuses its
+// sign-in to any call it is let go, so the next caller reads the files again:
+// the certificate may have been replaced at the same paths. The one who was
+// refused does not try again by itself. A start is only called behind the guard,
+// in sendAction, which reports its answer to signIn itself.
+type sharedPower struct {
+	machinePower
+	state *scalerState
+}
+
+// signIn takes the error of a call that p made.
+func (c *scalerState) signIn(p machinePower, err error) {
+	worked := err == nil || powerCode(err) == ""
+	if !worked && powerCode(err) != azureCredential {
+		return
+	}
+	c.powerMu.Lock()
+	defer c.powerMu.Unlock()
+	switch {
+	case c.power != p: // a newer one is there already
+	case worked:
+		c.answered = true
+	default:
+		c.power = nil
+	}
+}
+
+// azureAnswered: a call that the client in use made has worked, which proves its
+// sign-in.
+func (c *scalerState) azureAnswered() bool {
+	c.powerMu.Lock()
+	defer c.powerMu.Unlock()
+	return c.power != nil && c.answered
+}
+
+func (p *sharedPower) Read(ctx context.Context, vmID string) (azureVM, error) {
+	vm, err := p.machinePower.Read(ctx, vmID)
+	p.state.signIn(p, err)
+	return vm, err
+}
+
+func (p *sharedPower) Schedule(ctx context.Context, vmID string) (azureSchedule, error) {
+	schedule, err := p.machinePower.Schedule(ctx, vmID)
+	p.state.signIn(p, err)
+	return schedule, err
+}
+
+func (p *sharedPower) Operation(ctx context.Context, vmID, ref string) (azureOperation, time.Time, error) {
+	state, ended, err := p.machinePower.Operation(ctx, vmID, ref)
+	p.state.signIn(p, err)
+	return state, ended, err
+}
+
+func (p *sharedPower) DeallocateOnce(ctx context.Context, vmID, requestID string, look func() bool) azureStop {
+	answer := p.machinePower.DeallocateOnce(ctx, vmID, requestID, look)
+	p.state.signIn(p, &azureError{Code: answer.Code})
+	return answer
+}
+
+// renew reads the files again when the certificate in use ends soon: a new one
+// counts from when it lies there, not from when the old one is refused. Files
+// that can't be used now change nothing. Under powerMu.
+func (c *scalerState) renew(now time.Time) {
+	c.renewErr = nil
+	ends := c.power.CertExpires()
+	if ends.Sub(now) >= scalerCertEnds {
+		return
+	}
+	fresh, err := c.newPower(c.powerFor)
+	switch {
+	case err != nil:
+		c.renewErr = err
+	case !fresh.CertExpires().After(ends): // still the one in use, or an older one
+	case fresh.CertStarts().After(now):
+		c.renewErr = errors.New("the new certificate is not valid before " + fresh.CertStarts().UTC().Format("2006-01-02 15:04") + " UTC")
+	default:
+		c.power, c.answered = &sharedPower{fresh, c}, false
+	}
+}
+
+// renewFault is why the files can't replace a certificate that ends soon.
+func (c *scalerState) renewFault() error {
+	c.powerMu.Lock()
+	defer c.powerMu.Unlock()
+	return c.renewErr
+}
+
+// azurePower is the client for cfg, kept while cfg stays the same and Azure
+// accepts it (sharedPower), until a new certificate replaces one that ends soon.
+func (c *scalerState) azurePower(cfg api.ScalerAzure, now time.Time) (machinePower, error) {
 	c.powerMu.Lock()
 	defer c.powerMu.Unlock()
 	if c.power != nil && c.powerFor == cfg {
+		c.renew(now)
 		return c.power, nil
 	}
 	if cfg.TenantID == "" || cfg.ClientID == "" || cfg.CertFile == "" || cfg.KeyFile == "" {
@@ -77,8 +182,8 @@ func (c *scalerState) azurePower(cfg api.ScalerAzure) (machinePower, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.power, c.powerFor = p, cfg
-	return p, nil
+	c.power, c.powerFor, c.renewErr, c.answered = &sharedPower{p, c}, cfg, nil, false
+	return c.power, nil
 }
 
 // azureCall bounds one call: a slow Azure ends no more than that.
@@ -87,13 +192,7 @@ const azureCall = 20 * time.Second
 func (c *scalerState) readVM(ctx context.Context, p machinePower, id string) (azureVM, error) {
 	ctx, cancel := context.WithTimeout(ctx, azureCall)
 	defer cancel()
-	vm, err := p.Read(ctx, id)
-	if err != nil && powerCode(err) == azureCredential {
-		c.powerMu.Lock()
-		c.power = nil // the files are read again: the certificate may be replaced
-		c.powerMu.Unlock()
-	}
-	return vm, err
+	return p.Read(ctx, id)
 }
 
 // tagged: vm carries tag, "name" or "name=value". Azure's tag names have no case.
@@ -146,7 +245,7 @@ func (s *Server) scalerGates(ctx context.Context, next api.ScalerSettings) error
 		s.Log.Warn("scaler gate: the job history can't be read", "err", err)
 		return no("history", "The job history can't be read.")
 	}
-	power, err := s.scaler.azurePower(next.Azure)
+	power, err := s.scaler.azurePower(next.Azure, s.Now())
 	if err != nil {
 		return no("azure", "Azure is not set up: %s.", strings.TrimPrefix(err.Error(), "azurepower: ")) // names the field, never its contents
 	}
@@ -157,6 +256,10 @@ func (s *Server) scalerGates(ctx context.Context, next api.ScalerSettings) error
 	names := map[string]string{}
 	for _, r := range rows {
 		names[r.ID] = r.DisplayName
+	}
+	aside, err := s.setAside(ctx, next.Machines) // once given back, its start checks it
+	if err != nil {
+		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
@@ -180,6 +283,16 @@ func (s *Server) scalerGates(ctx context.Context, next api.ScalerSettings) error
 				answers <- answer{i, no("azure_read", "Azure can't read %s: %s.", names[m.MachineID], powerCode(err))}
 			case vm.Power == vmUnknown:
 				answers <- answer{i, no("azure_read", "Azure does not say whether %s is on.", names[m.MachineID])}
+			case next.StartEnabled && next.GuardLeadS > 0 && !aside[m.MachineID]:
+				if why, detail := s.newStartGuard(power, m.AzureID, next).check(ctx); why != "" {
+					words := guardWords[why]
+					if detail != "" {
+						words += " (" + detail + ")"
+					}
+					answers <- answer{i, no("guard", "%s can't be started: %s.", names[m.MachineID], words)}
+					return
+				}
+				answers <- answer{i, nil}
 			default:
 				answers <- answer{i, nil}
 			}

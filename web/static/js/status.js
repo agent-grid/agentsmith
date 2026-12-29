@@ -50,11 +50,20 @@ export function pill(kind, word, title) {
   return h('span', { class: ['pill', kind], title: title || word }, icon(kind), h('span', { class: 'word' }, word));
 }
 
+// The statuses of a job no runner has started.
+export const WAITING = new Set(['queued', 'waiting', 'pending', 'requested']);
+
 // Job status → [kind, word]. Status and conclusion are GitHub's values.
 // Unconfirmed jobs (SPEC.md §3.1): open locally, but GitHub has not
-// confirmed them in its last three syncs, or GitHub is not syncing.
+// confirmed them in its last three syncs, their run has finished or was read
+// without them since, or GitHub is not syncing.
 // They may have finished, so they never show an open-ended elapsed time.
 const confirmedWhen = job => clockOrStamp(job.confirmed_at);
+
+// Why, while GitHub sync is current, for the n jobs a line is about.
+export const unconfirmedWhy = n => (n === 1
+  ? 'Either its run is over and was not read again yet, or the last syncs did not see the job.'
+  : 'Either their run is over and was not read again yet, or the last syncs did not see the jobs.');
 
 // The full sentence, for the tooltip.
 export function unconfirmedSince(job) {
@@ -73,14 +82,14 @@ export function unconfirmedCell(job) {
     return h('span', { class: 'muted probably-finished', title: 'The agent reported this job\'s runner idle after the job started, so it has probably finished. GitHub still shows it in progress; the next sync brings the result.' },
       `Runner went idle ${clockOrStamp(job.probably_finished_at)}, waiting for GitHub to confirm`);
   }
-  const running = job.status === 'in_progress', since = running ? job.started_at : job.created_at;
+  const running = job.status === 'in_progress', since = running ? job.started_at : job.released_at || job.created_at;
   if (job.last_known && job.confirmed_at && since) {
     const s = Math.max(0, (Date.parse(job.confirmed_at) - Date.parse(since)) / 1000), when = `as of ${confirmedWhen(job)}`;
     return h('span', { class: 'muted nowrap', title: `${running ? 'Running' : 'Waiting'} ${when}. GitHub sync is not current, so it may have ${running ? 'finished' : 'started'} since.` },
       `Had ${running ? 'run' : 'waited'} ${fmtDur(s)}`, h('span', { class: 'vh' }, `, ${when}`));
   }
   const word = running ? 'Running?' : 'Waiting?';
-  return h('span', { class: 'muted unconfirmed', title: `${word.slice(0, -1)} as last seen, ${unconfirmedSince(job)}: GitHub has not confirmed this job in its last three syncs, so it may have finished.` },
+  return h('span', { class: 'muted unconfirmed', title: `${word.slice(0, -1)} as last seen, ${unconfirmedSince(job)}: GitHub has not confirmed this job in its last three syncs, or its workflow run has finished since, so it may be over.` },
     `${word} · ${job.confirmed_at ? `as of ${confirmedWhen(job)}` : 'never confirmed'}`);
 }
 
@@ -89,7 +98,7 @@ export function jobState(job) {
   if (job.probably_finished_at && st !== 'completed') return ['neutral', 'probably finished'];
   if (job.unconfirmed && st !== 'completed') return ['warn', st === 'in_progress' ? 'running?' : 'waiting?'];
   if (st === 'in_progress') return ['running', 'running'];
-  if (st === 'queued' || st === 'waiting' || st === 'pending' || st === 'requested') return ['queued', st === 'queued' ? 'queued' : st];
+  if (WAITING.has(st)) return ['queued', st === 'queued' ? 'queued' : st];
   if (st === 'completed') {
     switch (job.conclusion) {
       case 'success': return ['pass', 'success'];
@@ -114,8 +123,9 @@ export function jobPill(job) {
 // A machine marked as stopped on purpose (Machine.stopped, SPEC.md §3.2):
 // neutral, its tip says who marked it and when.
 const STOPPED_BY = { user: 'by a user', runners: 'because every runner is stopped or held', scaler: 'by the scaler' };
+export const stopMarkDetail = st => `${STOPPED_BY[st.by] || `by ${st.by}`}, ${clockOrStamp(st.at)}`;
 export const stoppedPill = st => pill('neutral', 'stopped',
-  `Stopped on purpose: marked ${STOPPED_BY[st.by] || `by ${st.by}`}, ${clockOrStamp(st.at)}.`);
+  `Stopped on purpose: marked ${stopMarkDetail(st)}.`);
 
 export function machinePill(status) {
   if (status === 'busy') return pill('running', 'busy');

@@ -1,28 +1,12 @@
 package web
 
-import (
-	"os"
-	"path/filepath"
-	"strings"
-	"testing"
-
-	"github.com/agent-grid/agentsmith/internal/testutil"
-)
+import "testing"
 
 // In the empty-fleet mock, a machine joined through Add machine is listed
 // and its "View machine" page opens: list and detail share one fixture.
 func TestMockJoinedMachineOpensInEmptyFleet(t *testing.T) {
 	t.Parallel()
-	node := testutil.NodePath(t)
-	dir := t.TempDir()
-	if err := os.CopyFS(filepath.Join(dir, "js"), os.DirFS("static/js")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"type": "module"}`+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	script := filepath.Join(dir, "check.mjs")
-	body := `const store = new Map();
+	got := runJS(t, `const store = new Map();
 globalThis.sessionStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) };
 globalThis.location = new URL("http://127.0.0.1/?mock=empty#/machines");
 const { handle } = await import("./js/mock.js");
@@ -48,15 +32,8 @@ Date.now = () => realNow() + 20000;
 const code = await handle("GET", "/api/ui/join-tokens/" + created.id, null, "empty");
 const list = await handle("GET", "/api/ui/machines", null, "empty");
 const m = await handle("GET", "/api/ui/machines/" + code.machine_id + "?window=24h", null, "empty");
-console.log([code.state, code.machine_id, list.items.map(x => x.id).join("+"), m.id, m.status, m.recent_jobs.length, m.job_stats.started, m.job_stats.timed, m.job_stats.duration_mean_s === null].join(","));`
-	if err := os.WriteFile(script, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	out, err := nodeCommand(node, script).CombinedOutput()
-	if err != nil {
-		t.Fatalf("node: %v\n%s", err, out)
-	}
-	if got, want := strings.TrimSpace(string(out)), "used,build-5,build-5,build-5,online,0,0,0,true"; got != want {
+console.log([code.state, code.machine_id, list.items.map(x => x.id).join("+"), m.id, m.status, m.recent_jobs.length, m.job_stats.started, m.job_stats.timed, m.job_stats.duration_mean_s === null].join(","));`)
+	if want := "used,build-5,build-5,build-5,online,0,0,0,true"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }

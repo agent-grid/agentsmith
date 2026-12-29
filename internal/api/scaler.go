@@ -31,6 +31,7 @@ type ScalerSettings struct {
 	HoldLabels   []string        `json:"hold_labels"`     // a machine with one of these GitHub runner labels is left alone
 	MinOn        []ScalerMinOn   `json:"min_on"`          // at most 50
 	AssumedStart int             `json:"assumed_start_s"` // 0–3600; 0: not known
+	GuardLeadS   int             `json:"guard_lead_s"`    // 0 or 2700–72000: what must be left until Azure's own shutdown before a start; 0: not checked
 }
 
 // ScalerMachine is one machine that may be started and stopped.
@@ -39,6 +40,9 @@ type ScalerMachine struct {
 	AzureID   string `json:"azure_id,omitempty"` // the full resource id of its VM
 	Region    string `json:"region,omitempty"`
 	OS        string `json:"os,omitempty"` // linux, windows or macos
+	// LinuxWakeLabels limits starts, never the work a running machine can do.
+	// Absent keeps the original policy. An empty list is invalid.
+	LinuxWakeLabels []string `json:"linux_wake_labels,omitempty"`
 }
 
 // ScalerAzure is how the server signs in to Azure. The two files stay on the
@@ -98,17 +102,34 @@ type ScalerStatus struct {
 	Actions      []ScalerAction        `json:"actions"`  // newest first, at most 100
 }
 
-// ScalerAlert is something that needs a person. Code is job_lost, no_effect,
-// vm_gone, start_slow, stop_slow, stop_late, limit_reached, azure_sign_in,
-// certificate, cant_read, jobs_stale, queue_not_read, runners_stale or
-// starts_held.
+// ScalerAlert describes something that needs a person, or a progress note
+// (making_room, in ScalerStatus only). Alert codes are job_lost, no_effect,
+// listeners_short, vm_gone, start_slow, stop_slow, stop_late, stop_check_slow, limit_reached, last_on_budget, azure_sign_in,
+// certificate, cant_read, jobs_stale, queue_not_read, runners_stale,
+// starts_held, hands_off, hands_off_new, hands_off_wait, start_unresolved,
+// guard_ends, guard_silent, guard_unread, guard_missing or guard_watch
+// (ScalerStatus only).
 type ScalerAlert struct {
-	Code      string     `json:"code"`
-	Severity  string     `json:"severity"` // critical or warning
-	MachineID string     `json:"machine_id,omitempty"`
-	Machine   string     `json:"machine,omitempty"`
-	Since     *time.Time `json:"since,omitempty"`
-	Text      string     `json:"text"`
+	Code       string     `json:"code"`
+	EventID    string     `json:"event_id,omitempty"` // public exclusion id for acquisition or emergency release, active-<id> for the current warning
+	Severity   string     `json:"severity"`           // critical, warning or info
+	MachineID  string     `json:"machine_id,omitempty"`
+	Machine    string     `json:"machine,omitempty"`
+	Since      *time.Time `json:"since,omitempty"`
+	Text       string     `json:"text"`
+	Requires   string     `json:"requires,omitempty"`     // last_on_budget or hands_off_wait: repo and labels
+	USDPerHour *float64   `json:"usd_per_hour,omitempty"` // last_on_budget: the machine kept on
+	DayStart   *time.Time `json:"day_start,omitempty"`    // last_on_budget: start of the UTC budget day
+	// The guard_ alerts: every machine that one names, also a single one. In
+	// guard_ends those that are on come first.
+	Machines []ScalerAlertMachine `json:"machines,omitempty"`
+	ActionID int64                `json:"-"`                // the start or stop that it is about, for the alarms (SPEC.md §3.11)
+	DueAt    *time.Time           `json:"due_at,omitempty"` // guard_ends: when Azure turns off the first, or was due to
+}
+
+type ScalerAlertMachine struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 // ScalerWrongPool: jobs wait although machines that are on have an idle runner
@@ -150,7 +171,7 @@ type ScalerAction struct {
 	Refused    string           `json:"refused,omitempty"`
 	Detail     string           `json:"detail,omitempty"`
 	Requires   string           `json:"requires,omitempty"`
-	Demand     []string         `json:"demand"`             // start: the waiting jobs behind it
+	Demand     []string         `json:"demand"`             // start: waiting jobs. Stop making room: one job, with the limit in Detail
 	Takes      []string         `json:"takes"`              // start: those this machine would have taken
 	WaitedS    *int64           `json:"waited_s,omitempty"` // start: the longest wait
 	IdleS      *int64           `json:"idle_s,omitempty"`   // stop: idle before it
@@ -168,11 +189,18 @@ type ScalerAction struct {
 	SentAt      *time.Time `json:"sent_at,omitempty"`  // the first time
 	TriedAt     *time.Time `json:"tried_at,omitempty"` // the last time
 	ConfirmedAt *time.Time `json:"confirmed_at,omitempty"`
-	Tries       int        `json:"tries,omitempty"` // at most 3
-	Error       string     `json:"error,omitempty"` // the last one: Azure's code, no_effect, fell_back or turned_off
+	Tries       int        `json:"tries,omitempty"` // a start: at most 3; a stop is sent once
+	Error       string     `json:"error,omitempty"` // the last one: Azure's code, no_effect, operation_failed, fell_back, turned_off, listener_missing or listeners_short (on, and takes has only the jobs it covers)
 	// LostJob: "owner/repo#job id" that GitHub gave the machine as it stopped.
 	LostJob string `json:"lost_job,omitempty"`
 	AzureID string `json:"-"` // what Azure was asked about
+	// A single request, internal only. Never expose private operation references.
+	StartState      string  `json:"-"`
+	StartReleased   bool    `json:"-"`
+	StartPower      string  `json:"-"` // latest VM observation, distinct from the operation result
+	StartPowerSince int64   `json:"-"`
+	StartReadError  *string `json:"-"` // nil if the latest check had no VM read, empty on success
+	RequestID       string  `json:"-"`
 }
 
 // ScalerEstimate is what starting so many machines at a time would come to for
@@ -183,7 +211,8 @@ type ScalerEstimate struct {
 	Machines      int       `json:"machines"`
 	Unserved      int       `json:"unserved"`
 	AssumedStartS float64   `json:"assumed_start_s,omitempty"` // absent: not known
-	IdleS         float64   `json:"idle_s"`
+	IdleS         float64   `json:"idle_s"`                    // pool default
+	MachineIdleS  []float64 `json:"machine_idle_s,omitempty"`  // effective waits in price order if an override applies
 	USDPerHour    []float64 `json:"usd_per_hour"`
 	WaitS         *float64  `json:"wait_s,omitempty"` // absent: not known
 	USD           *float64  `json:"usd,omitempty"`    // absent: not known

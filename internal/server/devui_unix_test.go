@@ -21,7 +21,8 @@ func TestDevUIRefusesTraversal(t *testing.T) {
 	if err := os.Symlink(dir, filepath.Join(static, "up")); err != nil {
 		t.Fatal(err)
 	}
-	if err := syscall.Mkfifo(filepath.Join(static, "fifo"), 0o644); err != nil {
+	fifo := filepath.Join(static, "fifo")
+	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	e := newDevEnv(t, dir)
@@ -30,20 +31,35 @@ func TestDevUIRefusesTraversal(t *testing.T) {
 		"/link.txt", "/up/secret.txt", "/docs/diagrams/../../secret.txt", "/docs/diagrams/..%2F..%2Fsecret.txt",
 		"/docs/how-it-works.md", "/docs/diagrams/../how-it-works.md", "/fifo", "/js", "/__dev/../secret.txt",
 	} {
-		done := make(chan struct{})
+		type answer struct {
+			status int
+			out    string
+			err    error
+		}
+		done := make(chan answer, 1) // checked here: only the test's own goroutine may use t
 		go func() {
-			defer close(done)
-			resp, out := e.do("GET", p, nil)
-			if strings.Contains(string(out), "SECRET-OUTSIDE") || strings.Contains(string(out), "not served") {
-				t.Errorf("%s leaked a file: %d %q", p, resp.StatusCode, out)
+			resp, out, err := e.try("GET", p, nil)
+			if err != nil {
+				done <- answer{err: err}
+				return
 			}
-			if resp.StatusCode == http.StatusOK && !strings.Contains(string(out), "FROM-DISK") {
-				t.Errorf("%s: unexpected 200 %q", p, out)
-			}
+			done <- answer{resp.StatusCode, string(out), nil}
 		}()
 		select {
-		case <-done:
+		case got := <-done:
+			if got.err != nil {
+				t.Errorf("%s: %v", p, got.err)
+			}
+			if strings.Contains(got.out, "SECRET-OUTSIDE") || strings.Contains(got.out, "not served") {
+				t.Errorf("%s leaked a file: %d %q", p, got.status, got.out)
+			}
+			if got.status == http.StatusOK && !strings.Contains(got.out, "FROM-DISK") {
+				t.Errorf("%s: unexpected 200 %q", p, got.out)
+			}
 		case <-time.After(5 * time.Second):
+			if p == "/fifo" {
+				unblockFIFO(fifo, done)
+			}
 			t.Fatalf("%s blocked", p)
 		}
 	}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/scaler"
 )
 
 // The scaler's settings, last decision and rows (SPEC.md §3.10).
@@ -28,11 +29,12 @@ var ErrScalerMoved = errors.New("another scaler decision was recorded meanwhile"
 // row. fn also gets the starts and stops under way then; an error from it writes
 // nothing. With a passwordHash that must still be the admin password's.
 func (s *Store) UpdateScalerSettings(ctx context.Context, passwordHash, actor string, now time.Time, fn func(cur api.ScalerSettings, open []api.ScalerAction) (api.ScalerSettings, error)) error {
-	tx, err := s.DB.BeginTx(ctx, nil) // immediate: no other writer until it ends
+	write, err := s.beginCheckpoint(ctx) // immediate: no other writer until it ends
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer write.close()
+	tx := write.tx
 	if passwordHash != "" {
 		if err := checkPasswordHashTx(ctx, tx, passwordHash); err != nil {
 			return err
@@ -50,6 +52,15 @@ func (s *Store) UpdateScalerSettings(ctx context.Context, passwordHash, actor st
 	if err != nil || reflect.DeepEqual(cur, next) {
 		return err
 	}
+	if next.StartEnabled && !cur.StartEnabled || next.StopEnabled && !cur.StopEnabled {
+		p, err := handsOff(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if p.Version != 0 && p.Controller != "scaler" {
+			return ErrHandsOff
+		}
+	}
 	raw, err := json.Marshal(next)
 	if err != nil {
 		return err
@@ -60,7 +71,10 @@ func (s *Store) UpdateScalerSettings(ctx context.Context, passwordHash, actor st
 	if err := auditMCPAccess(ctx, tx, now, actor, AuditScalerSettings, map[string]api.ScalerSettings{"old": cur, "new": next}); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := write.invalidateRoster(ctx, actor, now); err != nil {
+		return err
+	}
+	return write.commit(ctx)
 }
 
 // ScalerSettings returns the settings, the defaults when unset.
@@ -99,10 +113,17 @@ func scalerState(ctx context.Context, q queryer) (raw string, err error) {
 	return raw, err
 }
 
+// ScalerEnd is how an open row ended. Covers, unless nil, are the jobs that a
+// start which ended "on" still covers: it has no listener for its others.
+type ScalerEnd struct {
+	How    string
+	Covers []string
+}
+
 // RecordScaler stores a decision made at at: the state in place of prev, the new
 // rows, and how open ones ended. All or nothing; ErrScalerMoved when the state
 // is no longer prev.
-func (s *Store) RecordScaler(ctx context.Context, at time.Time, prev string, state any, rows []api.ScalerAction, ended map[int64]string) error {
+func (s *Store) RecordScaler(ctx context.Context, at time.Time, prev string, state any, rows []api.ScalerAction, ended map[int64]ScalerEnd) error {
 	next, err := json.Marshal(state)
 	if err != nil {
 		return err
@@ -124,14 +145,46 @@ func (s *Store) RecordScaler(ctx context.Context, at time.Time, prev string, sta
 		return err
 	}
 	// The clock was set back: what is open began now at the latest, or it would
-	// stay open until that time comes again.
-	if _, err := tx.ExecContext(ctx, `UPDATE scaler_actions SET at = MIN(at, ?1), sent_at = MIN(sent_at, ?1), tried_at = MIN(tried_at, ?1), confirmed_at = MIN(confirmed_at, ?1), idle_since = MIN(idle_since, ?1), due_at = MIN(due_at, ?1), ended_at = MIN(ended_at, ?1)
-		WHERE (at > ?1 OR confirmed_at > ?1 OR ended_at > ?1) AND (ended_at = 0 OR ended = 'failed')`, Unix(at)); err != nil {
+	// stay open until that time comes again. A follower can also have
+	// finished since the decision began. Invalidate observations only for
+	// dates more than ClockSlack in the future under the write lock.
+	if _, err := tx.ExecContext(ctx, `UPDATE scaler_actions SET
+		timing_reset = timing_reset OR MAX(at, confirmed_at, ended_at) > ?2,
+		at = MIN(at, ?1), sent_at = MIN(sent_at, ?1), tried_at = MIN(tried_at, ?1), confirmed_at = MIN(confirmed_at, ?1), idle_since = MIN(idle_since, ?1), due_at = MIN(due_at, ?1), ended_at = MIN(ended_at, ?1)
+		WHERE (at > ?1 OR confirmed_at > ?1 OR ended_at > ?1) AND (ended_at = 0 OR ended = 'failed')`, Unix(at), Unix(s.now().Add(ClockSlack))); err != nil {
 		return err
 	}
-	for id, how := range ended {
+	for id, end := range ended {
+		how := end.How
+		// A follower can discover a stopped or unreadable VM after the
+		// decision. A stale runner list must not clear that reservation.
+		var blocked bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM scaler_actions WHERE id=? AND "+pendingStartPower+")", id).Scan(&blocked); err != nil {
+			return err
+		}
+		if blocked {
+			continue
+		}
 		if how == "on" { // a runner is online: the machine is on, whatever Azure answered
 			if _, err := scalerPowerTx(ctx, tx, id, true, at); err != nil {
+				return err
+			}
+		}
+		// Save the reason with the failed action, atomically with releasing
+		// its demand. The VM is still running and remains billable.
+		if how == "listener_missing" {
+			if _, err := tx.ExecContext(ctx, `UPDATE scaler_actions SET ended_at=?, ended='failed', error=?
+				WHERE id=? AND ended_at=0 AND action='start' AND stage='confirmed'`, Unix(at), how, id); err != nil {
+				return err
+			}
+			continue
+		}
+		if end.Covers != nil {
+			covers, err := json.Marshal(end.Covers)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE scaler_actions SET takes_json = ?, error = ? WHERE id = ? AND ended_at = 0`, string(covers), scaler.ErrShort, id); err != nil {
 				return err
 			}
 		}
@@ -175,13 +228,15 @@ func nullZero(t *time.Time) int64 {
 	return Unix(*t)
 }
 
-const scalerColumns = `id, at, machine_id, action, kind, refused, detail, requires, demand_json, takes_json, waited_s, idle_s, usd_per_hour, steps_json, ended_at, ended, stage, sent_at, tried_at, confirmed_at, idle_since, due_at, tries, error, lost_job, azure_id`
+const scalerBeforeTakes = `id, at, machine_id, action, kind, refused, detail, requires, demand_json, `
+const scalerAfterTakes = `, waited_s, idle_s, usd_per_hour, steps_json, ended_at, ended, stage, sent_at, tried_at, confirmed_at, idle_since, due_at, tries, error, lost_job, azure_id, start_request, start_state, start_released, start_power, start_power_since, start_read_error`
+const scalerColumns = scalerBeforeTakes + "takes_json" + scalerAfterTakes
 
 // OpenScalerActions are the starts and stops that are not over, and those really
 // sent or failed that ended at since or later, oldest first. When they were
 // decided says nothing: one can stay open for hours.
 func (s *Store) OpenScalerActions(ctx context.Context, since time.Time) ([]api.ScalerAction, error) {
-	return scalerActions(ctx, s.DB, `SELECT `+scalerColumns+` FROM scaler_actions WHERE ended_at = 0
+	return scalerActions(ctx, s.DB, `SELECT `+scalerBeforeTakes+assignedJobs+scalerAfterTakes+` FROM scaler_actions a WHERE ended_at = 0
 		OR (ended_at >= ? AND (ended = 'failed' OR kind = 'auto' AND stage <> '')) ORDER BY id`, Unix(since))
 }
 
@@ -204,7 +259,8 @@ func scalerActions(ctx context.Context, db queryer, q string, args ...any) ([]ap
 		var demand, takes, steps string
 		if err := rows.Scan(&a.ID, &at, &a.MachineID, &a.Action, &a.Kind, &a.Refused, &a.Detail, &a.Requires, &demand, &takes,
 			&a.WaitedS, &a.IdleS, &a.USDPerHour, &steps, &ended, &a.Ended,
-			&a.Stage, &times[0], &times[1], &times[2], &times[3], &times[4], &a.Tries, &a.Error, &a.LostJob, &a.AzureID); err != nil {
+			&a.Stage, &times[0], &times[1], &times[2], &times[3], &times[4], &a.Tries, &a.Error, &a.LostJob, &a.AzureID,
+			&a.RequestID, &a.StartState, &a.StartReleased, &a.StartPower, &a.StartPowerSince, &a.StartReadError); err != nil {
 			return nil, err
 		}
 		a.At = Time(at)
@@ -230,10 +286,14 @@ func scalerActions(ctx context.Context, db queryer, q string, args ...any) ([]ap
 
 // RunnerIdleSince is, per machine id and root hash, since when a runner is idle,
 // for those whose last report shows them idle. A time without reports, as while
-// the agent or the server is upgraded, is no end of it; a boot is.
-func (s *Store) RunnerIdleSince(ctx context.Context) (map[[2]string]time.Time, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT machine_id, root_hash, quiet_since FROM runners
-		WHERE listener = 1 AND busy = 0 AND quiet_since IS NOT NULL AND idle_at = last_seen_at`)
+// the agent or the server is upgraded, is no end of it; a boot is. Nor is one
+// known while the last report at now of a machine that still reports did not
+// renew its runners, as while the agent's clock is behind the time of its last
+// list. One that is silent is not idle, whatever this says, and may be off.
+func (s *Store) RunnerIdleSince(ctx context.Context, now time.Time) (map[[2]string]time.Time, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT r.machine_id, r.root_hash, r.quiet_since FROM runners r JOIN machines m ON m.id = r.machine_id
+		WHERE r.listener = 1 AND r.busy = 0 AND r.quiet_since IS NOT NULL AND r.idle_at = r.last_seen_at 
+		AND (ABS(m.last_seen_at - r.last_seen_at) <= ? OR m.last_seen_at < ?)`, int64(ClockSlack/time.Second), Unix(now.Add(-OnlineAfter)))
 	if err != nil {
 		return nil, err
 	}
@@ -255,6 +315,7 @@ type RunnerWork struct {
 	Repo, Runner string // lower case
 	MachineID    string // "" when no machine is known for it
 	Running      bool
+	StartedAt    time.Time // of one that is running, if GitHub said it
 	EndedAt      time.Time
 }
 
@@ -263,8 +324,8 @@ const runnerWorkMax = 5 * 24 * time.Hour
 
 // The + keeps SQLite from reading every completed job by its status: the last
 // ones are few by jobs_by_completed.
-const runnerWorkSQL = `SELECT lower(repo), lower(runner_name), COALESCE(machine_id, ''), 1, 0 FROM jobs
-		WHERE status = 'in_progress' AND created_at >= ?1
+const runnerWorkSQL = `SELECT lower(repo), lower(runner_name), COALESCE(machine_id, ''), 1, COALESCE(started_at, 0) FROM jobs
+		WHERE status = 'in_progress' AND (created_at >= ?1 OR released_at >= ?1)
 		UNION ALL
 		SELECT lower(repo), lower(runner_name), COALESCE(machine_id, ''), 0, MAX(completed_at) FROM jobs
 		WHERE +status = 'completed' AND completed_at >= ?2 AND runner_name <> '' GROUP BY 1, 2, 3`
@@ -281,12 +342,14 @@ func (s *Store) RunnerWork(ctx context.Context, now, since time.Time) ([]RunnerW
 	var out []RunnerWork
 	for rows.Next() {
 		var w RunnerWork
-		var ended int64
-		if err := rows.Scan(&w.Repo, &w.Runner, &w.MachineID, &w.Running, &ended); err != nil {
+		var at int64
+		if err := rows.Scan(&w.Repo, &w.Runner, &w.MachineID, &w.Running, &at); err != nil {
 			return nil, err
 		}
 		if !w.Running {
-			w.EndedAt = Time(ended)
+			w.EndedAt = Time(at)
+		} else if at > 0 {
+			w.StartedAt = Time(at)
 		}
 		out = append(out, w)
 	}

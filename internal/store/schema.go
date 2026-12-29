@@ -697,4 +697,153 @@ ALTER TABLE samples ADD COLUMN swap_out_bps  INTEGER;
 ALTER TABLE samples ADD COLUMN mem_level     INTEGER;
 ALTER TABLE samples ADD COLUMN thermal_level INTEGER;
 `,
+	// v38: Overview history (§6). The histogram keeps the runner counts
+	// available for clipping to the current group on a shared machine.
+	`
+CREATE TABLE runner_hours (
+  hour       INTEGER NOT NULL,
+  machine_id TEXT NOT NULL,
+  online     INTEGER NOT NULL,
+  busy       INTEGER NOT NULL,
+  seconds    INTEGER NOT NULL,
+  PRIMARY KEY (hour, machine_id, online, busy)
+) WITHOUT ROWID;
+CREATE TABLE runner_hour_cursors (
+  machine_id TEXT PRIMARY KEY,
+  t          INTEGER NOT NULL       -- last known runner reading, even in a drain
+) WITHOUT ROWID;
+CREATE TABLE queue_hours (
+  hour           INTEGER PRIMARY KEY,
+  waiting        INTEGER NOT NULL,
+  oldest_wait_s  INTEGER,
+  idle_cant_take INTEGER NOT NULL,
+  projects       TEXT NOT NULL      -- JSON: simultaneous counts and longest waits
+) WITHOUT ROWID;
+`,
+	// v39: observations for machine timing (§3.10). Older rows only have
+	// the original first attempt. A new row has no call until it was made.
+	`
+ALTER TABLE scaler_actions ADD COLUMN called_at INTEGER;
+ALTER TABLE scaler_actions ADD COLUMN vm_size TEXT NOT NULL DEFAULT '';
+ALTER TABLE scaler_actions ADD COLUMN skipped_tries INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scaler_actions ADD COLUMN unsent_tries INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scaler_actions ADD COLUMN timing_reset INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scaler_actions ADD COLUMN trigger_json TEXT;
+ALTER TABLE scaler_actions ADD COLUMN running_at INTEGER;
+ALTER TABLE scaler_actions ADD COLUMN ready_at INTEGER;
+ALTER TABLE scaler_actions ADD COLUMN matching_at INTEGER;
+-- The Overview window uses the first dispatch, falling back to the first attempt for unknowns.
+CREATE INDEX scaler_calls ON scaler_actions(COALESCE(CASE WHEN timing_reset=0 THEN called_at END,sent_at)) WHERE kind='auto' AND stage<>'';
+CREATE INDEX scaler_waiting ON scaler_actions(matching_at) WHERE trigger_json IS NOT NULL;
+CREATE INDEX scaler_machine_calls ON scaler_actions(machine_id, id) WHERE kind='auto' AND stage<>'';
+`,
+	// v40: the holds asked for before a stop (§3.10). A row is written before
+	// anyone may change a runner, and is all that a restart goes by.
+	`
+CREATE TABLE scaler_holds (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  machine_id TEXT NOT NULL,
+  phase      TEXT NOT NULL,              -- hold, release or closed
+  roster     TEXT NOT NULL,              -- JSON: the runners
+  since      INTEGER NOT NULL,
+  action_id  INTEGER NOT NULL DEFAULT 0, -- the stop that was sent under it
+  release_at INTEGER NOT NULL DEFAULT 0,
+  reason     TEXT NOT NULL DEFAULT '',   -- why it was released
+  closed_at  INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX scaler_holds_open ON scaler_holds(machine_id) WHERE phase <> 'closed';
+`,
+	// v41: when a read saw an approval or a concurrency group let a run or a
+	// job go (§3.1 "Released"). NULL: never held, held now, or not known.
+	`
+ALTER TABLE runs ADD COLUMN released_at INTEGER;
+ALTER TABLE jobs ADD COLUMN released_at INTEGER;
+CREATE INDEX jobs_by_released ON jobs(released_at) WHERE released_at IS NOT NULL;
+`,
+	// v42: the one request of each stop (§3.10 "One request per stop"),
+	// written before it is sent.
+	`
+CREATE TABLE scaler_stops (
+  id         TEXT PRIMARY KEY,           -- the request id that Azure gets
+  machine_id TEXT NOT NULL,
+  azure_id   TEXT NOT NULL,
+  hold_id    INTEGER NOT NULL,
+  action_id  INTEGER NOT NULL DEFAULT 0, -- its row of scaler_actions, once it may have been sent
+  state      TEXT NOT NULL,              -- permit, possibly_sent, off, refused or never_sent
+  created_at INTEGER NOT NULL,
+  sent_at    INTEGER NOT NULL DEFAULT 0,
+  operation  TEXT NOT NULL DEFAULT '',   -- Azure's reference to it
+  ended_at   INTEGER NOT NULL DEFAULT 0,
+  operation_ended_at INTEGER NOT NULL DEFAULT 0,
+  reason     TEXT NOT NULL DEFAULT '',
+  ended_by   TEXT NOT NULL DEFAULT ''    -- azure, sender or abort
+);
+CREATE UNIQUE INDEX scaler_stops_open ON scaler_stops(machine_id) WHERE state IN ('permit', 'possibly_sent');
+CREATE INDEX scaler_stops_action ON scaler_stops(action_id) WHERE action_id <> 0;
+`,
+	// v43: a start under the owner's inventory has a single durable request.
+	`
+ALTER TABLE scaler_actions ADD COLUMN start_request TEXT NOT NULL DEFAULT '';
+ALTER TABLE scaler_actions ADD COLUMN start_state TEXT NOT NULL DEFAULT '';
+ALTER TABLE scaler_actions ADD COLUMN start_operation TEXT NOT NULL DEFAULT '';
+ALTER TABLE scaler_actions ADD COLUMN start_op_end INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scaler_actions ADD COLUMN start_released INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scaler_actions ADD COLUMN start_power TEXT NOT NULL DEFAULT '';
+ALTER TABLE scaler_actions ADD COLUMN start_power_since INTEGER NOT NULL DEFAULT 0;
+CREATE UNIQUE INDEX scaler_start_request ON scaler_actions(start_request) WHERE start_request<>'';
+CREATE INDEX scaler_handsoff_audit ON audit_log(id) WHERE action='scaler_handsoff';
+`,
+	// v44: the VM read can fail independently of the start request.
+	`
+ALTER TABLE scaler_actions ADD COLUMN start_read_error TEXT;
+`,
+	// v45: private, permanent proof bindings. Neither an audit purge nor
+	// releasing an exclusion allows the same credential to be used again.
+	`
+CREATE TABLE scaler_exclusions (
+ id TEXT PRIMARY KEY, machine_id TEXT NOT NULL, azure_id TEXT NOT NULL,
+ since INTEGER NOT NULL, acquired INTEGER NOT NULL, digest BLOB UNIQUE, request BLOB,
+ expected_power TEXT NOT NULL DEFAULT '',
+ by_uid INTEGER NOT NULL DEFAULT -1, by_name TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '',
+ recorded INTEGER NOT NULL DEFAULT 0,
+ ended INTEGER NOT NULL DEFAULT 0, ended_at INTEGER NOT NULL DEFAULT 0,
+ ending TEXT NOT NULL DEFAULT '', end_request BLOB
+);
+CREATE UNIQUE INDEX scaler_exclusions_active ON scaler_exclusions(machine_id) WHERE ended=0;
+CREATE INDEX scaler_exclusions_alert ON scaler_exclusions(ended_at) WHERE ending='emergency';
+CREATE TABLE scaler_checkpoint (singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+ version INTEGER NOT NULL, generation TEXT NOT NULL);
+CREATE TABLE scaler_history (
+ machine_id TEXT PRIMARY KEY, azure_id TEXT NOT NULL UNIQUE,
+ registered_at INTEGER NOT NULL, vm_id TEXT NOT NULL,
+ verified_at INTEGER NOT NULL CHECK(verified_at>0), verified_by TEXT NOT NULL, evidence TEXT NOT NULL,
+ other_writers TEXT NOT NULL, quiet_until INTEGER NOT NULL, activity_read_at INTEGER NOT NULL
+);
+`,
+	// v46: the alarms that go to a person (§3.11), one open row for each event
+	// and machine, and one for each thing that happened once. id is the number in the message.
+	`
+CREATE TABLE alarms (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  event      TEXT NOT NULL,
+  machine_id TEXT NOT NULL,              -- '': one for the whole fleet
+  occurrence TEXT NOT NULL,              -- of what happened once: which one; '' for what lasts
+  code       TEXT NOT NULL,              -- this and the next two: as last told
+  rank       INTEGER NOT NULL,
+  act        INTEGER NOT NULL,           -- 1: act now, 0: for information
+  items      TEXT NOT NULL,              -- JSON: what it is about (AlarmItem)
+  pending    TEXT NOT NULL DEFAULT '',   -- the message not confirmed yet: alarm, repeat, due or over
+  tries      INTEGER NOT NULL DEFAULT 0, -- of that message
+  first_seen INTEGER NOT NULL,
+  last_sent  INTEGER NOT NULL DEFAULT 0, -- the last message that was confirmed
+  gone       INTEGER NOT NULL DEFAULT 0, -- 1: not raised at the last look
+  changed    INTEGER NOT NULL,           -- since when gone is as it is
+  flapping   INTEGER NOT NULL DEFAULT 0, -- 1: its end waits for an hour of quiet
+  due_at     INTEGER NOT NULL DEFAULT 0,
+  due_told   INTEGER NOT NULL DEFAULT 0, -- the due_at that was announced
+  over_at    INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX alarms_open ON alarms(event, machine_id, occurrence) WHERE over_at = 0;
+CREATE INDEX alarms_over ON alarms(over_at);
+`,
 }

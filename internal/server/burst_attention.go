@@ -60,7 +60,7 @@ func (s *Server) attentionBurst(ctx context.Context, settings api.Settings, now 
 	}
 	b, on := s.burst, settings.Burst.Mode == api.BurstOn
 	b.mu.Lock()
-	left, seen := b.attention, b.seen
+	left, seen, young, reaped := b.attention, b.seen, b.young, b.reaped
 	b.mu.Unlock()
 
 	var unread []string
@@ -119,6 +119,9 @@ func (s *Server) attentionBurst(ctx context.Context, settings api.Settings, now 
 		add(item(mcp.KindBurstUnknown, "", sev, strings.Join(says, " "), nil, mcp.Evidence{BurstUnread: unread}))
 	}
 
+	if !pauseRead || !on && (!rowsRead || !listRead) {
+		unjudged(ctx, mcp.KindBurstPaused, "")
+	}
 	pauseSaid := pauseRead && pause.Paused() && (on || exist > 0)
 	if pauseSaid {
 		sev, why := mcp.SeverityWarning, ""
@@ -144,9 +147,16 @@ func (s *Server) attentionBurst(ctx context.Context, settings api.Settings, now 
 	}
 
 	missing, blocked := s.burstMissing(ctx, settings.Burst, seen)
+	if !rowsRead || !listRead {
+		unjudged(ctx, mcp.KindBurstUnreachable, "")
+	}
+	if !reaped {
+		unjudged(ctx, mcp.KindBurstCleanup, "")
+	}
 	unreachable := !seen.noClient.IsZero() && len(blocked) > 0 && exist > 0
 	switch {
 	case unreachable:
+		unjudged(ctx, mcp.KindBurstCleanup, "") // the reaper can't look
 		ev := mcp.Evidence{BurstBlocked: blocked, RunnersAffected: exist}
 		known := countOf(len(rows), "on-demand VM") + " may cost money"
 		if listed > len(rows) {
@@ -163,7 +173,10 @@ func (s *Server) attentionBurst(ctx context.Context, settings api.Settings, now 
 		// The credentials were taken away and no VM is known: the reaper does not
 		// run any more, and what it could not finish is given up.
 	default:
-		attentionCleanup(now, left, pauseSaid && pause.Reason == burst.PauseCredential, item, add)
+		for _, t := range young {
+			unjudged(ctx, mcp.KindBurstCleanup, cleanupID(t.Kind, t.Org))
+		}
+		attentionCleanup(ctx, now, left, pauseSaid && pause.Reason == burst.PauseCredential, item, add)
 	}
 
 	// Why no VM starts: the first that holds, which is the table of SPEC.md §5.5.
@@ -230,11 +243,20 @@ func (s *Server) burstMissing(ctx context.Context, set api.BurstSettings, seen b
 	return missing, blocked
 }
 
+// cleanupID is the id of the item for a kind of trouble in an organization.
+func cleanupID(kind, org string) string {
+	id := mcp.KindBurstCleanup + ":" + kind
+	if org != "" {
+		id += ":" + shortHash(org)
+	}
+	return id
+}
+
 // attentionCleanup is one item for each kind of thing, and organization, that
 // the reaper could not finish. What fails by a refused credential is left to
 // the pause for it, when paused says that there is one. A list that fails says
 // it for what depends on it too.
-func attentionCleanup(now time.Time, left []burst.Attention, paused bool, item func(kind, id, severity, summary string, since *time.Time, ev mcp.Evidence) mcp.AttentionItem, add func(mcp.AttentionItem)) {
+func attentionCleanup(ctx context.Context, now time.Time, left []burst.Attention, paused bool, item func(kind, id, severity, summary string, since *time.Time, ev mcp.Evidence) mcp.AttentionItem, add func(mcp.AttentionItem)) {
 	type key struct{ kind, org string }
 	type group struct {
 		n     int
@@ -243,6 +265,7 @@ func attentionCleanup(now time.Time, left []burst.Attention, paused bool, item f
 	groups := map[key]*group{}
 	for _, a := range left {
 		if a.Refused && paused {
+			unjudged(ctx, mcp.KindBurstCleanup, cleanupID(a.Kind, a.Org))
 			continue
 		}
 		k := key{a.Kind, a.Org}
@@ -257,6 +280,7 @@ func attentionCleanup(now time.Time, left []burst.Attention, paused bool, item f
 	list := map[string]string{burst.KindVMDelete: burst.KindVMList, burst.KindRunnerDelete: burst.KindRunnerList, burst.KindPartDelete: burst.KindSweep, burst.KindSweep: burst.KindVMList}
 	for k, g := range groups {
 		if of := list[k.kind]; of != "" && groups[key{of, k.org}] != nil {
+			unjudged(ctx, mcp.KindBurstCleanup, cleanupID(k.kind, k.org))
 			continue
 		}
 		sev, ago, text := mcp.SeverityWarning, humanDur(max(0, now.Sub(g.since))), ""
@@ -276,11 +300,7 @@ func attentionCleanup(now time.Time, left []burst.Attention, paused bool, item f
 		default:
 			continue
 		}
-		id := ":" + k.kind
-		if k.org != "" {
-			id += ":" + shortHash(k.org)
-		}
-		it := item(mcp.KindBurstCleanup, id, sev, text, &g.since, mcp.Evidence{BurstTrouble: k.kind, RunnersAffected: g.n})
+		it := item(mcp.KindBurstCleanup, strings.TrimPrefix(cleanupID(k.kind, k.org), mcp.KindBurstCleanup), sev, text, &g.since, mcp.Evidence{BurstTrouble: k.kind, RunnersAffected: g.n})
 		it.Subject = mcp.Subject{Org: mcp.Clean(k.org)}
 		add(it)
 	}

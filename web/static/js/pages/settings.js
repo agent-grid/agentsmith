@@ -1,6 +1,6 @@
-// Settings is four cards (SPEC §7): GitHub, On-demand runners (SPEC §3.7),
+// Settings is five cards (SPEC §7): GitHub, On-demand runners (SPEC §3.7),
 // with what its dry run would start in a panel below it, Machine costs (SPEC
-// §3.9), and Connect an agent (MCP tokens, SPEC §5.5). Nothing else: your own GitHub App is in the GitHub
+// §3.9), Alarms (SPEC §3.11), and Connect an agent (MCP tokens, SPEC §5.5). Nothing else: your own GitHub App is in the GitHub
 // card's ⋯ menu, the runner token is asked for in Add machine, provider rules
 // are on Jobs (Manage providers), the poll token is CLI-only, and the
 // server's facts are in `agentsmith server doctor`.
@@ -21,6 +21,7 @@ import { connectCard } from './connect.js';
 import { burstCard, dryRunPanel } from '../burst.js';
 import { scalerCard, scalerOffPanel } from '../scaler.js';
 import { costCard } from '../costs.js';
+import { alarmsCard } from '../alarms.js';
 import { billImport } from '../cloudbill.js';
 import { makeStore } from '../settingsstore.js';
 
@@ -99,6 +100,7 @@ export function view(ctx, st) {
     col.appendChild(dryRun.el);
   }
   const costs = col.appendChild(costCard(ctx, store, billImport()));
+  col.appendChild(alarmsCard(ctx));
   col.appendChild(connectCard(ctx, store, { demo: cardState(st) === 'demo', create, created }));
 
   // ?connect=1 when already connected means "add repos": the picker.

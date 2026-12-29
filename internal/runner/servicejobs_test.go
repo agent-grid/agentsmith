@@ -755,21 +755,39 @@ func TestJobTextIsBounded(t *testing.T) {
 	// Many files, each inside its own limit.
 	daemons := t.TempDir()
 	search := jobSearch{ext: ".plist", parse: parseLaunchdJob, dirs: []jobDir{{daemons, "system"}}}
-	for n := range 72 {
-		name := filepath.Join(daemons, "com.example."+strconv.Itoa(n)+".plist")
-		if err := os.WriteFile(name, []byte(xmlPlist("com.example."+strconv.Itoa(n), "", big)), 0o600); err != nil {
+	writeJob := func(n int) {
+		t.Helper()
+		// Keep every label the same length so each job keeps the same bytes.
+		label := "com.example." + strconv.Itoa(100+n)
+		name := filepath.Join(daemons, label+".plist")
+		if err := os.WriteFile(name, []byte(xmlPlist(label, "", big)), 0o600); err != nil {
 			t.Fatal(err)
 		}
+	}
+	readAll := func(count int) []folderJob {
+		t.Helper()
 		jobs, err := search.read(t.Context())
-		if n < 60 && (err != nil || len(jobs) != n+1) {
-			t.Fatalf("%d files: %d jobs, %v", n+1, len(jobs), err)
+		if err != nil || len(jobs) != count {
+			t.Fatalf("%d files: %d jobs, %v", count, len(jobs), err)
 		}
-		if n == 71 && err == nil {
-			kept := 0
-			for _, job := range jobs {
-				kept += job.size()
+		return jobs
+	}
+
+	writeJob(0)
+	fits := maxJobsKept / readAll(1)[0].size()
+	if fits < 60 || fits >= 72 {
+		t.Fatalf("the job limit fits %d files, want at least 60 and fewer than 72", fits)
+	}
+	for count := 2; count <= 72; count++ {
+		writeJob(count - 1)
+		switch {
+		case count == 60 || count == fits:
+			readAll(count)
+		case count == fits+1 || count == 72:
+			jobs, err := search.read(t.Context())
+			if !errors.Is(err, errJobLimit) || len(jobs) != 0 {
+				t.Fatalf("%d files: got %d jobs and %v, want only the job limit error", count, len(jobs), err)
 			}
-			t.Fatalf("%d bytes kept, the limit is %d", kept, maxJobsKept)
 		}
 	}
 }

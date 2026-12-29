@@ -7,7 +7,7 @@ import { api } from '../api.js';
 import { clockOrStamp } from '../clock.js';
 import * as ui from '../ui.js';
 import * as kit from '../kit/index.js';
-import { pill } from '../status.js';
+import { pill, unconfirmedWhy } from '../status.js';
 import { staleSync, staleLine } from '../stale.js';
 import { OWN_NO_AGENT } from '../providers.js';
 import { WAITING, statusCell, copyTag, runnerCell, whyHere, queueTimeCell, durationCell } from './jobs.js';
@@ -91,6 +91,7 @@ function timesPanel(j) {
   return ui.panel('Times', [
     facts([
       j.copied ? null : [queued ? 'Queued' : 'Created', time(j.created_at)],
+      j.released_at ? ['Held until', time(j.released_at)] : null, // for an approval or its concurrency group
       isCheck(j) ? null : ['Started', never ? 'Never started' : waits ? (!j.unconfirmed ? 'Not started yet' : j.confirmed_at ? 'Not started when last confirmed' : 'Not known') : time(j.started_at)],
       done ? ['Finished', time(j.completed_at)] : null,
       queued ? ['Queue time', queueTimeCell(j)] : null,
@@ -129,8 +130,8 @@ function staleLineOf(j) {
     : read ? `GitHub has not confirmed this job since ${clockOrStamp(read)}.` : 'GitHub has never confirmed this job.';
   return h('div', { class: 'statusline', role: 'status', 'data-scope': 'job-stale' },
     pill('warn', st && read ? 'Last known' : 'Not confirmed'),
-    h('span', { class: 'statusline-text' }, `${said} It may have ${WAITING.has(j.status) ? 'started or finished' : 'finished'} since.`),
-    kit.action({ label: 'Why? See Overview', href: '#/', small: true }));
+    h('span', { class: 'statusline-text' }, `${said} It may have ${WAITING.has(j.status) ? 'started or finished' : 'finished'} since.${st ? '' : ` ${unconfirmedWhy(1)}`}`),
+    st ? kit.action({ label: 'Why? See Overview', href: '#/', small: true }) : null);
 }
 
 export function view(ctx, j) {

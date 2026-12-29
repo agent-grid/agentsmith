@@ -420,6 +420,28 @@ func TestDrainRebootReturn(t *testing.T) {
 			t.Fatal("a blip returned the machine")
 		}
 	})
+	t.Run("a clock set back is no silence", func(t *testing.T) {
+		d := newDrainEnv(t)
+		d.freeze()
+		rev := d.drain(api.UntilReboot)
+		for range 12 { // the server is up for longer than the step
+			d.beat(report(rev, api.ReportDrained, bootA), nil, true)
+		}
+		agent := d.now().Add(10 * time.Second) // its clock goes on
+		d.advance(-time.Minute)
+		if err := d.st.ForgetReadsAhead(t.Context()); err != nil { // as each fast queue read does
+			t.Fatal(err)
+		}
+		d.advance(10 * time.Second)
+		if order := d.beatAt(agent, report(rev, api.ReportDrained, bootB), nil, true); order.Desired != api.DesiredDrain {
+			t.Fatal("returned without silence")
+		}
+		// A silence after that counts again, for a new boot.
+		d.advance(2 * time.Minute)
+		if order := d.beat(report(rev, api.ReportDrained, bootC), nil, true); order.Desired != api.DesiredServe {
+			t.Fatal("no return after a real silence")
+		}
+	})
 	t.Run("until undrain survives a reboot", func(t *testing.T) {
 		d := newDrainEnv(t)
 		rev := d.drain(api.UntilUndrain)

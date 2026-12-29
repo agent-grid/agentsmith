@@ -31,7 +31,7 @@ func TestOverviewSeriesTwoDrainsInOneBucket(t *testing.T) {
 		{MachineID: "a", From: at(190), To: to(220)},
 	}, at(3600))
 	weights := analytics.WeightsClipped(samples, drains)
-	pts := overviewSeries(from, 24*time.Hour, map[int]int{0: 3}, weights)
+	pts := overviewSeries(from, 24*time.Hour, 5*time.Minute, map[int]int{0: 3}, weights)
 	p := pts[0]
 	if p.JobsStarted != 3 || p.OnlineRunners == nil || *p.OnlineRunners != 2 || p.BusyRunners == nil || *p.BusyRunners != 0 {
 		t.Fatalf("bucket 0 = %+v", p)
@@ -41,7 +41,7 @@ func TestOverviewSeriesTwoDrainsInOneBucket(t *testing.T) {
 		t.Fatalf("cpu %v, want %v", *p.CPUPct, 5200.0/280)
 	}
 	// Without drains busy is 2·60 ÷ 280.
-	plain := overviewSeries(from, 24*time.Hour, nil, analytics.Weights(samples))[0]
+	plain := overviewSeries(from, 24*time.Hour, 5*time.Minute, nil, analytics.Weights(samples))[0]
 	if math.Abs(*plain.BusyRunners-120.0/280) > 1e-9 || math.Abs(*plain.CPUPct-*p.CPUPct) > 1e-9 {
 		t.Fatalf("plain bucket %+v", plain)
 	}

@@ -457,7 +457,11 @@ func (b *rateReading) observeFailure(now time.Time, failure *github.HTTPError) {
 		return
 	}
 	if failure.RetryAfter == "" && (failure.Remaining == nil || *failure.Remaining > 0 || !failure.Reset.After(now)) {
-		b.SecondaryFailures = min(b.SecondaryFailures+1, 5)
+		// Requests refused while one refusal is waited out were sent beside it:
+		// they are the same failure.
+		if b.SecondaryFailures == 0 || !b.RetryAt.After(now) {
+			b.SecondaryFailures = min(b.SecondaryFailures+1, 5)
+		}
 		backoff := min(15*time.Minute, time.Minute<<uint(b.SecondaryFailures-1))
 		retry = maxTime(retry, now.Add(backoff))
 	}
@@ -596,6 +600,16 @@ func (b githubBudget) fastPace(now time.Time) float64 {
 	return float64(count) / min(window, now.Sub(first)+time.Minute).Hours()
 }
 
+// fastUsed is how many requests the fast read made in the last hour.
+func (b githubBudget) fastUsed(now time.Time) (used int) {
+	for minute, n := range b.FastMinutes {
+		if time.Unix(minute, 0).Add(budgetWindow).After(now) {
+			used += n
+		}
+	}
+	return used
+}
+
 // queuePerRead is how many counted requests one fast read may make, so that
 // reads at intervalS stay within limit an hour. Runs with waiting jobs are
 // read first (queueCycle.run).
@@ -701,6 +715,11 @@ func (b *githubBudget) used(now time.Time) int {
 		count += n
 	}
 	return count
+}
+
+// requestsUsed is what b counts of its credential's caps; limit is the hourlyLimit.
+func (b *githubBudget) requestsUsed(now time.Time, cred pollCredential, limit int) *api.GitHubRequests {
+	return &api.GitHubRequests{Sync: b.used(now), SyncCap: limit, Queue: b.fastUsed(now), QueueCap: cred.queueLimit(limit)}
 }
 
 // pause is a pause of the poller: GitHub's (limitPause, at the

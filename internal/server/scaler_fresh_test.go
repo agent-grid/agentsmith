@@ -111,15 +111,15 @@ func TestScalerStartsOnItsOwnTimer(t *testing.T) {
 	}
 	l.wantSent()
 	l.pass(true)
-	l.wantSent("start 1", "start 2")
+	l.wantSent("start 1")
 	if d := l.auto()[0].SentAt.Sub(from); d < 2*time.Minute || d > 3*time.Minute+time.Second {
 		t.Errorf("sent after %s", d)
 	}
 }
 
 // The list still says queued, the job itself says otherwise: nothing starts,
-// nobody is asked again before a later read lists it again. A stop asks for no
-// job: it goes once the queue is read without it. In a dry run too.
+// nobody is asked again before a later read lists it again. A confirmed
+// completion also releases the long-wait hold.
 func TestScalerFalseWait(t *testing.T) {
 	for _, live := range []bool{true, false} {
 		l := waiting(t)
@@ -144,12 +144,9 @@ func TestScalerFalseWait(t *testing.T) {
 		for range 3 {
 			l.pass(true)
 		}
-		if n := l.asked() - before - (l.reads() - lists); n != 0 {
-			t.Errorf("live %v: %d requests for a job that starts nothing", live, n)
+		if n := l.asked() - before - (l.reads() - lists); n == 0 {
+			t.Errorf("live %v: no check of a job holding back a stop", live)
 		}
-		l.wantSent()
-		l.exec(`UPDATE jobs SET status = 'completed' WHERE id = ?`, id)
-		l.pass(true)
 		if live {
 			l.wantSent("deallocate 1")
 		} else if l.wantRows("stop 1"); len(l.az.calls()) != 0 {
@@ -209,10 +206,10 @@ func TestScalerJobsStale(t *testing.T) {
 			a, n := l.refusedRow("jobs_stale")
 			switch {
 			case c.ok && live:
-				l.wantSent("start 1", "start 2")
+				l.wantSent("start 1")
 			case c.ok:
-				l.wantRows("start 1", "start 2")
-			case n != 2 || a.Action != "start" || a.MachineID == "" || len(a.Demand) != 1 || a.WaitedS == nil || a.EndedAt == nil:
+				l.wantRows("start 1")
+			case n != 1 || a.Action != "start" || a.MachineID == "" || len(a.Demand) != 1 || a.WaitedS == nil || a.EndedAt == nil:
 				t.Errorf("%s, live %v: %d rows, %+v", c.age, live, n, a)
 			}
 			if !c.ok {
@@ -353,7 +350,7 @@ func TestScalerDryRunWithALogin(t *testing.T) {
 	f.minute()
 	f.job("queued", "", time.Hour)
 	f.minute()
-	f.wantRows("start 1", "start 2")
+	f.wantRows("start 1")
 	for _, a := range f.read().Actions {
 		if a.Detail != notCheckedAgain {
 			t.Errorf("%+v", a)
@@ -364,7 +361,8 @@ func TestScalerDryRunWithALogin(t *testing.T) {
 	f.exec(`UPDATE jobs SET synced_at = ?`, f.e.now().Unix())
 	f.queueRead(f.e.now())
 	f.e.srv.decideNow(t.Context())
-	f.wantRows("start 1 runners_stale", "start 2 runners_stale")
+	// Only the first machine had an assignment before the lists aged out.
+	f.wantRows("start 2 power_unknown", "start 1 runners_stale")
 }
 
 // Two old runs that GitHub lists as queued and that have no jobs (#646): they
@@ -453,9 +451,10 @@ func TestScalerTwoStopsAtOnce(t *testing.T) {
 				s.StopEnabled, s.MinOn = true, []api.ScalerMinOn{{Labels: []string{"linux"}, On: 1}}
 			})
 		},
-		"work_waits": func(l *liveFixture) { l.job("queued", "", time.Hour) },
+		"work_waits": func(l *liveFixture) { l.job("queued", "", 90*time.Second) },
 	} {
 		t.Run(want, func(t *testing.T) {
+			t.Parallel()
 			l, rows := lastTwo(t)
 			change(l)
 			twoAtOnce(l, rows, want)
@@ -604,7 +603,7 @@ func TestScalerJobWaitsAgain(t *testing.T) {
 	l.wantSent()
 	l.hub(func() { delete(l.gh.job, l.jobs) })
 	l.pass(true)
-	l.wantSent("start 1", "start 2")
+	l.wantSent("start 1")
 }
 
 // GitHub can't say whether the job still waits: nothing starts, the row says
@@ -624,7 +623,7 @@ func TestScalerJobUnreadable(t *testing.T) {
 		l.hub(func() { l.gh.noJobs = false })
 		l.pass(true)
 		if live {
-			l.wantSent("start 1", "start 2")
+			l.wantSent("start 1")
 		} else if rows := l.rows(); !slices.Contains(rows, "start 1") {
 			t.Errorf("rows %q", rows)
 		}
@@ -700,7 +699,7 @@ func TestScalerHeldRunIsNotJustReady(t *testing.T) {
 	if n := stops(); n != 0 {
 		t.Errorf("%d stops while the job may be handed out", n)
 	}
-	l.e.srv.scaler.said[l.jobs] = jobSaid{l.e.now(), jobHeld}
+	l.e.srv.scaler.said[l.jobs] = jobSaid{at: l.e.now(), state: jobHeld}
 	if n := stops(); n != 1 {
 		t.Errorf("%d stops with the run held back, want 1", n)
 	}
@@ -742,7 +741,7 @@ func TestScalerLiveWithALogin(t *testing.T) {
 	f.queueRead(f.e.now())
 	f.e.srv.decideNow(t.Context())
 	f.e.srv.Wait()
-	f.wantRows("start 1 github_login", "start 2 github_login")
+	f.wantRows("start 2 power_unknown", "start 1 github_login")
 }
 
 // The loop decides at its start, then once in every, and at once when the queue
@@ -775,6 +774,7 @@ func TestScalerDecideLoop(t *testing.T) {
 		done := make(chan struct{})
 		f.e.advance(time.Second)
 		go func() { defer close(done); srv.decideLoop(ctx) }()
+		defer func() { cancel(); <-done }() // also when a check stops the test
 		decided()
 		f.e.advance(time.Second)
 		if by == "read" {
@@ -831,7 +831,7 @@ func TestScalerWhileTheSyncIsPaused(t *testing.T) {
 	l.wantSent()
 	l.hub(func() { delete(l.gh.job, l.jobs) })
 	l.pass(true)
-	l.wantSent("start 1", "start 2")
+	l.wantSent("start 1")
 
 	// So long that nobody knows any more whom the runner groups allow.
 	l = idling(t)
@@ -904,7 +904,7 @@ func TestScalerJobTheReadDidNotReach(t *testing.T) {
 		}
 		if !stop {
 			l.pass(true)
-			l.wantSent("start 1", "start 2")
+			l.wantSent("start 1")
 		}
 	}
 }

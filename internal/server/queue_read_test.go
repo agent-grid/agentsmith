@@ -29,11 +29,14 @@ type queueHub struct {
 	runs      map[string][]*hubRun
 	ok, same  int      // answers with a body, and 304s
 	paths     []string // every request, path and query
+	etags     []string // the If-None-Match of each
 	fail      func(path string) bool
 	missing   func(path string) bool // answers 404
+	refuse    func(path string) bool // answers 403, too many requests
 	remaining int
 	reset     time.Time         // zero: no header
 	tick      func(path string) // on every request, before its answer
+	gate      func(path string) // on every request, before others are held up
 	morePages bool              // a list by status always has a next page
 	byCreated bool              // a list with created=from..to leaves out the runs outside it, as GitHub does
 }
@@ -43,16 +46,65 @@ type hubRun struct {
 	jobs []github.Job
 }
 
+// hubGate has every request take d on the server's clock. Job lists take it
+// together, wide at a time: one is answered once wide of them are open, or after
+// 3 s if no more come. So a server that asks for them one by one gets a clock
+// that shows it.
+type hubGate struct {
+	wide int
+	pass func() // moves the clock
+
+	mu   sync.Mutex
+	open int
+	full chan struct{}
+}
+
+func (g *hubGate) wait(path string) {
+	if !strings.HasSuffix(path, "/jobs") {
+		g.pass()
+		return
+	}
+	g.mu.Lock()
+	if g.open++; g.open == 1 {
+		g.full = make(chan struct{})
+	}
+	full := g.full
+	release := func() { g.open = 0; g.pass(); close(full) }
+	if g.open == g.wide {
+		release()
+	}
+	g.mu.Unlock()
+	select {
+	case <-full:
+	case <-time.After(3 * time.Second):
+		g.mu.Lock()
+		if g.full == full && g.open > 0 {
+			release()
+		}
+		g.mu.Unlock()
+	}
+}
+
 func (h *queueHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
+	gate := h.gate
+	h.mu.Unlock()
+	if gate != nil {
+		gate(r.URL.Path)
+	}
+	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.paths = append(h.paths, r.URL.Path+"?"+r.URL.RawQuery)
+	h.paths, h.etags = append(h.paths, r.URL.Path+"?"+r.URL.RawQuery), append(h.etags, r.Header.Get("If-None-Match"))
 	if h.tick != nil {
 		h.tick(h.paths[len(h.paths)-1])
 	}
 	w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(h.remaining))
 	if !h.reset.IsZero() {
 		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(h.reset.Unix(), 10))
+	}
+	if h.refuse != nil && h.refuse(r.URL.Path) {
+		http.Error(w, "You have exceeded a secondary rate limit", http.StatusForbidden)
+		return
 	}
 	if h.fail != nil && h.fail(r.URL.Path) {
 		http.Error(w, "down", http.StatusInternalServerError)
@@ -169,6 +221,20 @@ type queueEnv struct {
 	hub *queueHub
 	now time.Time
 	t0  time.Time
+	// clock guards now while requests are open: several move and read it.
+	clock sync.Mutex
+}
+
+// pass moves the clock on, for the hub's ticks.
+func (e *queueEnv) pass(d time.Duration) {
+	e.clock.Lock()
+	defer e.clock.Unlock()
+	e.now = e.now.Add(d)
+}
+
+// slow has every request take d, and up to four job lists take it together.
+func (e *queueEnv) slow(d time.Duration) {
+	e.hub.edit(func() { e.hub.gate = (&hubGate{wide: queueParallel, pass: func() { e.pass(d) }}).wait })
 }
 
 // queueTest is a server that watches repos on a queueHub, with a personal
@@ -184,10 +250,15 @@ func queueTest(t *testing.T, repos ...string) *queueEnv {
 func newQueueEnv(t *testing.T, repos ...string) *queueEnv {
 	t.Helper()
 	e := &queueEnv{T: t, s: jobTestServer(t, false), hub: &queueHub{runs: map[string][]*hubRun{}, remaining: 4200}, now: jobTestNow, t0: jobTestNow}
-	e.s.Now = func() time.Time { return e.now }
+	e.s.Now = func() time.Time {
+		e.clock.Lock()
+		defer e.clock.Unlock()
+		return e.now
+	}
 	fake := testutil.NewServer(t, e.hub)
 	t.Cleanup(fake.Close)
 	e.s.jobs.githubBase = fake.URL
+	e.s.jobs.wait = func(context.Context, time.Duration) {}
 	if err := e.s.Store.PutSetting(t.Context(), store.SettingWatchedRepos, repos); err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +306,7 @@ func (e *queueEnv) queue() queueNow {
 func (e *queueEnv) warned() []string {
 	e.Helper()
 	var out []string
-	if err := e.s.attentionQueue(e.Context(), e.now, e.status(), func(it mcp.AttentionItem) {
+	if err := e.s.attentionQueue(e.Context(), e.now, e.status(), nil, func(it mcp.AttentionItem) {
 		out = append(out, strings.Join(it.Subject.Labels, ","))
 	}); err != nil {
 		e.Fatal(err)
@@ -475,8 +546,8 @@ func TestQueueReadUnchangedCostsNothing(t *testing.T) {
 	}
 	e.read(130 * time.Second)
 	ok2, same2, _ := e.hub.counts()
-	// Two lists per repository and the jobs of both open runs.
-	if ok2 != ok || same2-same != 6 || e.fastCount() != counted {
+	// The lists of each repository and the jobs of both open runs.
+	if ok2 != ok || same2-same != 2*len(queueLists)+2 || e.fastCount() != counted {
 		t.Fatalf("second read: %d answers with a body, %d not modified, %d counted (was %d)", ok2-ok, same2-same, e.fastCount(), counted)
 	}
 	if q := e.queue(); len(q.Waiting) != 2 || !q.ReadAt.Equal(e.now) || q.Waiting[0].EarlierRead {
@@ -515,11 +586,12 @@ func TestSlowQueueReadsAreNeverStale(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.s.jobs.requestLimit = 1 << 20
-	const runs = 8 // with the two lists, 40 s at 4 s a request
+	const runs = 32 // with the lists, over 40 s at 4 s a request, four job lists at a time
 	for id := range int64(runs) {
 		e.hub.add("acme/web", id+1, e.t0.Add(time.Second), "queued", selfHosted, "queued")
 	}
-	e.hub.edit(func() { e.hub.paths, e.hub.tick = nil, func(string) { e.now = e.now.Add(4 * time.Second) } })
+	e.hub.edit(func() { e.hub.paths = nil })
+	e.slow(4 * time.Second)
 	start, longest := e.t0.Add(time.Minute), time.Duration(0)
 	for i := range 6 {
 		before := *e.status().Queue
@@ -585,7 +657,7 @@ func TestFastReadDuringAFullSync(t *testing.T) {
 	e.hub.edit(func() {
 		e.hub.paths = nil
 		e.hub.tick = func(path string) {
-			e.now = e.now.Add(2 * time.Second)
+			e.pass(2 * time.Second)
 			if !due && strings.Contains(path, "created=") {
 				due, e.s.jobs.queueStart = true, time.Now().Add(-time.Hour)
 			}
@@ -599,7 +671,7 @@ func TestFastReadDuringAFullSync(t *testing.T) {
 		}
 	}
 	gh := e.status()
-	if fast != 4 || !gh.LastSuccessAt.Equal(start) || gh.LastError != "" {
+	if fast != 2*len(queueLists) || !gh.LastSuccessAt.Equal(start) || gh.LastError != "" {
 		t.Fatalf("%d status listings, want one read of 2 repositories; %+v", fast, gh)
 	}
 	if want := start.Add(2 * time.Second); !gh.Queue.ReadAt.Equal(want) || gh.Queue.Failed {
@@ -621,7 +693,7 @@ func (e *queueEnv) slowFull(start time.Time, on func(path string)) {
 	due := false
 	e.hub.edit(func() {
 		e.hub.tick = func(path string) {
-			e.now = e.now.Add(time.Second)
+			e.pass(time.Second)
 			switch {
 			case !due && strings.Contains(path, "created="):
 				due, e.s.jobs.queueStart = true, time.Now().Add(-time.Hour)
@@ -652,7 +724,7 @@ func TestCutReadInAFullSyncConfirmsNothing(t *testing.T) {
 			run.run.Status, run.run.Conclusion, run.run.Updated = "completed", "cancelled", e.now
 			run.jobs[0].Status, run.jobs[0].Conclusion = "completed", "cancelled"
 		}
-		e.now = e.now.Add(14 * time.Second) // the two listings use up the read's time
+		e.now = e.now.Add(14 * time.Second) // the listings use up the read's time
 	})
 	q := e.queue()
 	if !cut || !q.ReadAt.After(start) || q.Stale || len(q.Ready) != 1 {
@@ -697,7 +769,7 @@ func TestFailedReadInAFullSyncHidesNoJob(t *testing.T) {
 			}
 			reached++
 			failed = failed || reached == 1+queueFailedRuns
-			return reached > 1 && reached <= 1+queueFailedRuns
+			return reached <= 1+queueFailedRuns && !strings.HasSuffix(path, "/runs/4/jobs") // run 4 comes first
 		}
 	})
 	e.slowFull(start, func(string) {})
@@ -725,6 +797,8 @@ func TestFailedReadInAFullSyncHidesNoJob(t *testing.T) {
 }
 
 // On-demand VMs, like the scaler, are wanted only for jobs the last read saw.
+// An idle runner without an agent takes one of those, never the job of an
+// earlier read, which may have started; that one stays in the count (#594).
 func TestBurstWantsOnlyJobsTheReadSaw(t *testing.T) {
 	e := queueTest(t, "acme/web")
 	b := burstDryRun()
@@ -742,14 +816,33 @@ func TestBurstWantsOnlyJobsTheReadSaw(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := ov.Burst; got.Wanted+got.Unserved != wanted || (got.EarlierRead != nil) != earlier || len(got.Groups) != 1 || got.Groups[0].Waiting != 2 || got.Groups[0].Overdue != 2 {
+		if got := ov.Burst; got.Wanted-got.Kept+got.Unserved != wanted || (got.EarlierRead != nil) != earlier || earlier && got.EarlierRead.Jobs != 1 || len(got.Groups) != 1 || got.Groups[0].Waiting != 2 || got.Groups[0].Overdue != 2 {
 			t.Fatalf("burst %+v, want %d called for", got, wanted)
 		}
 	}
+	idle := func(on bool) {
+		t.Helper()
+		if err := e.s.Store.PutState(t.Context(), runnerPollStatusKey+"acme/web", runnerPollStatus{CheckedAt: e.now}); err != nil {
+			t.Fatal(err)
+		}
+		query := `DELETE FROM gh_runners WHERE id = 301`
+		if on {
+			query = `INSERT INTO gh_runners (repo, id, name, os, status, busy, labels_json, seen_at)
+				VALUES ('acme/web', 301, 'vm-301', 'Linux', 'online', 0, '["self-hosted","linux","big"]', ` + strconv.FormatInt(e.now.Unix(), 10) + `)`
+		}
+		if _, err := e.s.Store.DB.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
 	want(2, false)
+	idle(true)
+	want(1, false)
+	idle(false)
 	e.hub.edit(func() { e.hub.fail = func(path string) bool { return strings.HasSuffix(path, "/runs/2/jobs") } })
 	e.read(2 * time.Minute)
 	want(1, true)
+	idle(true)
+	want(0, true)
 }
 
 // A sync on request without "full" is the fast read only while the full sync is
@@ -1075,7 +1168,7 @@ func TestSyncNowIsTheFastRead(t *testing.T) {
 		t.Fatalf("without a body: %d, pending %q, full %v", code, e.s.jobs.retry.pending(), e.s.jobs.retry.wantsFull())
 	}
 	e.read(time.Minute)
-	if fast, full := listings(); fast != 2 || full != 0 || e.s.jobs.retry.pending() != "" {
+	if fast, full := listings(); fast != len(queueLists) || full != 0 || e.s.jobs.retry.pending() != "" {
 		t.Fatalf("the read it started: %d status listings, %d full ones", fast, full)
 	}
 	// Within the 30 s: neither kind starts.
@@ -1168,7 +1261,7 @@ func TestQueueReadRequestsPerHour(t *testing.T) {
 			base, _, _ := e.hub.counts()
 			hour, lists, most, longest := 0, 0, 0, time.Duration(0)
 			// Each request takes 300 ms on the server's clock.
-			e.hub.edit(func() { e.hub.tick = func(string) { e.now = e.now.Add(300 * time.Millisecond) } })
+			e.hub.edit(func() { e.hub.tick = func(string) { e.pass(300 * time.Millisecond) } })
 			step := time.Duration(tc.intervalS) * time.Second
 			for at := step; at <= time.Hour+15*time.Minute; at += step {
 				for len(events) > 0 && events[0].at <= at {

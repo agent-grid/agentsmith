@@ -16,14 +16,14 @@
 //     input's name, a chart's data-chart-key, a View data table's key, an
 //     InfoTip's key, or a button's accessible name.
 // Matching uses only that key, never position: after the refresh the element
-// with the same key gets focus. If no single element has it, focus moves to
-// the nearest heading (the section's h2, else the page's h1; pageHead
-// always renders an h1).
+// with the same key gets focus. If a link disappears from a pinned tip,
+// focus returns to its button. Otherwise the fallback is the nearest
+// heading (the section's h2, else the page's h1).
 //
 // Also kept: open "View data" tables (data-disclosure-key) with their scroll
 // offset, a focused chart's cursor, and a pinned InfoTip (data-tip-key).
-// Restore order: tables, focus, then the pinned tip. Hover-opened tips are
-// never restored.
+// Reopen tables and the pinned tip before restoring focus. Hover-opened
+// tips are never restored.
 import { closeInfoTips, openInfoTip } from './infotip.js';
 
 const FOCUSABLE = 'a[href], button, input, select, textarea, [tabindex]';
@@ -79,7 +79,9 @@ export function snapshot(root) {
       : { key: keyOf(a), cursor: a.cursorIndex, heading: headingOf(a) };
   }
   const t = openInfoTip();
-  if (t && t.pinned && root.contains(t.wrap) && t.wrap.dataset.tipKey) st.tip = t.wrap.dataset.tipKey;
+  if (t && t.pinned && root.contains(t.wrap) && t.wrap.dataset.tipKey) {
+    st.tip = { key: t.wrap.dataset.tipKey, focused: t.wrap.contains(a), scroll: t.wrap.querySelector('.tip-list')?.scrollTop };
+  }
   closeInfoTips();
   return st;
 }
@@ -90,17 +92,22 @@ export function restore(root, st) {
     const box = one(root, 'data-disclosure-key', tb.key);
     if (box && box.show) { box.show(); box.scrollTop = tb.scroll; }
   }
+  const tip = st.tip && one(root, 'data-tip-key', st.tip.key);
+  tip?.reopen(true);
+  const list = tip?.querySelector('.tip-list');
+  if (list) list.scrollTop = st.tip.scroll ?? 0;
   if (st.focus) {
-    const el = st.focus.key ? findKey(root, st.focus.key) : null;
+    // Several tips can link to All machines, and a machine can change lists.
+    const scope = st.tip?.focused ? tip : root;
+    const el = scope && st.focus.key ? findKey(scope, st.focus.key) : null;
     if (el) {
       el.focus({ preventScroll: true });
+      if (list?.contains(el)) el.scrollIntoView({ block: 'nearest' });
       if (typeof st.focus.cursor === 'number' && el.showPoint) el.showPoint(st.focus.cursor);
+    } else if (tip && st.tip.focused) {
+      tip.querySelector('.infotip-btn').focus({ preventScroll: true });
     } else {
       focusHeading(root, st.focus.heading);
     }
-  }
-  if (st.tip) {
-    const w = one(root, 'data-tip-key', st.tip);
-    if (w && w.reopen) w.reopen(true);
   }
 }

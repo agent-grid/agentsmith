@@ -358,6 +358,12 @@ func newTokenSource(cfg Config) *tokenSource {
 	return &tokenSource{cfg: c, key: c.budgetKey()}
 }
 
+// usableNow is usable for a caller that does not hold mu.
+func (t *tokenSource) usableNow(now time.Time) bool {
+	_, _, ok := t.current(now)
+	return ok
+}
+
 // current is the token to use at now, if there is one.
 func (t *tokenSource) current(now time.Time) (token string, version int64, ok bool) {
 	t.mu.Lock()
@@ -422,6 +428,11 @@ func (t *tokenSource) succeeded(now time.Time, tok installationToken) {
 func (t *tokenSource) failed(now time.Time, code string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.failLocked(now, code)
+}
+
+// failLocked is failed for a caller that holds mu.
+func (t *tokenSource) failLocked(now time.Time, code string) {
 	if t.failure == "" {
 		t.since = now
 	}
@@ -468,9 +479,9 @@ func (t *tokenSource) checked(repos string) {
 // repositories, and the login may.
 func (t *tokenSource) notInstalled(now time.Time) {
 	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.cur, t.failures = installationToken{}, 0
-	t.mu.Unlock()
-	t.failed(now, api.TokenErrNotInstalled)
+	t.failLocked(now, api.TokenErrNotInstalled)
 }
 
 // drop forgets the token of version, which GitHub refused, and makes a new one
@@ -483,7 +494,10 @@ func (t *tokenSource) drop(version int64, now time.Time) (dropped, fresh bool) {
 		return false, false
 	}
 	t.cur, t.renewAt = installationToken{}, now
-	return true, now.Sub(t.obtained) < time.Minute
+	if fresh = now.Sub(t.obtained) < time.Minute; fresh {
+		t.failLocked(now, api.TokenErrRefused)
+	}
+	return true, fresh
 }
 
 // retryNow lets the next cycle try again at once (a manual retry).
@@ -672,8 +686,14 @@ func (s *Server) tokenLoop(ctx context.Context) {
 // appTokenAuth is the github.Auth for the App token.
 type appTokenAuth struct{ s *Server }
 
-func (a appTokenAuth) Token(context.Context) (string, any, error) {
+func (a appTokenAuth) Token(ctx context.Context) (string, any, error) {
 	token, version, ok := a.s.tokens.current(a.s.Now())
+	if !ok {
+		// A request sent beside this one may have been refused, and be renewing
+		// it: renewAppToken waits for that.
+		a.s.renewAppToken(ctx)
+		token, version, ok = a.s.tokens.current(a.s.Now())
+	}
 	if !ok {
 		return "", nil, errAppTokenDown
 	}
@@ -691,9 +711,10 @@ func (a appTokenAuth) Unauthorized(ctx context.Context, v any) error {
 	now := a.s.Now().UTC()
 	switch dropped, fresh := t.drop(used, now); {
 	case dropped && fresh:
-		t.failed(now, api.TokenErrRefused)
 		a.s.Log.Warn("GitHub App token could not be renewed", "reason", api.TokenErrRefused)
-	case dropped:
+	case dropped, !t.usableNow(now):
+		// Not dropped here: a request sent beside this one was refused first and
+		// is renewing it. renewAppToken waits for that, and does no second one.
 		a.s.renewAppToken(ctx)
 	}
 	if _, _, ok := t.current(a.s.Now()); !ok {

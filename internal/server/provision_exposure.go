@@ -112,10 +112,6 @@ func (s *Server) repoExposures(ctx context.Context) ([]api.RepoExposure, error) 
 	if err != nil || len(repos) == 0 {
 		return out, err
 	}
-	facts, err := s.Store.ProvisionFacts(ctx)
-	if err != nil {
-		return out, err
-	}
 	now := s.Now()
 	for _, repo := range repos {
 		var st exposureState
@@ -140,7 +136,13 @@ func (s *Server) repoExposures(ctx context.Context) ([]api.RepoExposure, error) 
 			return out, err
 		}
 		for _, m := range machines {
-			e.Machines = append(e.Machines, api.ExposureMachine{ID: m.ID, Name: m.DisplayName, Draining: facts[m.ID].Draining})
+			// Not the intent alone: undrained on the machine itself, it takes
+			// jobs again, so it has to be offered (#683).
+			md, _, err := drainView(ctx, s.Store, m.ID, m.Current(now), now)
+			if err != nil {
+				return out, err
+			}
+			e.Machines = append(e.Machines, api.ExposureMachine{ID: m.ID, Name: m.DisplayName, Draining: drainHolds(md)})
 		}
 		out = append(out, e)
 	}

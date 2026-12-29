@@ -72,7 +72,7 @@ type QueuedNow struct {
 	EarlierRead *api.EarlierRead
 }
 
-// QueuedSummary counts the jobs queued now (created since from), every one,
+// QueuedSummary counts the jobs queued now (created or let go since from), every one,
 // not a page of them. repo and workflow filter when set.
 // repos, when set, is the project filter (canonical names): only their
 // queued jobs count, like the rows (SPEC §7.1).
@@ -83,8 +83,8 @@ func (s *Store) QueuedSummary(ctx context.Context, from time.Time, repo, workflo
 	if err != nil || fresh.lastSuccess.IsZero() {
 		return out, err
 	}
-	where := `status='queued' AND conclusion<>'skipped' AND created_at>=? AND ` + fresh.known("jobs")
-	args := []any{Unix(from)}
+	where := `status='queued' AND conclusion<>'skipped' AND ` + openSince("", from) + ` AND ` + fresh.known("jobs")
+	var args []any
 	if repo != "" {
 		where += ` AND repo=?`
 		args = append(args, strings.ToLower(repo))

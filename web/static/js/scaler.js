@@ -72,6 +72,7 @@ const TO_DO = {
   scaler_history: 'The server\'s log says why. Try again later.',
   scaler_azure: `Fix that Azure setting ${SET}. The certificate and key are described in docs/azure-power.md.`,
   scaler_azure_id: `Give it its Azure resource id ${SET}.`,
+  scaler_guard: 'Whoever keeps the shutdown times moving on has to repair that. When it is waiting for a renewal, try again in about 20 minutes. See docs/azure-power.md.',
   scaler_azure_read: 'Check in Azure that the role is assigned on that machine and that the certificate is still valid, then try again.',
 };
 // refusalWords is the server's reason for a refusal with what to do about it.
@@ -91,7 +92,10 @@ const REASON = {
   queue_not_read: 'not every waiting job is known',
   runners_stale: 'GitHub\'s list of runners is too old',
   offers_unknown: 'can\'t read what it offers, so it is left alone',
+  wake_labels: 'the requested labels cannot start this machine',
+  route_covered: 'a matching runner is free or starting',
   held: 'held by a label',
+  hands_off: 'the owner has not authorized this machine',
   reserved: 'kept for one kind of work',
   draining: 'being taken out of service',
   busy_unknown: 'can\'t read whether it is idle',
@@ -113,18 +117,29 @@ const REASON = {
   last_on: 'the last one on for its jobs',
   // The server's last check before it sends (internal/server/scaler_act.go).
   switched_off: 'switched off',
+  no_hold: 'nobody holds new jobs back from it',
   azure_unreadable: 'Azure can\'t be read',
   tag_missing: 'the machine lacks the tag in Azure',
   power_changed: 'its power state changed meanwhile',
+  // The machine's own shutdown time in Azure (internal/server/scaler_guard.go).
+  guard_unreadable: 'its shutdown time in Azure can\'t be read',
+  guard_off: 'it has no shutdown time in Azure, or that is turned off',
+  guard_wrong: 'its shutdown time in Azure is not a daily one in UTC for this machine',
+  guard_short: 'too little time is left until Azure shuts it down',
+  guard_waiting: 'waiting to see its shutdown time in Azure renewed once, which takes up to about 20 minutes',
+  guard_stale: 'its shutdown time in Azure was not renewed in the last 40 minutes',
   github_login: 'GitHub is read with a personal login',
   github_unreadable: 'GitHub can\'t be read',
-  job_gone: 'the job no longer waits',
+  too_much_to_read: 'making room would need too many reads at GitHub first',
+  job_gone: 'no job needs this start any more: none still waits, or another start covers it',
   job_not_checked: 'its jobs could not be checked in time; a later decision goes on',
   server_error: 'the server failed; its log says more',
 };
 export const reasonWords = code => REASON[code] || code;
 // The detail of queue_not_read is the server's words for why, made for the end of a sentence.
-const reasonWith = (code, detail) => reasonWords(code) + (code === 'queue_not_read' && detail ? `: ${detail}` : '');
+// That of guard_unreadable is Azure's code.
+const DETAIL = { queue_not_read: detail => detail, guard_unreadable: detail => ERROR[detail] || detail };
+const reasonWith = (code, detail) => reasonWords(code) + (DETAIL[code] && detail ? `: ${DETAIL[code](detail)}` : '');
 
 // How a row ended, when that says it all.
 const ENDED = { on: 'Came on', done: 'Done', off: 'Went off', gone: 'The VM no longer exists' };
@@ -132,9 +147,10 @@ const STAGE = { sent: 'Sent', starting: 'Starting', stopping: 'Stopping', confir
 // ERROR is the last error of a row in words: the server's own two, and
 // Azure's as internal/azurepower names them. Another is shown as it is.
 const ERROR = {
-  no_effect: 'it had no effect', fell_back: 'Azure turned it off again', turned_off: 'it was on and then turned off, perhaps by a person',
+  owner_confirmed_failed: 'the owner confirmed failure', check_expired: 'the last check expired',
+  no_effect: 'it had no effect', listener_missing: 'two checks at least a minute apart found no runner for the job', operation_failed: 'Azure accepted it and then did not finish it', fell_back: 'Azure turned it off again', turned_off: 'it was on and then turned off, perhaps by a person',
   credential: 'Azure refuses the sign-in', forbidden: 'Azure does not allow it', not_found: 'Azure does not know the VM',
-  rate_limited: 'Azure asks to wait', conflict: 'Azure is doing something else with the VM', unavailable: 'Azure gave no clear answer', invalid: 'Azure refuses the request',
+  rate_limited: 'Azure asks to wait', conflict: 'Azure is doing something else with the VM', locked: 'a read-only lock in Azure is on the VM', unavailable: 'Azure gave no clear answer', invalid: 'Azure refuses the request',
 };
 const why = code => ERROR[code] || reasonWords(code);
 
@@ -148,6 +164,10 @@ export function actionResult(a) {
   // Not sent again, and a stop given up because the machine got work: the reason is in error.
   if (a.ended === 'dropped') return a.error ? `Not sent: ${why(a.error)}` : 'Not sent again';
   if (a.ended === 'work') return a.error ? `Not stopped: ${why(a.error)}` : 'Not stopped: it worked again';
+  if (a.ended === 'on' && a.error === 'listeners_short') return 'Came on without a runner for every job';
+  // The machine left the list, or the mode was turned off before every job had
+  // a runner: no success.
+  if (a.ended === 'done' && a.kind === 'auto' && a.action === 'start') return 'Closed, not known whether a runner came back for every job';
   if (a.ended) return ENDED[a.ended] || a.ended;
   if (a.kind === 'dry_run') return 'Dry run';
   return STAGE[a.stage] || a.stage || 'Decided';
@@ -157,7 +177,15 @@ export function actionResult(a) {
 // at the decision; null before the first read and while the mode is off.
 export const listAge = st => (st.queue_read_at ? `GitHub's list read ${clockOrStamp(st.queue_read_at)}${typeof st.queue_age_s === 'number' ? `, ${fmtDur(st.queue_age_s)} old` : ''}` : null);
 
-const time = t => (t ? clockOrStamp(t) : na());
+// time formats a timestamp for the actions table. Every part (date, clock,
+// zone) stays unbroken while wrapping at spaces, so dated and long offset
+// zones fit inside the Settings column without overflowing.
+function time(t) {
+  if (!t) return na();
+  const s = clockOrStamp(t), i = s.indexOf(', '), rest = i < 0 ? s : s.slice(i + 2), j = rest.indexOf(' ');
+  const clock = j < 0 ? rest : [h('span', { class: 'nowrap' }, rest.slice(0, j)), ' ', h('span', { class: 'nowrap' }, rest.slice(j + 1))];
+  return h('span', { class: 'scaler-time' }, ...(i < 0 ? [] : [h('span', { class: 'scaler-day' }, s.slice(0, i + 1)), ' ']), ...(Array.isArray(clock) ? clock : [clock]));
+}
 
 // details is the folded part. st: null while the state is not known. names:
 // machine id → name, as far as the card has seen them. age: a sentence on how
@@ -186,7 +214,7 @@ function details(set, st, limit, names, since, age) {
     { label: '$ an hour', num: true, cell: m => (typeof m.usd_per_hour === 'number' ? usd(m.usd_per_hour) : na()) },
   ], st.machines, { rowKey: m => `scaler-machine:${m.machine_id}`, cls: 'burst-vms' })
     : h('p', { class: 'small muted', 'data-scope': 'scaler-machines-none' }, !set.machines.length ? 'No machines are listed.'
-      : `${set.machines.length} listed. ${set.mode === 'off' ? 'Nothing looks at them while this is off, so their state is not known here.' : 'Their state is not known yet.'}`);
+      : `${set.machines.length} listed. ${set.mode === 'off' ? 'No decision is made about them while this is off, so their state is not known here.' : 'Their state is not known yet.'}`);
   const actions = st && st.actions.length ? ui.table([
     { label: 'Machine', cell: a => names[a.machine_id] || na() },
     { label: 'Action', cell: a => (a.action === 'stop' ? 'Stop' : 'Start') },
@@ -195,7 +223,7 @@ function details(set, st, limit, names, since, age) {
     { label: 'Sent', num: true, cell: a => time(a.sent_at) },
     { label: 'Confirmed', num: true, cell: a => time(a.confirmed_at) },
     { label: 'Result', cell: actionResult },
-  ], st.actions.slice(0, 10), { rowKey: a => `scaler-action:${a.id}`, cls: 'burst-vms' }) : h('p', { class: 'small muted' }, st ? 'None yet.' : 'Not known.');
+  ], st.actions.slice(0, 10), { rowKey: a => `scaler-action:${a.id}`, cls: 'burst-vms scaler-actions' }) : h('p', { class: 'small muted' }, st ? 'None yet.' : 'Not known.');
   const held = known && Array.isArray(st.refusals) ? st.refusals.slice(0, 10) : [];
   const hold = set.hold_labels.length ? h('span', { class: 'cap-labels' }, set.hold_labels.map(l => h('span', { class: 'chip' }, l))) : h('span', { class: 'small muted' }, 'None.');
   // stat-sub lays the figures out in a row; ca-list is what lets a table stack

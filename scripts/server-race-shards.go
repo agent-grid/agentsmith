@@ -1,6 +1,7 @@
 //go:build ignore
 
-// server-race-shards builds an exact-name Go test filter from a race-enabled list.
+// server-race-shards builds exact-name Go test filters from a race-enabled list:
+// one line for each of the lane's processes.
 package main
 
 import (
@@ -18,7 +19,23 @@ import (
 	"strings"
 )
 
-var laneNames = []string{"first", "rest", "third"}
+var laneNames = []string{"first", "rest", "third", "fourth", "fifth", "sixth"}
+
+// Each lane runs its server tests in this many processes side by side.
+const laneProcesses = 2
+
+// What each lane's job does besides its server tests, in milliseconds, from
+// CI runs. All start with a setup of about 30 s. The first also has the Go
+// checks. The second has the release snapshot (about 45 s more) and the third
+// the lane script's own tests (about 85 s more), but few runs need them, so
+// neither counts. The fourth has the other packages' race tests, which take
+// about 120 s; Go takes some of them from its cache.
+var allowancesMS = []int{70_000, 30_000, 30_000, 150_000, 30_000, 30_000}
+
+// What a test without a weight counts for. About 92% of the measured tests take
+// no longer.
+// The timing report names new tests that take longer (race-test-timings.go).
+const unmeasuredMS = 3_000
 
 // sharedPerfServer builds its database once per test process. Keep its users
 // together and budget one cold initialization, rather than splitting that cost
@@ -41,7 +58,7 @@ type weightedTests struct {
 
 func main() {
 	if len(os.Args) != 3 {
-		fmt.Fprintln(os.Stderr, "usage: server-race-shards WEIGHTS first|rest|third")
+		fmt.Fprintln(os.Stderr, "usage: server-race-shards WEIGHTS first|rest|third|fourth|fifth|sixth")
 		os.Exit(2)
 	}
 	if err := printPattern(os.Stdin, os.Args[1], os.Args[2]); err != nil {
@@ -77,21 +94,24 @@ func printPattern(input io.Reader, weightsPath, lane string) error {
 		if name != lane {
 			continue
 		}
-		if len(shards[i].names) == 0 {
-			fmt.Println("^$")
-			return nil
+		for _, shard := range shards[i*laneProcesses:][:laneProcesses] {
+			if len(shard.names) == 0 {
+				fmt.Println("^$")
+				continue
+			}
+			names := shard.names
+			sort.Strings(names)
+			for j, test := range names {
+				names[j] = regexp.QuoteMeta(test)
+			}
+			fmt.Printf("^(%s)$\n", strings.Join(names, "|"))
 		}
-		names := shards[i].names
-		sort.Strings(names)
-		for j, test := range names {
-			names[j] = regexp.QuoteMeta(test)
-		}
-		fmt.Printf("^(%s)$\n", strings.Join(names, "|"))
 		return nil
 	}
 	return fmt.Errorf("unknown server race lane %q", lane)
 }
 
+// partition returns one shard per process, each lane's side by side.
 func partition(input io.Reader, weights map[string]int) ([]weightedTests, error) {
 	var known []weightedTests
 	var unknown []string
@@ -109,8 +129,10 @@ func partition(input io.Reader, weights map[string]int) ([]weightedTests, error)
 			// pays the setup, so replace its measured elapsed time.
 			if len(sharedPerf.names) == 0 {
 				sharedPerf.weight = sharedPerfSetupMS
+			} else if weight, ok := weights[name]; ok {
+				sharedPerf.weight += weight
 			} else {
-				sharedPerf.weight += weights[name]
+				sharedPerf.weight += unmeasuredMS
 			}
 			sharedPerf.names = append(sharedPerf.names, name)
 		} else if weight, ok := weights[name]; ok {
@@ -134,12 +156,21 @@ func partition(input io.Reader, weights map[string]int) ([]weightedTests, error)
 		}
 		return known[i].names[0] < known[j].names[0]
 	})
-	// Reserve measured incremental work before assigning server tests.
-	// The first lane also has the Go checks and the other packages' race tests,
-	// the second the release snapshot, the third this planner's own tests. The
-	// allowances estimate what each job takes besides its server shard with
-	// nothing cached, from the CI runs for #599. Values are milliseconds.
-	shards := []weightedTests{{weight: 170_000}, {weight: 40_000}, {weight: 55_000}}
+	// Reserve each job's other work before assigning server tests. Both of a
+	// lane's processes start after it.
+	shards := make([]weightedTests, len(laneNames)*laneProcesses)
+	for i := range shards {
+		shards[i].weight = allowancesMS[i/laneProcesses]
+	}
+	// Place the tests without a weight first, by a stable hash, so that the
+	// measured ones even out what these are likely to take.
+	for _, name := range unknown {
+		hash := fnv.New32a()
+		_, _ = hash.Write([]byte(name))
+		i := int(hash.Sum32() % uint32(len(shards)))
+		shards[i].names = append(shards[i].names, name)
+		shards[i].weight += unmeasuredMS
+	}
 	for _, tests := range known {
 		best := 0
 		for i := 1; i < len(shards); i++ {
@@ -149,12 +180,6 @@ func partition(input io.Reader, weights map[string]int) ([]weightedTests, error)
 		}
 		shards[best].names = append(shards[best].names, tests.names...)
 		shards[best].weight += tests.weight
-	}
-	for _, name := range unknown {
-		hash := fnv.New32a()
-		_, _ = hash.Write([]byte(name))
-		i := int(hash.Sum32() % uint32(len(shards)))
-		shards[i].names = append(shards[i].names, name)
 	}
 	return shards, nil
 }

@@ -259,7 +259,8 @@ flowchart LR
 
 | Data | Kept for | Removed by |
 |---|---|---|
-| `samples` | 7 days | hourly janitor; heartbeats drop older samples |
+| `samples`, `queue_samples` | 7 days | hourly cleanup saves runner and waiting counts before deleting the readings |
+| `runner_hours`, `queue_hours` | 90 days including the raw week | hourly cleanup |
 | `sessions` | 14 days | janitor (expired), logout, `server passwd`, `server init --force` |
 | `join_tokens` | until expired or used up | janitor |
 | `runs`, `jobs`, `repos` | forever (no cleanup in the code) | |
@@ -429,7 +430,7 @@ flowchart TB
 - With a [GitHub App token source](github-app.md) the App's installation has a budget and a cap of its own, `github_app_requests_per_hour` (default 4,000), and none of a user login's limits. Its token is renewed 5 minutes before it expires; when that fails the login takes over once it has expired, with a warning.
 - A run whose jobs sync failed is retried later, with growing back-off.
 - Older re-runs can be missed outside the rolling listing window.
-- Status (`last_success_at`, `next_retry_at`, `last_error`, `rate_remaining`) is shown on Overview.
+- Status (`last_success_at`, `next_retry_at`, `last_error`, `rate_remaining`) is shown on Overview. So are the requests that AgentSmith's syncs and queue reads made in the last hour, next to their caps (`requests_used`). If a login's limit runs low and these are small, look at what else uses that login: other tools, or a separate provision token of the same person.
 
 **When something goes offline**
 
@@ -593,6 +594,6 @@ flowchart LR
 | `runners_ok: false` | when `ps` fails | also when more than 128 runners or the heartbeat would exceed 256 KiB |
 | Revoke | agent gets 401 and stops sending | agent keeps sampling and supervising managed runners and skips the POST; it resumes only when `agent.json` brings a new token, machine id or server URL |
 | Logs redaction | a redactor masks tokens | only the server logger uses `internal/redact`; the agent logs short messages and error text with `log.Print`, and no token is passed to it |
-| Retention | raw samples 7 days | samples 7 days; runs, jobs, repos and machine rows are never cleaned up; logs are never rotated |
+| Retention | raw samples 7 days, hourly runner and waiting counts 90 days | hourly cleanup keeps these windows. Runs, jobs, repos and machine rows are never cleaned up. Logs are never rotated |
 | Constant-time comparisons | "Constant-time comparisons" | no `crypto/subtle`; session, join and agent tokens are matched by SHA-256 hash lookup in SQLite, and the password by bcrypt |
 | Version drift and agent upgrade | §5.4 and §9.1: protocol window, 426 `upgrade_required`, `agentsmith upgrade`, in-place installer upgrade | built (#77); the four live canary tests have not been run yet; see [Version drift](#4-multiple-machines) |

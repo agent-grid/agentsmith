@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -61,8 +62,71 @@ func TestSharedPerfSetupIsChargedOnlyOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := shards[1]; !slices.Equal(got.names, sharedPerfUsers) || got.weight != empty[1].weight+sharedPerfSetupMS+23_000 {
-		t.Fatalf("expected the fixture group on the least-loaded lane, got %+v", shards)
+	lightest := 0
+	for i := range empty {
+		if empty[i].weight < empty[lightest].weight {
+			lightest = i
+		}
+	}
+	if got := shards[lightest]; !slices.Equal(got.names, sharedPerfUsers) || got.weight != empty[lightest].weight+sharedPerfSetupMS+23_000 {
+		t.Fatalf("expected the fixture group on the least-loaded process, got %+v", shards)
+	}
+}
+
+// In the shared group too, a user without a weight is not free. Only the first
+// one pays for the setup.
+func TestUnmeasuredSharedPerfUsersCount(t *testing.T) {
+	weights := map[string]int{sharedPerfUsers[1]: 10_000}
+	shards, err := partition(strings.NewReader(strings.Join(sharedPerfUsers, "\n")), weights)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := sharedPerfSetupMS + 10_000 + (len(sharedPerfUsers)-2)*unmeasuredMS
+	for i, shard := range shards {
+		if len(shard.names) != 0 {
+			if got := shard.weight - allowancesMS[i/laneProcesses]; got != want {
+				t.Fatalf("the shared group counts %d ms, want %d", got, want)
+			}
+			return
+		}
+	}
+	t.Fatal("the shared group was not placed")
+}
+
+// A test without a weight counts for unmeasuredMS where its hash puts it, and
+// the measured tests even that out.
+func TestUnmeasuredTestsAreBalanced(t *testing.T) {
+	var names []string
+	weights := make(map[string]int)
+	for i := range 40 {
+		names = append(names, fmt.Sprintf("TestNew%d", i))
+	}
+	for i := range 2000 {
+		name := fmt.Sprintf("TestMeasured%d", i)
+		names, weights[name] = append(names, name), 1_000
+	}
+	shards, err := partition(strings.NewReader(strings.Join(names, "\n")), weights)
+	if err != nil {
+		t.Fatal(err)
+	}
+	placed, least, most := 0, shards[0].weight, shards[0].weight
+	for i, shard := range shards {
+		want := allowancesMS[i/laneProcesses]
+		for _, name := range shard.names {
+			if weight, ok := weights[name]; ok {
+				want += weight
+			} else {
+				want += unmeasuredMS
+			}
+		}
+		if shard.weight != want {
+			t.Errorf("process %d counts %d ms for tests of %d ms", i, shard.weight, want)
+		}
+		placed += len(shard.names)
+		least, most = min(least, shard.weight), max(most, shard.weight)
+	}
+	if placed != len(names) || most-least > 1_000 {
+		t.Fatalf("placed %d of %d tests; processes take %d to %d ms", placed, len(names), least, most)
 	}
 }
 

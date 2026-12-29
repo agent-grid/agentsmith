@@ -299,7 +299,8 @@ func validReportState(s string) bool {
 // one undone on the machine itself (api.DrainOverridden, as drainView decides
 // it: the agent's report for the current rev says serving by a local undrain).
 // Every count of machines and runners goes by this, never by the intent alone
-// (#678). What the scaler, routing and the drain limits read is the intent.
+// (#678), and so does the waiting picture the pages show (#682). What the scaler,
+// burst, routing, runner orders and the drain limits read is the intent.
 const drainHoldsSQL = `(m.drain_desired = 'drain' AND NOT (COALESCE(m.drain_reported_rev = m.drain_rev, 0) AND COALESCE(m.drain_reported_state, '') = '` + api.ReportServing + `' AND m.drain_reported_flags & 1 <> 0))`
 
 // reportFits: the report's state fits the instruction (SPEC.md §5.1).
@@ -839,11 +840,12 @@ type RevokeOptions struct {
 // interval ends and one audit row is written. Samples stay until the janitor
 // ages them out. Revoke never stops a runner and is never limited.
 func (s *Store) Revoke(ctx context.Context, id string, now time.Time, opts RevokeOptions) error {
-	tx, err := s.DB.BeginTx(ctx, nil)
+	write, err := s.beginCheckpoint(ctx)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer write.close()
+	tx := write.tx
 	d, err := liveDrainTx(ctx, tx, id)
 	if err != nil {
 		return err
@@ -886,7 +888,10 @@ func (s *Store) Revoke(ctx context.Context, id string, now time.Time, opts Revok
 	if err := audit(ctx, tx, now, actor, ActionRevoke, id, auditDetail{Forced: opts.Force, State: state, Rev: d.Rev, Name: d.Name, IP: opts.IP}); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := write.voidHistory(ctx, actor, id, "", now); err != nil {
+		return err
+	}
+	return write.commit(ctx)
 }
 
 // ---------------------------------------------------------------------------
@@ -1030,8 +1035,18 @@ type DrainInterval struct {
 
 // DrainIntervals returns every drain interval that overlaps [from, to).
 func (s *Store) DrainIntervals(ctx context.Context, from, to time.Time) ([]DrainInterval, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT machine_id, requested_at, ended_at FROM drains
-		WHERE requested_at < ? AND (ended_at IS NULL OR ended_at > ?) ORDER BY machine_id, requested_at`, Unix(to), Unix(from))
+	return drainIntervals(ctx, s.DB, from, to, "")
+}
+
+func drainIntervals(ctx context.Context, db queryer, from, to time.Time, machine string) ([]DrainInterval, error) {
+	q := `SELECT machine_id, requested_at, ended_at FROM drains
+		WHERE requested_at < ? AND (ended_at IS NULL OR ended_at > ?)`
+	args := []any{Unix(to), Unix(from)}
+	if machine != "" {
+		q += " AND machine_id = ?"
+		args = append(args, machine)
+	}
+	rows, err := db.QueryContext(ctx, q+" ORDER BY machine_id, requested_at", args...)
 	if err != nil {
 		return nil, err
 	}

@@ -22,7 +22,7 @@ table.t td.trend-td { padding-top: 4px; padding-bottom: 4px; }
 .spark.trend .cursor { fill: var(--as-text-muted); pointer-events: none; }
 .spark.trend:focus-visible { outline: none; box-shadow: var(--as-focus); border-radius: 2px; }
 .spark-tip {
-  position: fixed; z-index: 60; pointer-events: none; white-space: nowrap;
+  position: fixed; z-index: 60; pointer-events: none; width: max-content; max-width: calc(100vw - 16px);
   background: var(--as-surface); color: var(--as-text); border: 1px solid var(--as-border-strong);
   border-radius: var(--as-radius-sm); box-shadow: 0 4px 14px rgb(0 0 0 / 0.16);
   padding: 4px 8px; font-family: var(--as-font-mono); font-size: 11.5px; font-variant-numeric: tabular-nums;
