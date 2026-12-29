@@ -17,7 +17,8 @@ name: Deploy build
 #
 # There is no manual trigger, so every run is a push to main. Re-run a failed or
 # expired one. Both copies use one label; two jobs that run at the same time are
-# on different machines as long as each machine registers one such runner.
+# on different machines as long as each machine registers one such runner. So
+# never register a second agentsmith-light runner on a machine.
 
 on:
   push:
@@ -36,7 +37,7 @@ jobs:
         copy: [1, 2]
     runs-on:
       group: agentsmith-ci
-      labels: [agentsmith-linux]
+      labels: [agentsmith-light]
     timeout-minutes: 20
     permissions:
       contents: read

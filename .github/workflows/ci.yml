@@ -24,10 +24,12 @@ name: CI
 #   Not required yet.
 # - test: the required check for policy and the six heavy jobs.
 #
-# Every job names a runner label, so a runner can be drained by its label.
-# All jobs use agentsmith-linux, the label that on-demand machines are started
-# for: a job with a label that no machine is started for would wait until GitHub
-# gives up. Keep Go concurrency at three on shared Linux hosts.
+# Every job names a runner label, so a runner can be drained by its label. The
+# race lanes use agentsmith-linux and the light jobs (policy, ui, test) use
+# agentsmith-light: a second runner on the same machines, so a run needs a
+# machine for each race lane only. On-demand machines are started for both
+# labels: a job with a label that no machine is started for would wait until
+# GitHub gives up. Keep Go concurrency at three on shared Linux hosts.
 
 on:
   pull_request:
@@ -646,7 +648,7 @@ jobs:
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on:
       group: agentsmith-ci
-      labels: [agentsmith-linux]
+      labels: [agentsmith-light]
     timeout-minutes: 2
     steps:
       - *resource_start
@@ -689,7 +691,7 @@ jobs:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
       group: agentsmith-ci
-      labels: [agentsmith-linux]
+      labels: [agentsmith-light]
     timeout-minutes: 10
     steps:
       - *resource_start
@@ -724,7 +726,7 @@ jobs:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
       group: agentsmith-ci
-      labels: [agentsmith-linux]
+      labels: [agentsmith-light]
     timeout-minutes: 8
     env:
       UI_DIR: ui-${{ github.run_id }}-${{ github.run_attempt }}
