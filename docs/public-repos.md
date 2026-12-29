@@ -245,7 +245,7 @@ steps:
 A job that holds a write token must not run where another job has run: a persistent runner can keep what that job left behind. So give each release job a new VM that is deleted afterwards. AgentSmith does it like this:
 
 - **A runner group for releases only.** It allows public repositories, but only this one, and its **workflow access** is limited to `release.yml` at `refs/heads/main`. This is the enforced barrier: a pull request that names the group gets no runner.
-- **No standing runner.** An operator starts one VM for each job with [`release_vm.py`](../scripts/release-vm/release_vm.py). It registers a just-in-time runner, which takes one job, and deletes the VM. The group must be empty before that, and the script cancels the run if a runner that is not ours appears or takes the job.
+- **No standing runner.** An operator starts one VM for each job with [`release_vm.py`](../scripts/release-vm/release_vm.py). It registers a just-in-time runner, which takes one job, and deletes the VM. The group must be empty before that, and the script cancels the run if a runner that is not ours appears or took one of its jobs.
 - **Two jobs, two VMs.** The tests run with a read-only token. Only the publishing job has `contents: write`.
 - **Proof before publishing.** The files go to a draft. The job checks their Go version, commit, version, checksums and known vulnerabilities. No workflow makes the draft public: an operator does, after checking that both jobs ran on our own runners, that the files are the proven ones, and that the tag on GitHub is still the one that was built.
 

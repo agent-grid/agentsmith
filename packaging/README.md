@@ -50,7 +50,7 @@ The order matters. A tag push runs the `release.yml` of the *tagged* commit, and
    gh api orgs/ORG/actions/runner-groups/GROUP_ID/runners --jq .total_count      # 0
    ```
 
-   Whoever may register runners in the organization could add one with our labels. So `VM run` reads the group again while the job waits, and refuses unless it is empty. It registers our runner and checks that it is alone. As soon as the job starts, it compares the runner's name and id with ours. If another runner is in the group or has the job, it cancels the run at once and says so. **If another runner had a job, treat all that the job could read as exposed, and stop: no second try before that is cleared up.** If it says that the run is not cancelled, run the command that it prints.
+   Whoever may register runners in the organization could add one with our labels. So `VM run` reads the group again while the job waits, and goes on only when it is empty. It registers our runner and checks that it is alone, until the job has ended. As soon as the job starts, it compares the runner's name and id with ours. It also looks at the run's other job. If another runner is in the group or had a job, it cancels the run at once and says so. Nothing looks between the two commands, so start `run publish` right after `run build`: it finds out what happened in between. Give each command once per run: a job that has had a runner looks to a second one like a job that was taken. **If another runner had a job, treat all that the job could read as exposed, and stop: no second try before that is cleared up.** If it says that the run is not cancelled, run the command that it prints.
 
 2. **Trial**, before there is a tag:
 
@@ -78,14 +78,14 @@ The order matters. A tag push runs the `release.yml` of the *tagged* commit, and
    ```
 
    Tag and push in one line, so that a failed tag pushes nothing, such as one left from an earlier try.
-5. **Build the release as a draft.** Start the second VM only once the test job has passed; the script refuses before that. `publish` here only uploads: nothing becomes public in this step.
+5. **Build the release as a draft.** Start the second VM only once the test job has passed; the script refuses before that. `publish` here only uploads: nothing becomes public in this step. `NUMBER` is the one that `run build` printed: "the job test runs on NAME, runner NUMBER". With a wrong one the run is cancelled.
 
    ```sh
    gh workflow enable release.yml
    gh workflow run release.yml --ref main -f release_tag='<new version>' -f release_commit='<sha>' -f publish=true
    gh run list --workflow release.yml --limit 1
    TOKEN | VM run build --run RUN_ID
-   TOKEN | VM run publish --run RUN_ID
+   TOKEN | VM run publish --run RUN_ID --tested-by NUMBER
    gh workflow disable release.yml
    ```
 
@@ -112,12 +112,12 @@ The order matters. A tag push runs the `release.yml` of the *tagged* commit, and
    It refuses unless the files are exactly those that the job proved and the draft holds. It reads the tag from GitHub once more: when that is no longer the released commit, it deletes the draft. `releases/latest` (the README's one-line install) moves only to the highest version, and never to a pre-release such as `v0.2.0-rc.1`.
 
 7. **After.** `VM status` exits 0. If not, `VM sweep`, and `TOKEN | VM sweep --registrations` after a killed run.
-8. Check the exact tag you cut, not "latest" (which skips pre-releases). Download it as above, verify it, and install from it on a scratch machine through a local server:
+8. Check the exact tag you cut, not "latest" (which skips pre-releases). Download it as in step 6, to a new `proven` directory, verify it, and install from it on a scratch machine through a local server:
 
    ```sh
-   (cd dist && sha256sum -c --ignore-missing checksums.txt)   # shasum -a 256 on macOS
-   python3 -m http.server 8000 --bind localhost --directory dist &
-   AGENTSMITH_BASE_URL=http://localhost:8000 AGENTSMITH_INSTALL_DIR="$(mktemp -d)" sh dist/install.sh
+   (cd proven && sha256sum -c --ignore-missing checksums.txt)   # shasum -a 256 on macOS
+   python3 -m http.server 8000 --bind localhost --directory proven &
+   AGENTSMITH_BASE_URL=http://localhost:8000 AGENTSMITH_INSTALL_DIR="$(mktemp -d)" sh proven/install.sh
    ```
 
    Once the repository is public, the direct path works too:
@@ -142,7 +142,7 @@ goreleaser release --snapshot --clean    # output in dist/
 
 | Command | What it does |
 |---|---|
-| `run build --run ID`, `run publish --run ID` | One VM for the job that waits in that run. Deletes it, prints the VM-minutes used, and exits 0 only if the job succeeded and everything is gone. A disk that is left without our tag is named, for you to delete by hand. Don't leave the terminal paused with Ctrl-S: that can hold up the deletion. |
+| `run build --run ID`, `run publish --run ID --tested-by NUMBER` | One VM for the job that waits in that run. Deletes it, prints the VM-minutes used, and exits 0 only if the job succeeded and everything is gone. A disk that is left without our tag is named, for you to delete by hand. Don't leave the terminal paused with Ctrl-S: that can hold up the deletion. |
 | `run --upgrade --run ID --checksums SHA256` | The upgrade test. No runner, no secret on the VM. |
 | `run --probe` | Sends a harmless marker the way the registration is sent, and reports where the VM can still find it. Run it after every change to the script or the Azure setup, and look for the marker in the activity log and the deployment history yourself. |
 | `sweep` | Deletes what is past its end time, for when `run` was killed. `--all` takes running VMs too, `--registrations` also removes runners without a VM from GitHub. |

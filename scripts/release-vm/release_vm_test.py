@@ -63,6 +63,8 @@ case "$0" in
 esac
 """
 
+PUBLISH = ("run", "publish", "--run", str(RUN), "--tested-by", "39")
+
 
 def vm_name(role="build"):
     return f"release-{role}-0123456789ab"
@@ -86,6 +88,7 @@ class Cloud:
         self.join = {}  # runners of others that register at the same time as ours
         self.taker = None  # (name, id) of another runner that takes the job
         self.joins_later = {}  # and once the VM is there
+        self.joins_during = {}  # and while our runner has the job
         self.latest_runner = "v" + release_vm.RUNNER_VERSION
         self.other_runs = []
         self.test_job = {"name": "test", "status": "queued", "conclusion": None, "runner_name": ""}
@@ -226,6 +229,8 @@ class Cloud:
         if self.polls == 2 and not self.joins_later:
             name, number = self.taker or (vm, self.runners.get(vm))
             job.update(status="in_progress", runner_name=name, runner_id=number)
+        if self.polls == 3:
+            self.runners.update(self.joins_during)
         if self.polls == 5:
             job.update(status="completed", conclusion=self.conclusion)
             self.runners.pop(vm, None)
@@ -372,9 +377,12 @@ class ScriptTest(unittest.TestCase):
         patched = [body for method, path, _, body in self.cloud.log if method == "PATCH"]
         self.assertEqual([sorted(b["tags"]) for b in patched], [[release_vm.EXPIRES_TAG, release_vm.VM_TAG]])
 
+    def tested(self, name=vm_name(), number=39):
+        self.cloud.test_job.update(status="completed", conclusion="success", runner_name=name, runner_id=number)
+
     def test_publish(self):
-        self.cloud.test_job.update(status="completed", conclusion="success")
-        code, output = self.script("run", "publish", "--run", str(RUN))
+        self.tested()
+        code, output = self.script(*PUBLISH)
         self.assertEqual(code, 0, output)
         self.assertEqual(self.cloud.labels, ["agentsmith-release-publish"])
         self.assertEmpty()
@@ -382,12 +390,18 @@ class ScriptTest(unittest.TestCase):
     def test_publish_waits_for_the_tests(self):
         for conclusion in (None, "failure", "cancelled"):
             self.cloud.test_job.update(conclusion=conclusion)
-            code, output = self.script("run", "publish", "--run", str(RUN))
+            code, output = self.script(*PUBLISH)
             self.assertEqual((code, self.cloud.runners), (1, {}), output)
             self.assertIn("has not passed", output)
 
-    def assertStopped(self, *text, cancelled=True):
-        code, output = self.run_build()
+    def test_publish_needs_the_number_of_the_tester(self):
+        for arguments in (PUBLISH[:-2], ("run", "build", "--run", str(RUN), "--tested-by", "39"), ("run", "--probe", "--tested-by", "39")):
+            code, output = self.script(*arguments)
+            self.assertEqual((code, self.cloud.log), (1, []), output)
+            self.assertIn("--tested-by", output)
+
+    def assertStopped(self, *text, cancelled=True, arguments=("run", "build", "--run", str(RUN))):
+        code, output = self.script(*arguments)
         self.assertEqual(code, 1, output)
         for t in text:
             self.assertIn(t, output)
@@ -396,15 +410,89 @@ class ScriptTest(unittest.TestCase):
             calls = [line for line in f if "/gh " in line]
         self.assertEqual([line.rstrip().endswith(f"-X POST /repos/{REPO}/actions/runs/{RUN}/cancel") for line in calls], [True] * cancelled, output)
         self.assertEmpty()
-        self.assertFalse([n for n in self.cloud.runners if release_vm.NAME.fullmatch(n)])
+        self.assertFalse([n for n, i in self.cloud.runners.items() if release_vm.NAME.fullmatch(n) and i != 9])
+
+    def assertStoppedBefore(self, *text, **more):
+        """Nothing was made, neither a VM nor a registration."""
+        self.use(self.cloud)
+        self.cloud.log.clear()
+        if os.path.exists(self.dir + "/arguments"):
+            os.remove(self.dir + "/arguments")
+        self.assertStopped(*text, **more)
+        self.assertFalse([entry for entry in self.cloud.log if entry[0] != "GET"])
 
     def test_group_must_be_empty(self):
         for name in ("someone-else", vm_name()):
             with self.subTest(name):
                 self.cloud.runners = {name: 9}
-                code, output = self.run_build()
-                self.assertEqual((code, self.cloud.runners), (1, {name: 9}), output)
-                self.assertFalse([entry for entry in self.cloud.log if entry[0] != "GET"])
+                self.assertStoppedBefore("the runner group is not empty")
+                self.assertEqual(self.cloud.runners, {name: 9})
+
+    def test_our_own_vm_is_at_work(self):
+        """A second `run` by mistake must not cancel the run."""
+        ours = vm_name("publish")
+        self.cloud.add("Microsoft.Compute/virtualMachines", ours, {release_vm.VM_TAG: ours})
+        self.cloud.runners = {ours: 40}
+        for taken in (False, True):
+            if taken:
+                self.cloud.release_job.update(status="in_progress", runner_name=ours, runner_id=40)
+            code, output = self.run_build()
+            self.assertEqual((code, self.cloud.runners), (1, {ours: 40}), output)
+            self.assertIn("VM of ours", output)
+            self.assertNotIn("cancel", output)
+
+    def test_another_runner_joins_during_the_job(self):
+        self.cloud.joins_during = {"someone-else": 9}
+        self.assertStopped("another runner is in the runner group", "asked GitHub to cancel run 7")
+
+    def test_another_runner_has_the_next_job(self):
+        class Next(Cloud):
+            def advance(self):
+                super().advance()
+                if self.polls == 5:
+                    self.release_job.update(status="in_progress", runner_name="someone-else", runner_id=9)
+
+        self.use(Next())
+        self.assertStopped("ANOTHER RUNNER TOOK THE JOB release: 'someone-else', runner 9")
+
+    def test_another_runner_had_a_job_before(self):
+        self.tested()
+        self.cloud.release_job.update(status="in_progress", runner_name="someone-else", runner_id=9)
+        for status, runners in (("in_progress", {"someone-else": 9}), ("in_progress", {}), ("completed", {})):
+            with self.subTest(status=status, runners=runners):
+                self.cloud.release_job.update(status=status)
+                self.cloud.runners = runners
+                self.assertStoppedBefore("ANOTHER RUNNER TOOK THE JOB release", arguments=PUBLISH)
+
+    def test_another_runner_had_the_test_job(self):
+        self.tested("someone-else", 9)
+        self.assertStoppedBefore("ANOTHER RUNNER TOOK THE JOB test")
+        for name, number in (("someone-else", 9), ("someone-else", 39), (vm_name(), 9), (vm_name("publish"), 39), (vm_name(), None), (None, None)):
+            with self.subTest(name=name, number=number):
+                self.tested(name, number)
+                self.assertStoppedBefore("ANOTHER RUNNER TOOK THE JOB test", arguments=PUBLISH)
+
+    def test_the_run_has_ended(self):
+        class Ended(Cloud):
+            def github(self, method, path, body):
+                status, answer = super().github(method, path, body)
+                return status, dict(answer, status="completed") if path.endswith(f"/runs/{RUN}") else answer
+
+        self.use(Ended())
+        self.assertStoppedBefore("that run has ended", cancelled=False)
+
+    def test_the_runner_id_comes_late(self):
+        class Late(Cloud):
+            def advance(self):
+                super().advance()
+                if self.polls == 2:
+                    self.test_job["runner_id"] = None
+                if self.polls == 3:
+                    self.test_job["runner_id"] = self.runners[self.test_job["runner_name"]]
+
+        self.use(Late())
+        code, output = self.run_build()
+        self.assertEqual(code, 0, output)
 
     def test_another_runner_takes_the_job(self):
         self.cloud.taker = ("someone-else", 9)
@@ -736,7 +824,7 @@ class ScriptTest(unittest.TestCase):
         self.refused("this one repository")
         self.cloud.group_repos.pop()
         self.cloud.runners["build-1"] = 1
-        self.refused("not made here")
+        self.refused("somebody else")
 
     def test_refuses_an_old_runner(self):
         self.cloud.latest_runner = "v999.0.0"
