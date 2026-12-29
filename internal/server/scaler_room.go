@@ -112,20 +112,26 @@ func (s *Server) readRuledOut(ctx context.Context, client *github.Client, id str
 	if len(github.ListsBeforeStop)*len(repos) > ruledOutReads {
 		return errRuledOutReads
 	}
+	more, err := s.readStopJobs(ctx, limitedClient(client, ruledOutReads, errRuledOutReads), repos, ruledOutReads)
+	maps.Copy(jobs, more)
+	return err
+}
+
+// limitedClient is client for most requests, with all its copies together. After
+// those every request fails with err.
+func limitedClient(client *github.Client, most int64, err error) *github.Client {
 	var asked atomic.Int64
 	limited, before := *client, client.BeforeRequest
 	limited.BeforeRequest = func(ctx context.Context, path string) error {
-		if asked.Add(1) > ruledOutReads {
-			return errRuledOutReads
+		if asked.Add(1) > most {
+			return err
 		}
 		if before == nil {
 			return nil
 		}
 		return before(ctx, path)
 	}
-	more, err := s.readStopJobs(ctx, &limited, repos, ruledOutReads)
-	maps.Copy(jobs, more)
-	return err
+	return &limited
 }
 
 // A cap stop has one waiting job, unlike a normal stop. Its ID is evidence

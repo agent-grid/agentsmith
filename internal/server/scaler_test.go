@@ -44,6 +44,7 @@ type scalerFixture struct {
 	noAccess bool
 	// managed: AgentSmith registered them, and the agents report this label.
 	managed string
+	also    []string // read and allowed by their group besides acme/web
 }
 
 const secondID = 201
@@ -176,7 +177,7 @@ func (f *scalerFixture) sync() {
 	}
 	// Both reads reach the same lists and runs at the same instant. Write
 	// that result once; the full-read flag also clears NeverSynced.
-	if err := f.e.st.SaveQueueLists(ctx, now, true, []string{"acme/web"}, nil); err != nil {
+	if err := f.e.st.SaveQueueLists(ctx, now, true, append([]string{"acme/web"}, f.also...), nil); err != nil {
 		f.t.Fatal(err)
 	}
 	f.exec(`UPDATE runs SET jobs_read_at = ? WHERE jobs_synced_updated_at = updated_at`, now.Unix())
@@ -245,7 +246,7 @@ func (f *scalerFixture) groups(at time.Time) {
 		}
 		return
 	}
-	g := store.RunnerGroup{ID: 7, Name: "ci", Repos: []string{"acme/web"}, Members: map[int64][]string{}, Names: map[int64]string{}, States: map[int64]store.RunnerState{}}
+	g := store.RunnerGroup{ID: 7, Name: "ci", Repos: append([]string{"acme/web"}, f.also...), Members: map[int64][]string{}, Names: map[int64]string{}, States: map[int64]store.RunnerState{}}
 	if f.noAccess {
 		g.Repos = []string{}
 	}

@@ -3,12 +3,22 @@ package scaler
 import (
 	"slices"
 	"strings"
+	"time"
 )
 
 // StopHoldLabel is the only label that a runner has while its machine is held
 // before a stop (SPEC.md §3.10 "The hold before a stop"). GitHub compares
 // labels without case. No workflow may ask for it.
 const StopHoldLabel = "stop-hold"
+
+// StopHoldWait is how long every whole read has to show the runners without job
+// labels before their machine may be stopped. GitHub may have offered one a job
+// just before the labels went. Measured, on repository runners on Linux, and not
+// documented by GitHub: a job was offered about 3, 78 and 154 s after it was
+// created, and in every case seen GitHub gave it up after 225 to 226 s. That
+// leaves 74 s to see its end, enough for reads a minute apart. 240 s would have
+// left 14 s.
+const StopHoldWait = 300 * time.Second
 
 // The phases of a hold as programs outside see them (MCP scaler_holds). A
 // closed hold is not shown.

@@ -41,12 +41,12 @@ type scalerState struct {
 	base      context.Context // of the server's life, for actions
 	acting    map[string]bool // machines that a goroutine works on
 	refused   map[refusedKey]refusedTry
-	missing   map[int64]missingVM                          // by row: Azure says that it has no such VM
-	checking  func(locked bool)                            // for tests: before sendMu is taken, and right before the row is written
-	written   func()                                       // for tests: the row is written, and Azure is asked next
-	confirmed func()                                       // for tests: the password for a change of the costs was right
-	holdOf    func(context.Context, string) (int64, error) // openHold, but for tests
-	sendMu    sync.Mutex                                   // from the last check to the row, one at a time
+	missing   map[int64]missingVM                             // by row: Azure says that it has no such VM
+	checking  func(locked bool)                               // for tests: before sendMu is taken, and right before the row is written
+	written   func()                                          // for tests: the row is written, and Azure is asked next
+	confirmed func()                                          // for tests: the password for a change of the costs was right
+	holdOf    func(context.Context, string) (stopHold, error) // openHold, but for tests
+	sendMu    sync.Mutex                                      // from the last check to the row, one at a time
 	listsMu   sync.Mutex
 	lists     map[string]*sharedList // the last fresh read, by scope
 	listMax   time.Duration          // scalerSendAge, but for tests
@@ -61,6 +61,7 @@ type scalerState struct {
 	guard     guardState
 	watch     guardWatch
 	decided   atomic.Int64 // when the last decision was made that had read all it needs, 0 for none
+	holds     holdState
 }
 
 func (s *Server) initScaler() {
@@ -71,6 +72,7 @@ func (s *Server) initScaler() {
 	s.scaler.jobReads = make(chan struct{}, 4)
 	s.scaler.listMax, s.scaler.every, s.scaler.readTime = scalerSendAge, scalerEvery, scalerReadTime
 	s.scaler.said, s.scaler.wake = map[int64]jobSaid{}, make(chan struct{}, 1)
+	s.scaler.holds.watch, s.scaler.holds.want, s.scaler.holds.refused = map[int64]*holdWatch{}, map[string]time.Time{}, map[string]holdRefused{}
 	s.mux.HandleFunc("GET /api/ui/scaler", s.requireSession(s.handleScaler))
 }
 
@@ -285,6 +287,9 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 	}
 	if in.StopsHeld == "" && !in.Incomplete { // stops are held while the jobs are stale too
 		s.scaler.decided.Store(now.Unix())
+		if err := s.dropHolds(ctx, now, d); err != nil {
+			s.Log.Warn("holds that no stop needs could not be let go", "err", err)
+		}
 	}
 	if d.Stale != last.Stale {
 		s.Log.Info("scaler", "stale", d.Stale)

@@ -81,10 +81,11 @@ func (s *Server) finishStopCheck(slow bool) {
 	}
 }
 
-// Limit all simultaneous stop checks together. Each worker owns a client
-// (Remaining changes after each response) but uses the same request budget.
-// Wait for every worker even on error. Runner reads must come strictly last.
-func (s *Server) stopBatch(ctx context.Context, client *github.Client, count int, read func(context.Context, *github.Client, int) error) error {
+// Limit all simultaneous stop checks together, by slots. Each worker owns a
+// client (Remaining changes after each response) but uses the same request
+// budget. Wait for every worker even on error. Runner reads must come strictly
+// last.
+func stopBatch(ctx context.Context, slots chan struct{}, client *github.Client, count int, read func(context.Context, *github.Client, int) error) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	var wg sync.WaitGroup
@@ -93,10 +94,10 @@ func (s *Server) stopBatch(ctx context.Context, client *github.Client, count int
 		case <-ctx.Done():
 			wg.Wait()
 			return context.Cause(ctx)
-		case s.scaler.jobReads <- struct{}{}:
+		case slots <- struct{}{}:
 		}
 		wg.Go(func() {
-			defer func() { <-s.scaler.jobReads }()
+			defer func() { <-slots }()
 			own := *client
 			if ctx.Err() == nil {
 				if err := read(ctx, &own, i); err != nil {
@@ -137,7 +138,7 @@ func (s *Server) jobsBeforeStop(ctx context.Context, client *github.Client, id s
 // not enough.
 func (s *Server) readStopJobs(ctx context.Context, client *github.Client, repos []string, most int) (stopJobs, error) {
 	listed := make([][]github.Run, len(repos))
-	err := s.stopBatch(ctx, client, len(repos), func(ctx context.Context, c *github.Client, i int) error {
+	err := stopBatch(ctx, s.scaler.jobReads, client, len(repos), func(ctx context.Context, c *github.Client, i int) error {
 		runs, err := c.RunsBeforeStop(ctx, repos[i])
 		listed[i] = runs
 		return err
@@ -162,7 +163,7 @@ func (s *Server) readStopJobs(ctx context.Context, client *github.Client, repos 
 		return nil, errRuledOutReads
 	}
 	at := s.Now()
-	err = s.stopBatch(ctx, client, len(work), func(ctx context.Context, c *github.Client, i int) error {
+	err = stopBatch(ctx, s.scaler.jobReads, client, len(work), func(ctx context.Context, c *github.Client, i int) error {
 		w := &work[i]
 		jobs, err := c.JobsBeforeStop(ctx, w.repo, w.run.ID)
 		if err == nil && store.RunWithoutJobs(w.run, jobs, at) {

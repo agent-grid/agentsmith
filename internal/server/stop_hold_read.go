@@ -1,0 +1,314 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/github"
+	"github.com/agent-grid/agentsmith/internal/scaler"
+	"github.com/agent-grid/agentsmith/internal/store"
+)
+
+// What a hold before a stop is judged by (SPEC.md §3.10 "The hold before a
+// stop"): GitHub's runner lists, the repositories that may use the runners, and
+// every job there that could still reach one, or ended without a runner since.
+
+const (
+	// holdReads is the most requests of one read. Without a limit a long queue
+	// would use up what the other reads need.
+	holdReads = 300
+	// holdSlack is how far GitHub's clock may be from ours: what happened so long
+	// before a hold was asked for counts as since.
+	holdSlack = time.Minute
+)
+
+// holdWhy is why a machine is not held yet, or no longer. As an error it is why
+// a read is not whole.
+type holdWhy struct{ Why, Detail string }
+
+func (w holdWhy) Error() string { return strings.TrimSpace(w.Why + " " + w.Detail) }
+
+// heldMachine is a machine with a hold that is not over, or one that is to be
+// held now: then ID is 0, and the read has yet to say its runners' labels.
+type heldMachine struct {
+	store.ScalerHold
+	agent []routeRunner // what its agent reports
+}
+
+// holdRun is a run with every job of it, as one read saw them.
+type holdRun struct {
+	github.Run
+	jobs []github.Job
+}
+
+// holdRead is one read, for all held machines together. What GitHub did not give
+// whole is in failed, by scope, group or repository, and proves nothing.
+type holdRead struct {
+	began, jobsBegan, ended time.Time
+
+	runners map[string][]runnerNow       // by scope
+	access  map[string][]string          // by group: the repositories that may use it
+	runs    map[string]map[int64]holdRun // by repository
+	failed  map[string]holdWhy
+}
+
+// isRunner: a is l as its machine's agent reports it.
+func isRunner(l scaler.Listener, a routeRunner) bool {
+	return strings.EqualFold(l.Scope, a.scope) && (l.ID != 0 && l.ID == a.githubID || (l.ID == 0 || a.githubID == 0) && strings.EqualFold(l.Name, a.name))
+}
+
+// runner is l as GitHub lists it: by its id or, without one, by a name that only
+// one runner there has.
+func (r *holdRead) runner(l scaler.Listener) (found runnerNow, ok bool) {
+	for _, n := range r.runners[strings.ToLower(l.Scope)] {
+		if l.ID != 0 && n.id == l.ID {
+			return n, true
+		}
+		if l.ID == 0 && strings.EqualFold(n.name, l.Name) {
+			if ok {
+				return runnerNow{}, false
+			}
+			found, ok = n, true
+		}
+	}
+	return found, ok
+}
+
+// group is the runner group of an organization's runner, "" when nobody says it:
+// GitHub's list need not, and then the last full sync does.
+func (m heldMachine) group(r *holdRead, l scaler.Listener) string {
+	if n, _ := r.runner(l); n.group != 0 {
+		return runnerGroupKey(strings.ToLower(l.Scope), n.group)
+	}
+	for _, a := range m.agent {
+		if isRunner(l, a) {
+			return a.group
+		}
+	}
+	return ""
+}
+
+// access is which repositories may use l, nil when that is not known.
+func (m heldMachine) access(r *holdRead, l scaler.Listener) []string {
+	if scope := strings.ToLower(l.Scope); strings.Contains(scope, "/") {
+		return []string{scope}
+	}
+	return r.access[m.group(r, l)]
+}
+
+// holdBatch reads keys, several at a time. What fails is noted and does not keep
+// the others from being read.
+type holdBatch func(keys []string, read func(ctx context.Context, c *github.Client, i int) error)
+
+// readHolds reads for all machines at once, so that five holds cost what one
+// does. before is each repository as the last read saw it: a run that was open
+// then and is on no list any more is looked up by its id, and so is a job, for
+// it may have ended without ever having had a runner.
+func (s *Server) readHolds(ctx context.Context, client *github.Client, parallel int, machines []heldMachine, before map[string]map[int64]holdRun) *holdRead {
+	client = limitedClient(client, holdReads, holdWhy{refusedTooMuch, ""})
+	r := &holdRead{began: s.Now(), runners: map[string][]runnerNow{}, access: map[string][]string{}, runs: map[string]map[int64]holdRun{}, failed: map[string]holdWhy{}}
+	slots := make(chan struct{}, parallel)
+	each := func(keys []string, read func(context.Context, *github.Client, int) error) {
+		errs := slices.Repeat([]error{context.Canceled}, len(keys)) // until it was read
+		_ = stopBatch(ctx, slots, client, len(keys), func(ctx context.Context, c *github.Client, i int) error {
+			errs[i] = read(ctx, c, i)
+			return nil
+		})
+		for i, err := range errs {
+			if err != nil {
+				why := holdWhy{holdReadFailed, keys[i]}
+				errors.As(err, &why)
+				r.failed[keys[i]] = why
+				s.Log.Warn("GitHub could not be read whole for a hold", "of", keys[i], "err", err)
+			}
+		}
+	}
+
+	scopes, groups, used := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, m := range machines {
+		for _, l := range m.Roster {
+			scopes[strings.ToLower(l.Scope)] = true
+		}
+	}
+	delete(scopes, "") // nobody knows where that one is registered
+	keys := slices.Sorted(maps.Keys(scopes))
+	lists := make([]*sharedList, len(keys))
+	each(keys, func(ctx context.Context, c *github.Client, i int) error {
+		lists[i] = s.sharedList(c, keys[i], r.began, true) // decisions go by it too
+		select {
+		case <-lists[i].done:
+			return lists[i].err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	for i, scope := range keys {
+		if _, failed := r.failed[scope]; !failed {
+			r.runners[scope] = lists[i].runners
+		}
+	}
+
+	// To let a machine go its labels say enough.
+	machines = slices.DeleteFunc(slices.Clone(machines), func(m heldMachine) bool { return m.Phase == store.HoldRelease })
+	from := r.began
+	for _, m := range machines {
+		if m.Since.Before(from) {
+			from = m.Since
+		}
+		for _, l := range m.Roster {
+			if g := m.group(r, l); g != "" && !strings.Contains(l.Scope, "/") {
+				groups[g] = true
+			}
+		}
+	}
+	r.readGroups(slices.Sorted(maps.Keys(groups)), each)
+
+	r.jobsBegan = s.Now()
+	for _, m := range machines {
+		for _, l := range m.Roster {
+			for _, repo := range m.access(r, l) {
+				used[repo] = true
+			}
+		}
+	}
+	repos := slices.Sorted(maps.Keys(used))
+	from = from.Add(-holdSlack).Truncate(time.Minute) // the same for a hold's life, so that its list can come from the cache
+	listed := make([][]github.Run, len(repos))
+	each(repos, func(ctx context.Context, c *github.Client, i int) (err error) {
+		listed[i], err = runsForHold(ctx, c, repos[i], from, before[repos[i]])
+		return err
+	})
+	var work []holdRun
+	keys = nil
+	for i, repo := range repos {
+		if _, failed := r.failed[repo]; failed {
+			continue
+		}
+		r.runs[repo] = map[int64]holdRun{}
+		for _, run := range listed[i] {
+			if b, known := before[repo][run.ID]; known && run.Status == "completed" && b.Status == "completed" && !b.Older(run) {
+				r.runs[repo][run.ID] = b // read since it was over
+				continue
+			}
+			work, keys = append(work, holdRun{Run: run}), append(keys, repo)
+		}
+	}
+	each(keys, func(ctx context.Context, c *github.Client, i int) (err error) {
+		work[i].jobs, err = jobsForHold(ctx, c, keys[i], work[i].Run, before[keys[i]][work[i].ID])
+		return err
+	})
+	for i, w := range work {
+		r.runs[keys[i]][w.ID] = w
+	}
+	r.ended = s.Now()
+	return r
+}
+
+// readGroups reads which repositories may use the runner groups.
+func (r *holdRead) readGroups(keys []string, each holdBatch) {
+	owners := map[string]bool{}
+	owner := func(key string) string {
+		org, _, _ := strings.Cut(key, ":")
+		return org
+	}
+	for _, key := range keys {
+		owners[owner(key)] = true
+	}
+	orgs := slices.Sorted(maps.Keys(owners))
+	groups := make([][]github.OrgRunnerGroup, len(orgs))
+	each(orgs, func(ctx context.Context, c *github.Client, i int) (err error) {
+		groups[i], err = c.OrgRunnerGroups(ctx, orgs[i])
+		return err
+	})
+	repos := make([][]string, len(keys))
+	each(keys, func(ctx context.Context, c *github.Client, i int) (err error) {
+		org := owner(keys[i])
+		for _, g := range groups[slices.Index(orgs, org)] {
+			if runnerGroupKey(org, g.ID) != keys[i] {
+				continue
+			}
+			// "all" and "private" let every repository of the organization in, also
+			// one that is created later. A group of the enterprise can have others.
+			if g.Visibility != "selected" || g.Inherited == nil || *g.Inherited {
+				return holdWhy{holdGroupOpen, g.Name}
+			}
+			repos[i], err = c.RunnerGroupRepos(ctx, org, g.ID)
+			return err
+		}
+		return errors.New("GitHub does not list the runner group")
+	})
+	for i, key := range keys {
+		if _, failed := r.failed[key]; failed {
+			continue
+		}
+		access := []string{}
+		for _, repo := range repos[i] {
+			access = append(access, strings.ToLower(repo))
+		}
+		slices.Sort(access)
+		r.access[key] = access
+	}
+}
+
+// runGone is the conclusion of a run that GitHub no longer has.
+const runGone = "gone"
+
+// runsForHold is every run of repo that can still give a job to a runner, each
+// created since from, and those of before that were open and are on no list now.
+func runsForHold(ctx context.Context, c *github.Client, repo string, from time.Time, before map[int64]holdRun) ([]github.Run, error) {
+	runs, err := c.RunsForHold(ctx, repo, from, from.Add(time.Hour))
+	if err != nil {
+		return nil, err
+	}
+	for id, b := range before {
+		if b.Status == "completed" || slices.ContainsFunc(runs, func(r github.Run) bool { return r.ID == id }) {
+			continue
+		}
+		run, err := c.Run(ctx, repo, id)
+		if notThere(err) { // deleted, and its jobs with it
+			run, err = b.Run, nil
+			run.Status, run.Conclusion = "completed", runGone
+		}
+		if err != nil {
+			return nil, err
+		}
+		runs = append(runs, run)
+	}
+	return runs, nil
+}
+
+// jobsForHold is every job of the run. One that before has open and GitHub no
+// longer lists is looked up by its id; without an answer it ended with no runner.
+func jobsForHold(ctx context.Context, c *github.Client, repo string, run github.Run, before holdRun) (jobs []github.Job, err error) {
+	if run.Conclusion != runGone {
+		if jobs, err = c.EveryJob(ctx, repo, run.ID); err != nil {
+			return nil, err
+		}
+	}
+	for _, j := range before.jobs {
+		if j.Status == "completed" || slices.ContainsFunc(jobs, func(x github.Job) bool { return x.ID == j.ID }) {
+			continue
+		}
+		now, err := c.WaitingJob(ctx, repo, j.ID)
+		switch {
+		case notThere(err):
+			j.Status, j.Conclusion, j.Completed = "completed", "", nil
+		case err != nil:
+			return nil, err
+		default:
+			j.Status, j.RunnerID, j.RunnerName, j.Labels = now.Status, now.RunnerID, now.RunnerName, now.Labels
+		}
+		jobs = append(jobs, j)
+	}
+	return jobs, nil
+}
+
+// notThere: GitHub has no such run or job.
+func notThere(err error) bool {
+	var e *github.HTTPError
+	return errors.As(err, &e) && e.Status == 404
+}

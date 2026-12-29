@@ -13,19 +13,6 @@ import (
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
-// openHold is the hold under which the machine may be stopped, 0 for none. Who
-// owns the machine's runners puts it on; AgentSmith changes none (SPEC.md §3.10
-// "The hold before a stop").
-func (s *Server) openHold(ctx context.Context, machine string) (int64, error) {
-	holds, err := s.Store.ScalerHolds(ctx)
-	for _, h := range holds {
-		if h.MachineID == machine && h.Phase == store.HoldWanted {
-			return h.ID, nil
-		}
-	}
-	return 0, err
-}
-
 // heldLabels puts the labels from before their hold back on p's runners, and
 // returns the machines that are held: what waits for one, or needs it, is judged
 // by the jobs that it is there for. Once a hold is let go, or its stop is over,
@@ -45,7 +32,7 @@ func (s *Server) heldLabels(ctx context.Context, p waitPicture) (map[string]bool
 			for j := range p.machines[i].runners {
 				r := &p.machines[i].runners[j]
 				for _, l := range h.Roster {
-					if l.Labels != nil && strings.EqualFold(l.Scope, r.scope) && (l.ID == r.githubID || r.githubID == 0 && strings.EqualFold(l.Name, r.name)) {
+					if l.Labels != nil && isRunner(l, *r) {
 						r.labels, r.unknown = l.Labels, ""
 					}
 				}

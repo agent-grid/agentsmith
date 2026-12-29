@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/github"
 	"github.com/agent-grid/agentsmith/internal/scaler"
 	"github.com/agent-grid/agentsmith/internal/store"
 	"github.com/agent-grid/agentsmith/internal/testutil"
@@ -193,6 +194,7 @@ type liveFixture struct {
 		stuck    bool                                     // a job is never answered
 		hang     map[int]chan struct{}                    // reads that wait, by number
 		groups   func(http.ResponseWriter, *http.Request) // answers for the runner groups
+		own      map[int64]bool                           // runners with labels that GitHub gave them itself
 	}
 }
 
@@ -229,7 +231,18 @@ func newLiveFixtureN(t *testing.T, n int) *liveFixture {
 }
 
 // held is a hold for every machine at once, for the tests of all other rules.
-func (l *liveFixture) held(ctx context.Context, machine string) (int64, error) {
+// Nothing proves it.
+func (l *liveFixture) held(ctx context.Context, machine string) (stopHold, error) {
+	id, err := l.heldID(ctx, machine)
+	return stopHold{id: id,
+		look: func(context.Context, *github.Client) (time.Time, *holdRead, error) { return l.e.srv.Now(), nil, nil },
+		check: func(context.Context, *holdRead, waitPicture, map[string][]runnerNow, *store.ScalerCheck) bool {
+			return true
+		},
+	}, err
+}
+
+func (l *liveFixture) heldID(ctx context.Context, machine string) (int64, error) {
 	st, now := l.e.st, l.e.srv.Now()
 	holds, err := st.ScalerHolds(ctx)
 	if err != nil {
@@ -317,7 +330,7 @@ func (l *liveFixture) github(w http.ResponseWriter, r *http.Request) {
 				names = x
 			}
 			for _, x := range names {
-				labels = append(labels, map[string]string{"name": x})
+				labels = append(labels, map[string]string{"name": x, "type": map[bool]string{false: "custom", true: github.OwnLabel}[l.gh.own[id]]})
 			}
 			list = append(list, map[string]any{"id": id, "name": n, "status": status, "busy": l.runner[i].Busy || l.gh.busy[id], "labels": labels})
 		}
@@ -370,7 +383,7 @@ func (l *liveFixture) github(w http.ResponseWriter, r *http.Request) {
 		testJSON(l.t, w, map[string]any{"id": 1, "full_name": "acme/web", "default_branch": "main", "owner": map[string]string{"type": "Organization"}})
 	case l.gh.groups != nil && strings.HasPrefix(p, "/orgs/acme/actions/runner-groups"):
 		l.gh.groups(w, r)
-	case l.runs != nil && (p == "/repos/acme/web" || strings.HasPrefix(p, "/repos/acme/web/actions/")):
+	case l.runs != nil && (p == "/repos/acme/web" || strings.HasPrefix(p, "/repos/acme/web/actions/") || strings.HasPrefix(p, "/repos/acme/api/actions/")):
 		l.runs.ServeHTTP(w, r)
 	case p == "/repos/acme/web": // a renewed App token is used only when it reads a watched repository
 		testJSON(l.t, w, map[string]any{"id": 1, "full_name": "acme/web", "default_branch": "main"})
