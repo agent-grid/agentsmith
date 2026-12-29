@@ -24,11 +24,12 @@ On GitHub: your organization's **Settings → Developer settings → GitHub Apps
 |---|---|
 | Actions | runs and jobs |
 | Administration | the runner list, and whether fork pull requests may run workflows |
+| Checks | only to tell when GitHub gave up on a job because no runner took it. Without it those jobs look like any cancelled job |
 | Metadata | always on |
 
 - **Organization permissions,** only when you use organization runners: **Self-hosted runners: Read-only**, for runner groups.
 
-Give it nothing more. AgentSmith only reads with this token; it never registers a runner with it.
+If you add a permission to an App that is already installed, its owner has to accept it on the installation's page. Give it nothing more. AgentSmith only reads with this token; it never registers a runner with it.
 
 After creating it, note the **App ID** (or the Client ID) and click **Generate a private key**. GitHub downloads a `.pem` file once.
 

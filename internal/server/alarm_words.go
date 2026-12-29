@@ -100,6 +100,8 @@ var alarmRules = func() map[alarmCode]alarmRule {
 
 		{"job_lost", crit}: {level: alarmAct, once: true, text: "At least one job was lost when the machine was stopped. Find it on the dashboard, look for others on that machine, and run them again.",
 			several: "At least {n} jobs were lost when machines were stopped: {affected}. Find them on the dashboard, look for others on those machines, and run them again."},
+		{jobNotTaken, crit}: {level: alarmAct, once: true, text: jobNotTakenText,
+			several: "GitHub gave up on {n} jobs because no runner took them. Run them again."},
 		{azureSignIn, crit}: {level: alarmAct, rank: 2, text: "The sign-in to Azure fails. Nothing can be read or done there: no start, no stop, no check of shutdown times. Check the certificate and the app in Azure."},
 		// azure_sign_in takes its place once Azure refuses it: worse, not over.
 		{"certificate", crit}:   {level: alarmAct, event: azureSignIn, rank: 1, text: "The certificate for Azure has ended. Without a new one nothing can be read or done there. Install a new one."},
@@ -131,7 +133,7 @@ var alarmRules = func() map[alarmCode]alarmRule {
 	// These warnings stay on the dashboard.
 	for _, code := range []string{mcp.KindMachineOffline, mcp.KindRunnerFailing, mcp.KindQueueRising, mcp.KindReleaseJobRefused, mcp.KindLoadHigh, mcp.KindAgentBehind, mcp.KindDiskFull,
 		mcp.KindGitHubSyncStale, mcp.KindQueueReadStale, mcp.KindRunUnread, mcp.KindQueueIncomplete, mcp.KindRepoExposed, mcp.KindMemoryPressure, mcp.KindJobsSlow,
-		mcp.KindObservedRunnerExposed, mcp.KindGitHubTokenSource, mcp.KindBurstCleanup, mcp.KindBurstClock, mcp.KindBurstBlind, newExclusion} {
+		mcp.KindObservedRunnerExposed, mcp.KindGitHubTokenSource, mcp.KindBurstCleanup, mcp.KindBurstClock, mcp.KindBurstBlind, newExclusion, jobNotTaken} {
 		t[alarmCode{code, warn}] = alarmRule{}
 	}
 	return t
