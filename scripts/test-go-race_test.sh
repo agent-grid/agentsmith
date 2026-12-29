@@ -375,6 +375,19 @@ for processes in 1 3; do
 	fi
 done
 
+# A planner that succeeds but prints nothing gives no filter, not one empty one.
+mkdir empty-planner
+printf '#!/bin/sh\n[ "$1" = run ] || exec "%s" "$@"\n' "$(command -v go)" >empty-planner/go
+chmod +x empty-planner/go
+if PATH="$tmp/empty-planner:$PATH" sh scripts/test-go-race.sh first >filters-log 2>&1; then
+	fail "a lane ran without any test filter"
+fi
+grep -q "the planner gave 0 test filters for the 2 processes of lane first" filters-log ||
+	fail "an empty list of test filters was not counted as none"
+if grep -q '^Server race tests' filters-log; then
+	fail "a lane without test filters ran tests"
+fi
+
 # Abrupt failures may print diagnostics without a terminal test event.
 cat > abrupt-events.json <<'EOF'
 {"Action":"output","Package":"example.com/ci/internal/server","Output":"package diagnostic\n"}
@@ -432,7 +445,7 @@ echo '{"weights_ms":{"TestMeasured":1}}' >notice-weights.json
 cat >notice-events.json <<'EOF'
 {"Action":"pass","Package":"example.com/server","Test":"TestSlowNew/case","Elapsed":46}
 {"Action":"pass","Package":"example.com/server","Test":"TestSlowNew","Elapsed":46}
-{"Action":"pass","Package":"example.com/server","Test":"TestSlowToo","Elapsed":3.6}
+{"Action":"pass","Package":"example.com/server","Test":"TestSlowToo","Elapsed":3.01}
 {"Action":"pass","Package":"example.com/server","Test":"TestQuickNew","Elapsed":3}
 {"Action":"pass","Package":"example.com/server","Test":"TestMeasured","Elapsed":90}
 {"Action":"skip","Package":"example.com/server","Test":"TestSkippedNew","Elapsed":8}
@@ -440,7 +453,7 @@ cat >notice-events.json <<'EOF'
 EOF
 go run "$here/race-test-timings.go" "$tmp/notice.json" 0 notice-weights.json <notice-events.json >notice-log
 grep '^::' notice-log >notice
-grep -q '^::notice title=[^:]*::TestSlowNew (46.0 s), TestSlowToo (3.6 s)\. The race lanes count each as 3 s\. ' notice
+grep -q '^::notice title=[^:]*::TestSlowNew (46.00 s), TestSlowToo (3.01 s)\. The race lanes count each as 3 s (12 s for the first test that uses sharedPerf)\. ' notice
 [ "$(wc -l <notice)" -eq 1 ] || fail "want one notice"
 go run "$here/race-test-timings.go" "$tmp/notice.json" 0 <notice-events.json >notice-log
 if grep -q '^::' notice-log; then
@@ -449,7 +462,8 @@ fi
 # A weights file that can't be read costs the notice, not the report.
 rm "$tmp/notice.json"
 echo '{' >broken-weights.json
-for weights in broken-weights.json no-weights.json; do
+echo '{"weights":{}}' >other-weights.json
+for weights in broken-weights.json other-weights.json no-weights.json; do
 	go run "$here/race-test-timings.go" "$tmp/notice.json" 0 "$weights" <notice-events.json >notice-log 2>&1
 	grep -q 'could not look for tests without a weight' notice-log
 	grep -q 'TestSkippedNew: ' notice-log

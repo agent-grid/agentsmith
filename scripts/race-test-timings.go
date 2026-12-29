@@ -188,14 +188,17 @@ func noteUnmeasured(tests []timing, path string) error {
 	if err := json.Unmarshal(data, &file); err != nil {
 		return err
 	}
+	if file.Weights == nil {
+		return errors.New("no weights_ms in " + path)
+	}
 	var slow []string
 	for _, test := range tests {
 		if _, ok := file.Weights[test.Test]; !ok && test.Outcome == "pass" && test.Seconds > unmeasuredSeconds {
-			slow = append(slow, fmt.Sprintf("%s (%.1f s)", test.Test, test.Seconds))
+			slow = append(slow, fmt.Sprintf("%s (%.2f s)", test.Test, test.Seconds))
 		}
 	}
 	if len(slow) != 0 {
-		fmt.Printf("::notice title=Slow server tests without a race weight::%s. The race lanes count each as %d s. Refresh scripts/server-race-weights.json (SPEC.md, Ordinary CI).\n",
+		fmt.Printf("::notice title=Slow server tests without a race weight::%s. The race lanes count each as %d s (12 s for the first test that uses sharedPerf). Refresh scripts/server-race-weights.json (SPEC.md, Ordinary CI).\n",
 			strings.Join(slow, ", "), unmeasuredSeconds)
 	}
 	return nil

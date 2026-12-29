@@ -221,8 +221,10 @@ func replyQueueFixture(t *testing.T, created, began time.Duration) func() *queue
 		s.jobs.githubBase = seed.s.jobs.githubBase
 		s.jobs.cycles = seed.s.jobs.cycles
 		s.jobs.queueStart = seed.s.jobs.queueStart
+		s.jobs.queueBy = seed.s.jobs.queueBy
 		s.jobs.queueNext = seed.s.jobs.queueNext
 		s.jobs.queueFailed = maps.Clone(seed.s.jobs.queueFailed)
+		s.jobs.queueEarly = maps.Clone(seed.s.jobs.queueEarly)
 		s.jobs.groupsTried = maps.Clone(seed.s.jobs.groupsTried)
 		s.jobs.etags = seed.s.jobs.etags.Clone()
 		hub.edit(func() {
