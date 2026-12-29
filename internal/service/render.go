@@ -17,11 +17,14 @@ type unit struct {
 	home        string
 	dataDir     string
 	system      bool
-	accounts    func(serviceControl) error // looks at those of the services before a keeper starts
+	accounts    func(serviceControl) error // looks at those of the services before a keeper or a watch starts
 }
 
 func (u unit) args() []string {
 	args := []string{u.binary, u.role, "run"}
+	if u.role == "watch" {
+		args = []string{u.binary, "keeper", "watch"}
+	}
 	if u.role == "server" {
 		args = append(args, "--data-dir", u.dataDir)
 	}

@@ -164,6 +164,7 @@ func TestServiceInstallRefusesDevFlags(t *testing.T) {
 		{"install", "server", "--data-dir", "/home/runner/data", "--dev=true"},
 		{"install", "agent", "--dev"},
 		{"install", "keeper", "--dev"},
+		{"install", "watch", "--dev"},
 	} {
 		err := Main(args)
 		if err == nil || !strings.Contains(err.Error(), "never runs a dev server") {
@@ -180,7 +181,7 @@ func TestServiceInstallRefusesDevFlags(t *testing.T) {
 		t.Errorf("data dir %q", dir)
 	}
 	// The units service install writes never carry a dev flag.
-	for _, role := range []string{"server", "agent", "keeper"} {
+	for _, role := range roles {
 		u := unit{role: role, binary: "/opt/agentsmith", accountHome: "/home/runner", home: "/home/runner/.agentsmith", dataDir: "/home/runner/data"}
 		for _, b := range [][]byte{renderPlist(u), renderSystemd(u)} {
 			if strings.Contains(string(b), "--dev") || strings.Contains(string(b), "AGENTSMITH_DEV_UI") {
@@ -243,6 +244,8 @@ func TestKeeperNeedsItsOwnAccount(t *testing.T) {
 	for args, want := range map[string]string{
 		"install keeper --user keeper": "run this as root", "status keeper": "run this as root", "uninstall keeper": "run this as root",
 		"install keeper --user keeper --data-dir /data": "usage:",
+		"install watch --user watch --data-dir /data":   "usage:",
+		"install watch --user watch":                    "run this as root", "status watch": "run this as root", "uninstall watch": "run this as root",
 	} {
 		if err := Main(strings.Fields(args)); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v", args, err)
@@ -260,31 +263,44 @@ func fakeLookup(name string) (*user.User, error) {
 // Which account a service has is what systemd says after it read all
 // definitions, not what one file says. When it doesn't fit, nothing is started
 // and the definition of before is back.
-func TestKeeperAccountInEffect(t *testing.T) {
+func TestAccountInEffect(t *testing.T) {
+	for _, own := range []string{"keeper", "watch"} {
+		t.Run(own, func(t *testing.T) { testAccountInEffect(t, own) })
+	}
+}
+
+func testAccountInEffect(t *testing.T, own string) {
 	target := &user.User{Username: "keeper", Uid: "501"}
 	const absent = "LoadState=not-found\nUser=\n"
+	other := map[string]string{"keeper": "watch", "watch": "keeper"}[own]
 	loaded := func(user string) string { return "LoadState=loaded\nUser=" + user + "\n" }
 	for name, c := range map[string]struct {
-		keeper, server, agent string
-		good                  bool
+		own, server, agent string
+		good               bool
+		other              string // of the keeper and the watch the other one; "" is absent
 	}{
-		"alone on the host":          {loaded("keeper"), absent, absent, true},
-		"beside others":              {loaded("keeper"), loaded("runner"), loaded("502"), true},
-		"the agent runs as root":     {loaded("keeper"), absent, loaded(""), true},
-		"by its number":              {loaded("501"), absent, absent, true},
-		"the keeper has another one": {loaded("runner"), absent, absent, false},
-		"the keeper has root":        {loaded(""), absent, absent, false},
-		"the keeper isn't loaded":    {absent, absent, absent, false},
-		"the dashboard runs as it":   {loaded("keeper"), loaded("keeper"), absent, false},
-		"the agent, by an alias":     {loaded("keeper"), absent, loaded("Alias"), false},
-		"the agent, by number":       {loaded("keeper"), absent, loaded("0501"), false},
-		"the agent has an unknown":   {loaded("keeper"), absent, loaded("nobody-knows"), false},
-		"the agent's can't be read":  {loaded("keeper"), absent, "LoadState=bad-setting\nUser=\n", false},
-		"systemd says nothing of it": {loaded("keeper"), "", absent, false},
-		"systemd names no account":   {loaded("keeper"), absent, "LoadState=loaded\n", false},
-		"the reload fails":           {"reload", absent, absent, false},
-		"systemd doesn't answer":     {loaded("keeper"), "fail", absent, false},
+		"alone on the host":          {loaded("keeper"), absent, absent, true, ""},
+		"beside others":              {loaded("keeper"), loaded("runner"), loaded("502"), true, ""},
+		"the agent runs as root":     {loaded("keeper"), absent, loaded(""), true, ""},
+		"by its number":              {loaded("501"), absent, absent, true, ""},
+		"the keeper has another one": {loaded("runner"), absent, absent, false, ""},
+		"the keeper has root":        {loaded(""), absent, absent, false, ""},
+		"the keeper isn't loaded":    {absent, absent, absent, false, ""},
+		"the dashboard runs as it":   {loaded("keeper"), loaded("keeper"), absent, false, ""},
+		"the agent, by an alias":     {loaded("keeper"), absent, loaded("Alias"), false, ""},
+		"the agent, by number":       {loaded("keeper"), absent, loaded("0501"), false, ""},
+		"the agent has an unknown":   {loaded("keeper"), absent, loaded("nobody-knows"), false, ""},
+		"the agent's can't be read":  {loaded("keeper"), absent, "LoadState=bad-setting\nUser=\n", false, ""},
+		"systemd says nothing of it": {loaded("keeper"), "", absent, false, ""},
+		"systemd names no account":   {loaded("keeper"), absent, "LoadState=loaded\n", false, ""},
+		"the reload fails":           {"reload", absent, absent, false, ""},
+		"systemd doesn't answer":     {loaded("keeper"), "fail", absent, false, ""},
+		"beside the other one":       {loaded("keeper"), absent, absent, true, loaded("runner")},
+		"the other one runs as it":   {loaded("keeper"), absent, absent, false, loaded("Alias")},
 	} {
+		if c.other == "" {
+			c.other = absent
+		}
 		for _, previous := range []string{"", "private", "link"} {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "unit")
@@ -306,7 +322,7 @@ func TestKeeperAccountInEffect(t *testing.T) {
 			ctl := func(args ...string) ([]byte, error) {
 				if args[0] != "show" {
 					calls = append(calls, args[0])
-					if c.keeper == "reload" { // also the one after it is put back
+					if c.own == "reload" { // also the one after it is put back
 						return nil, errors.New("fixture")
 					}
 					return nil, nil
@@ -317,13 +333,13 @@ func TestKeeperAccountInEffect(t *testing.T) {
 				if want := []string{"show", "--property=LoadState", "--property=User"}; !reflect.DeepEqual(args[:len(args)-1], want) {
 					t.Errorf("asked %v", args)
 				}
-				says := map[string]string{"agentsmith-keeper.service": c.keeper, "agentsmith-server.service": c.server, "agentsmith-agent.service": c.agent}[args[len(args)-1]]
+				says := map[string]string{"agentsmith-" + own + ".service": c.own, "agentsmith-" + other + ".service": c.other, "agentsmith-server.service": c.server, "agentsmith-agent.service": c.agent}[args[len(args)-1]]
 				if says == "fail" {
 					return nil, errors.New("fixture")
 				}
 				return []byte(says), nil
 			}
-			u := unit{role: "keeper", system: true, account: "keeper", binary: "/opt/agentsmith", accounts: systemdAccounts(target, fakeLookup)}
+			u := unit{role: own, system: true, account: "keeper", binary: "/opt/agentsmith", accounts: systemdAccounts(own, target, fakeLookup)}
 			err = applySystemd(ctl, "install", path, u, io.Discard)
 			want := []string{"daemon-reload", "enable", "restart"}
 			if !c.good {
@@ -349,18 +365,31 @@ func TestKeeperAccountInEffect(t *testing.T) {
 	}
 }
 
-// Without the look at the accounts there is no keeper.
-func TestNoKeeperWithoutTheLook(t *testing.T) {
+// Without the look at the accounts there is no keeper and no watch.
+func TestNoServiceWithoutTheLook(t *testing.T) {
+	for _, own := range []string{"keeper", "watch"} {
+		testWithoutTheLook(t, own)
+	}
+}
+
+func testWithoutTheLook(t *testing.T, own string) {
 	path := filepath.Join(t.TempDir(), "unit")
 	var calls []string
 	ctl := func(args ...string) ([]byte, error) { calls = append(calls, args[0]); return nil, nil }
-	err := applySystemd(ctl, "install", path, unit{role: "keeper", system: true, binary: "/opt/agentsmith"}, io.Discard)
+	err := applySystemd(ctl, "install", path, unit{role: own, system: true, binary: "/opt/agentsmith"}, io.Discard)
 	if err == nil || !reflect.DeepEqual(calls, []string{"daemon-reload", "daemon-reload"}) {
 		t.Errorf("%v %v", err, calls)
 	}
 }
 
-func TestKeeperAccountLaunchd(t *testing.T) {
+func TestAccountLaunchd(t *testing.T) {
+	for _, own := range []string{"keeper", "watch"} {
+		t.Run(own, func(t *testing.T) { testAccountLaunchd(t, own) })
+	}
+}
+
+func testAccountLaunchd(t *testing.T, own string) {
+	other := map[string]string{"keeper": "watch", "watch": "keeper"}[own]
 	target := &user.User{Username: "keeper", Uid: "501"}
 	for name, c := range map[string]struct {
 		role, says string
@@ -370,6 +399,8 @@ func TestKeeperAccountLaunchd(t *testing.T) {
 		"another one":        {"agent", "runner\n", true},
 		"the dashboard":      {"server", "keeper\n", false},
 		"the agent":          {"agent", "keeper\n", false},
+		"its own of before":  {own, "keeper\n", true},
+		"the other one":      {other, "keeper\n", false},
 		"by an alias":        {"agent", "Alias\n", false},
 		"by number":          {"agent", "501\n", false},
 		"unknown":            {"agent", "nobody-knows\n", false},
@@ -381,7 +412,7 @@ func TestKeeperAccountLaunchd(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		err := launchdAccounts(dir, target, fakeLookup)(func(args ...string) ([]byte, error) {
+		err := launchdAccounts(own, dir, target, fakeLookup)(func(args ...string) ([]byte, error) {
 			if want := []string{"-extract", "UserName", "raw", "-o", "-", filepath.Join(dir, "dev.agentsmith."+c.role+".plist")}; !reflect.DeepEqual(args, want) {
 				t.Errorf("asked %v", args)
 			}

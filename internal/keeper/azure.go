@@ -14,6 +14,7 @@ const (
 	cloudRunning     = string(azurepower.Running)
 	cloudDeallocated = string(azurepower.Deallocated)
 	cloudUnknown     = string(azurepower.Unknown)
+	cloudStarting    = string(azurepower.Starting)
 )
 
 func validVMID(id string) bool { return azurepower.ValidVMID(id) }
@@ -29,9 +30,40 @@ type azurePower interface {
 // cloud is the keeper's own sign-in at Azure.
 type cloud struct{ client azurePower }
 
+func (id AzureIdentity) config() azurepower.Config {
+	return azurepower.Config{TenantID: id.TenantID, ClientID: id.ClientID, CertFile: id.CertFile, KeyFile: id.KeyFile}
+}
+
 func newCloud(id AzureIdentity) (cloud, error) {
-	c, err := azurepower.New(azurepower.Config{TenantID: id.TenantID, ClientID: id.ClientID, CertFile: id.CertFile, KeyFile: id.KeyFile})
+	c, err := azurepower.New(id.config())
 	return cloud{c}, err
+}
+
+// azureReader is all that the watch can ask Azure for. With this type a write, a
+// start or a stop does not compile.
+type azureReader interface {
+	Read(ctx context.Context, vmID string) (azurepower.VM, error)
+	Schedule(ctx context.Context, vmID string) (azurepower.Schedule, error)
+}
+
+// onlooker is the watch's own sign-in at Azure.
+type onlooker struct{ client azureReader }
+
+func newOnlooker(id AzureIdentity) (onlooker, error) {
+	c, err := azurepower.New(id.config())
+	return onlooker{c}, err
+}
+
+func (o onlooker) see(ctx context.Context, vmID string) (power, clock string, err error) {
+	vm, err := o.client.Read(ctx, vmID)
+	if err != nil {
+		return "", "", err
+	}
+	s, err := o.client.Schedule(ctx, vmID)
+	if err == nil && s.Enabled {
+		clock = s.Clock
+	}
+	return string(vm.Power), clock, err
 }
 
 func (c cloud) power(ctx context.Context, vmID string) (string, error) {
