@@ -180,6 +180,7 @@ say({ phase: "stop_sent" });
 const ended = { until: "2026-01-02T17:30:00Z" };
 say({ phase: "release", why: "job_waits", detail: "acme/web", ...ended });
 say({ phase: "closed", why: "job_waits", detail: "acme/web", ...ended });
+say({ phase: "refused", why: "job_waits" });
 say({ phase: "release", why: "stopped", ...ended });
 say({ phase: "closed", why: "stopped", ...ended });
 say({ phase: "closed", why: "stopped", gone: ["build-1-a"], ...ended });
@@ -206,14 +207,15 @@ console.log("none: " + scope((await mount("scalerboth")).el, "scaler-holds") + "
 		"Labels off since TIME, 5 of 5 minutes.",
 		"Labels off since TIME, 5 of 5 minutes. No stop yet: a run in acme/web just began and shows no jobs yet.",
 		"The stop was sent at TIME.",
-		"Not stopped: a job came in acme/web that needs this machine. Waits until its job labels are back.",
-		"Not stopped: a job came in acme/web that needs this machine. Left alone until TIME.",
+		"Not stopped: a job in acme/web needs this machine. Waits until its job labels are back.",
+		"Not stopped: a job in acme/web needs this machine. Left alone until TIME.",
+		"Not stopped: a job needs this machine.",
 		"The stop is over. Waits until its job labels are back.",
 		"nothing",
 		"The stop is over. Runner build-1-a is no longer registered at GitHub.",
 		"Not stopped: runner build-1-a is gone, new or registered again. Left alone until TIME. Runners build-1-a, build-1-b are no longer registered at GitHub.",
 		"Not stopped: runner build-1-a has GitHub's own labels, which can't be taken off; register it again without them.",
-		"build-2: Labels off since TIME, 2 of 5 minutes. build-3: Not stopped: runner build-3-a has GitHub's own labels, which can't be taken off; register it again without them. build-4: Not stopped: a job came in acme/web that needs this machine. Left alone until TIME.",
+		"build-2: Labels off since TIME, 2 of 5 minutes. build-3: Not stopped: runner build-3-a has GitHub's own labels, which can't be taken off; register it again without them. build-4: Not stopped: a job in acme/web needs this machine. Left alone until TIME.",
 		"Stop of build-1: waits until its runners can get no new jobs",
 		"build-1 Busy – not available $0.46 | build-2 Waiting to stop – not available $0.46 | build-3 Would stop – not available $0.46 | build-4 Idle 4m 20s $0.46",
 		"none: .",

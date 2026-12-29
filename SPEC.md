@@ -2720,7 +2720,7 @@ Only the Settings card shows the account, reason, time, repair origin and whethe
 | `stop_slow` | the same for a stop after 15 minutes | warning |
 | `stop_late` | a stop is decided, no check refuses it, and it was not sent for 3 minutes | warning |
 | `stop_check_slow` | a shared machine stays on because the final check took too long, with the duration of the hold | warning |
-| `labels_not_back` | a machine was let go 10 minutes ago, and GitHub doesn't show the job labels of its runners again ("The hold before a stop"). It takes no jobs without them. Until they are back | warning |
+| `labels_not_back` | the hold on a machine ended 10 minutes ago, but GitHub still doesn't show its runners' job labels ("The hold before a stop"). It takes no jobs without them. Until they are back | warning |
 | `making_room` | settings only. Shows which job hit which limit, why the idle machine was chosen and whether Azure has confirmed it off. Clears after 90 seconds off or a newer action on that machine | info |
 | `limit_reached` | jobs wait and the limit lets no machine start. An open stop to free the hourly reserve suppresses this warning only for its own route. It clears at 00:00 UTC, also when no decision was made since or the queue is stale | warning |
 | `last_on_budget` | with starts and stops on, the daily limit keeps the last machine on for a requirement. One warning per machine, with `requires` (repo and labels), `usd_per_hour` (its compute price) and `day_start` (00:00 UTC). A change to any of the three shows a dismissed warning again. The text says when labels are unknown. No waiting job is needed. It clears at the reset, when the decision or queue is stale, or when the refusal no longer applies. Changes to the rules, connected list, limit or prices require a fresh decision. MCP puts the repo and labels in the subject | warning |
@@ -2828,7 +2828,7 @@ These only hold the stop back, and the wait goes on:
 | `gone` | the runners that are no longer registered |
 | `until` | how long the machine is left alone |
 
-The settings card shows "Waiting to stop" as the machine's state, and a sentence under "Before a stop": "Waits until its job labels are off.", "Labels off since 09:15, 2 of 5 minutes.", "The stop was sent at 09:21.", "Not stopped: a job came in acme/web that needs this machine. Left alone until 10:05."
+The settings card shows "Waiting to stop" as the machine's state, and a sentence under "Before a stop": "Waits until its job labels are off.", "Labels off since 09:15, 2 of 5 minutes.", "The stop was sent at 09:21.", "Not stopped: a job in acme/web needs this machine. Left alone until 10:05."
 
 **What it doesn't cover.**
 

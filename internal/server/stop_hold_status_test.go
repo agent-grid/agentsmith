@@ -136,7 +136,8 @@ func TestHoldLabelsNotBack(t *testing.T) {
 		h.turn()
 		h.turn()
 		h.wantAlerts("labels_not_back 1")
-		if got := h.warnings()[0]; !strings.Contains(got.Text, h.names[0][:7]) || got.Since == nil {
+		const missing = " minutes ago, but GitHub still doesn't show its runners' job labels."
+		if got := h.warnings()[0]; !strings.HasPrefix(got.Text, "The hold on "+h.names[0][:7]) || !strings.Contains(got.Text, missing) || got.Since == nil {
 			t.Errorf("%+v", got)
 		}
 		if !on { // so it is when the machine was removed meanwhile, and nothing else is left
@@ -145,7 +146,7 @@ func TestHoldLabelsNotBack(t *testing.T) {
 			if err := h.e.st.RevokeMachine(t.Context(), h.id[0], h.e.now()); err != nil {
 				t.Fatal(err)
 			}
-			if got := h.warnings(); len(got) != 1 || got[0].Machine != "build-1 (removed)" || !strings.HasPrefix(got[0].Text, "build-1 (removed) was let go") {
+			if got := h.warnings(); len(got) != 1 || got[0].Machine != "build-1 (removed)" || !strings.HasPrefix(got[0].Text, "The hold on build-1 (removed) ended ") {
 				t.Errorf("of a removed machine: %+v", got)
 			}
 		}

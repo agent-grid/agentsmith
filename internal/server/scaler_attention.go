@@ -293,7 +293,7 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 	action = 0
 	for _, h := range holds {
 		if late := now.Sub(h.PhaseAt); h.Phase == store.HoldRelease && late >= holdBackLate {
-			add("labels_not_back", mcp.SeverityWarning, h.MachineID, &h.PhaseAt, "%s was let go %s ago, and GitHub doesn't show the job labels of its runners again. It takes no jobs without them. Check the program that changes the labels, or set them at GitHub.", name(h.MachineID), humanDur(late))
+			add("labels_not_back", mcp.SeverityWarning, h.MachineID, &h.PhaseAt, "The hold on %s ended %s ago, but GitHub still doesn't show its runners' job labels. It takes no jobs without them. Check the program that changes the labels, or set them at GitHub.", name(h.MachineID), humanDur(late))
 		}
 	}
 	guard, err := s.guardAlerts(ctx, set, now, name)
