@@ -105,6 +105,13 @@ func stillShows(ctx context.Context, code, subject string) {
 	}
 }
 
+// runnerIsDown: the machine's last report has the runner, and that it isn't
+// running. A report whose scan failed says nothing of it.
+func (s *Server) runnerIsDown(ctx context.Context, machineID, root string, now time.Time) bool {
+	list, runners, err := s.Store.RunnerList(ctx, machineID, now)
+	return err == nil && list.Current && slices.ContainsFunc(runners, func(r api.Runner) bool { return r.RootHash == root && !r.Listener })
+}
+
 // attentionAll evaluates every kind.
 func (s *Server) attentionAll(ctx context.Context) (mcp.Attention, error) {
 	// Its per-machine samples and machineAlerts' are one read (issue #189).
@@ -185,7 +192,7 @@ func (s *Server) attentionAll(ctx context.Context) (mcp.Attention, error) {
 				// An agent that started anew doesn't know yet that the runner fails, but
 				// says that it isn't running. While the machine is drained nobody starts it.
 				if id := mcp.KindRunnerFailing + ":" + m.ID + ":" + r.RootHash; !r.Listener && !drainHolds(m.Drain) {
-					if online {
+					if online && s.runnerIsDown(ctx, m.ID, r.RootHash, now) {
 						stillShows(ctx, mcp.KindRunnerFailing, id)
 					} else {
 						unjudged(ctx, mcp.KindRunnerFailing, id)

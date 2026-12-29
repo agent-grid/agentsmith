@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -160,11 +161,10 @@ func (s *Server) patchAlarms(w http.ResponseWriter, r *http.Request) bool {
 			return err
 		}
 		known := fleet.names
-		names := map[string]string{}
-		for id, name := range set.Names {
-			if _, ok := known[id]; ok {
-				names[id] = name
-			}
+		// Those of removed machines stay: a message may still be about one.
+		names := maps.Clone(set.Names)
+		if names == nil {
+			names = map[string]string{}
 		}
 		for id, name := range req.Names {
 			name = strings.TrimSpace(name)
@@ -291,7 +291,7 @@ func (s *Server) putAlarmToken(w http.ResponseWriter, r *http.Request) bool {
 		*stored = token
 		if set.BotID != bot.ID {
 			// They stay on: the next group hears all that is open.
-			*set, *st = alarmSettings{BotID: bot.ID, Enabled: set.Enabled, Names: set.Names}, alarmChannelState{}
+			*set, *st = alarmSettings{BotID: bot.ID, Enabled: set.Enabled, Names: set.Names, NamesSince: set.NamesSince}, alarmChannelState{}
 		}
 		set.Bot, st.Check = bot.Username, nil // the group counts again once a check passed
 		return nil
@@ -340,7 +340,7 @@ func (s *Server) deleteAlarmToken(w http.ResponseWriter, r *http.Request) bool {
 	}
 	if !s.changeAlarms(w, r, func(set *alarmSettings, st *alarmChannelState, token *string) error {
 		s.alarms.setup.Store(nil)
-		*token, *set, *st = "", alarmSettings{Names: set.Names}, alarmChannelState{}
+		*token, *set, *st = "", alarmSettings{Names: set.Names, NamesSince: set.NamesSince}, alarmChannelState{}
 		return nil
 	}) {
 		return false

@@ -26,7 +26,7 @@ import (
 func listen(e *testEnv) *soundEnv {
 	x := &soundEnv{testEnv: e}
 	x.ok(e.st.PutSecret(e.t.Context(), store.SecretTelegram, alarmToken))
-	x.ok(e.st.PutSetting(e.t.Context(), store.SettingAlarms, alarmSettings{Enabled: true, BotID: 5, Bot: "fake_bot", Address: "-100", Group: "CI"}))
+	x.ok(e.st.PutSetting(e.t.Context(), store.SettingAlarms, alarmSettings{Enabled: true, BotID: 5, Bot: "fake_bot", Address: "-100", Group: "CI", NamesSince: e.now().Add(-time.Hour)}))
 	e.srv.alarms.rt, e.srv.alarms.pause, e.srv.alarms.began = x, func(context.Context) {}, e.now().Add(-time.Hour)
 	return x
 }
@@ -191,6 +191,16 @@ func TestStillSoIsNotOver(t *testing.T) {
 		x.want("the agent is silent", x.hear(runner), "sound|STILL OPEN")
 		if !strings.Contains(x.got[0], unseen) {
 			t.Errorf("nobody can tell: %q", x.got)
+		}
+		beat(false, false)
+		e.advance(time.Hour)
+		// It reports, but could not look at its runners.
+		if code, out := e.heartbeat(er.AgentToken, api.Heartbeat{SentAt: e.now(), Host: testHost("build-1")}); code != http.StatusOK {
+			t.Fatalf("%d %s", code, out)
+		}
+		x.want("its scan failed", x.hear(runner), "sound|STILL OPEN")
+		if !strings.Contains(x.got[0], unseen) {
+			t.Errorf("what it said before the scan failed: %q", x.got)
 		}
 		beat(false, true)
 		x.want("it runs", x.hear(runner), "sound|ALARM ENDED")
@@ -733,5 +743,82 @@ func TestAlarmsMachinesUnread(t *testing.T) {
 	x.want("read again", look(), "sound|ACT NOW")
 	if n := open(); n != 2 {
 		t.Errorf("%d open", n)
+	}
+}
+
+// A machine that got a short name of its own is not called by its real one once
+// it was removed, whatever is changed since. In doubt it is "a removed machine".
+func TestRemovedMachineKeepsItsShortName(t *testing.T) {
+	type env struct {
+		*soundEnv
+		save func(id, name string)
+		one  string // the machine that is removed
+		two  string
+	}
+	settings := func(e env) (set alarmSettings) {
+		_, err := e.st.GetSetting(e.t.Context(), store.SettingAlarms, &set)
+		e.ok(err)
+		return set
+	}
+	own, unnamed := "front (removed): ", "A removed machine: "
+	for name, c := range map[string]struct {
+		then func(env)
+		want string
+	}{
+		"nothing changed":     {func(env) {}, own},
+		"another is named":    {func(e env) { e.save(e.two, "back") }, own},
+		"another is unnamed":  {func(e env) { e.save(e.two, "back"); e.save(e.two, "") }, own},
+		"saved from old page": {func(e env) { e.save(e.one, ""); e.save(e.two, "back") }, own},
+		"another is removed": {func(e env) {
+			e.save(e.two, "back")
+			e.ok(e.st.RevokeMachine(e.t.Context(), e.two, e.now()))
+			e.save(e.one, "x")
+		}, own},
+		"the token is replaced": {func(e env) {
+			e.mustStatus(http.StatusOK, "DELETE", "/api/ui/alarms/token", api.ClearTokenRequest{Password: testPassword})
+			set := settings(e)
+			set.Enabled, set.BotID, set.Bot, set.Address, set.Group = true, 5, "fake_bot", "-100", "CI"
+			e.ok(e.st.PutSetting(e.t.Context(), store.SettingAlarms, set))
+			e.ok(e.st.PutSecret(e.t.Context(), store.SecretTelegram, alarmToken))
+		}, own},
+		"the server starts anew": {func(e env) {
+			e.save(e.two, "back")
+			old := e.srv.alarms.rt
+			srv, err := New(e.srv.Cfg, e.st, e.srv.Log)
+			e.ok(err)
+			srv.Now, srv.alarms.rt, srv.alarms.pause, srv.alarms.began = e.now, old, func(context.Context) {}, e.now().Add(-time.Hour)
+			srv.alarms.read = e.srv.alarms.read
+			e.srv = srv
+		}, own},
+		// An older version forgot the names of removed machines at the next save.
+		"forgotten by an older version": {func(e env) {
+			_, err := e.st.DB.Exec(`UPDATE settings SET value_json = json_remove(value_json, '$.names', '$.names_since') WHERE key = ?`, store.SettingAlarms)
+			e.ok(err)
+		}, unnamed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := waiting(t)
+			l.minute()
+			x := listen(l.e)
+			l.e.login()
+			e := env{x, func(id, name string) {
+				l.e.mustStatus(http.StatusOK, "PATCH", "/api/ui/alarms", api.AlarmPatch{Names: map[string]string{id: name}})
+			}, l.id[0], l.id[1]}
+			e.save(e.one, "front")
+			x.hear("start ended") // a look before it is removed
+			l.e.advance(time.Minute)
+			l.exec(`UPDATE scaler_actions SET start_power = 'stopped', start_power_since = ?`, l.e.now().Unix())
+			x.ok(l.e.st.RevokeMachine(t.Context(), e.one, l.e.now()))
+			c.then(e)
+			x.want("told", x.hear("start ended"), "sound|"+c.want)
+			for hour := range 2 {
+				l.e.advance(time.Hour)
+				for _, m := range x.hear("start ended") {
+					if !strings.Contains(m, strings.TrimPrefix(c.want, "A ")) || strings.Contains(m, "build-1") {
+						t.Errorf("hour %d: %q", hour, m)
+					}
+				}
+			}
+		})
 	}
 }

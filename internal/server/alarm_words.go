@@ -214,12 +214,12 @@ type alarmWho struct {
 	removed bool // one of them was removed
 }
 
-// affected are the machines of items, sorted. count: with how many of the items
-// are about each.
+// affected are the machines of items, sorted, each by itself also when two have
+// the same name. count: with how many of the items are about each.
 func (f alarmFleet) affected(items []store.AlarmItem, count bool) (who alarmWho) {
 	type kind struct {
-		name    string
-		removed bool
+		id, name string // id is "" for all that have no name
+		removed  bool
 	}
 	about, unnamed := map[kind]int{}, map[string]bool{}
 	for _, it := range items {
@@ -227,10 +227,10 @@ func (f alarmFleet) affected(items []store.AlarmItem, count bool) (who alarmWho)
 			continue
 		}
 		m, there := f.names[it.Machine]
-		k := kind{m.Short, !there}
+		k := kind{it.Machine, m.Short, !there}
 		if !there {
 			if k.name = f.removed[it.Machine]; k.name == "" {
-				unnamed[it.Machine] = true
+				k.id, unnamed[it.Machine] = "", true
 			}
 		}
 		about[k]++

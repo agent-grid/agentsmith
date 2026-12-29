@@ -173,10 +173,15 @@ func (s *Store) RenameMachineIf(ctx context.Context, id, name, passwordHash stri
 	return tx.Commit()
 }
 
-// RemovedMachineNames are the last display names of those of ids that were
-// removed.
-func (s *Store) RemovedMachineNames(ctx context.Context, ids []string) (map[string]string, error) {
-	names := map[string]string{}
+// RemovedMachine is a machine that was removed, with its last display name.
+type RemovedMachine struct {
+	Name string
+	At   time.Time
+}
+
+// RemovedMachines are those of ids that were removed.
+func (s *Store) RemovedMachines(ctx context.Context, ids []string) (map[string]RemovedMachine, error) {
+	names := map[string]RemovedMachine{}
 	if len(ids) == 0 {
 		return names, nil
 	}
@@ -184,17 +189,18 @@ func (s *Store) RemovedMachineNames(ctx context.Context, ids []string) (map[stri
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT id, display_name FROM machines WHERE revoked_at IS NOT NULL AND id IN (SELECT value FROM json_each(?))`, string(list))
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, display_name, revoked_at FROM machines WHERE revoked_at IS NOT NULL AND id IN (SELECT value FROM json_each(?))`, string(list))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id, name string
-		if err := rows.Scan(&id, &name); err != nil {
+		var at int64
+		if err := rows.Scan(&id, &name, &at); err != nil {
 			return nil, err
 		}
-		names[id] = name
+		names[id] = RemovedMachine{name, Time(at)}
 	}
 	return names, rows.Err()
 }

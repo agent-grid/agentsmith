@@ -65,6 +65,10 @@ export function scalerStatus(set, name, limit, now = Date.now(), fail = null) {
   const states = live ? ['busy', 'idle', 'stopping', 'off'] : ['busy', 'would_stop', 'idle', 'off'];
   const machines = off ? [] : set.machines.map((m, i) => ({ machine_id: m.machine_id, name: NAMES[i] || m.machine_id, region: m.region, os: m.os,
     state: states[i % states.length], ...(states[i % states.length] === 'idle' ? { idle_s: 260 } : {}), usd_per_hour: 0.456 }));
+  // Two that were removed had the same name.
+  const removed = [['m-scaler-8', 'hands_off_new', 'A hands-off exclusion was added. Check Settings for details.'],
+    ['m-scaler-9', 'start_unresolved', 'VM stopped but allocated at last check. First seen 2 h ago. Check for work, then deallocate and settle to stop costs.']]
+    .map(([machine_id, code, text]) => ({ code, severity: 'warning', machine_id, machine: 'build-5 (removed)', since: ago(now, 120), text }));
   const stop = (id, t, x) => ({ id, at: ago(t, 0), machine_id: machineID('build-3'), action: 'stop', kind, demand: [], takes: [], steps: [], idle_s: 600,
     usd_per_hour: 0.456, idle_since: ago(t, 10), due_at: ago(t, 0), ...x });
   const y1 = yesterdayAt(now, 20, 0), y2 = yesterdayAt(now, 18, 10);
@@ -96,7 +100,7 @@ export function scalerStatus(set, name, limit, now = Date.now(), fail = null) {
     as_of: ago(now, 0.5), queue_read_at: ago(now, name === 'scalerstale' ? 4 : 0.7), queue_age_s: name === 'scalerstale' ? 210 : 12, stale: name === 'scalerstale',
     on: machines.filter(m => m.state !== 'off').length,
     usd_today: reached ? 100.4 : 41.2, usd_limit: limit.usd_per_day, dry_run_usd_today: live ? 0 : 3.1, machines,
-    alerts: reached && set.start_enabled ? [{ code: 'limit_reached', severity: 'warning', text: 'Jobs wait and no machine is started: the daily limit is reached. Raise it, or wait for 00:00 UTC.' }] : [],
+    alerts: reached && set.start_enabled ? [{ code: 'limit_reached', severity: 'warning', text: 'Jobs wait and no machine is started: the daily limit is reached. Raise it, or wait for 00:00 UTC.' }] : name === 'scalerboth' && live ? removed : [],
     refusals: reached ? [{ action: 'start', reason: 'max_usd', requires: 'acme/web: self-hosted, linux' }] : [],
   };
 }

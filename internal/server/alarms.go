@@ -55,11 +55,14 @@ type alarmChannel interface {
 // address of the group never leaves the server.
 type alarmSettings struct {
 	Enabled bool              `json:"enabled,omitempty"`
-	Names   map[string]string `json:"names,omitempty"` // short ones, by machine id
-	BotID   int64             `json:"bot_id,omitempty"`
-	Bot     string            `json:"bot,omitempty"`
-	Address string            `json:"address,omitempty"`
-	Group   string            `json:"group,omitempty"`
+	Names   map[string]string `json:"names,omitempty"` // short ones, by machine id, also of removed machines
+	// NamesSince is since when Names keeps those of removed machines. One that was
+	// removed before may have had a name that is forgotten now. Zero: not known.
+	NamesSince time.Time `json:"names_since,omitzero"`
+	BotID      int64     `json:"bot_id,omitempty"`
+	Bot        string    `json:"bot,omitempty"`
+	Address    string    `json:"address,omitempty"`
+	Group      string    `json:"group,omitempty"`
 }
 
 // alarmChannelState is what is known of the channel, in the state table.
@@ -219,6 +222,13 @@ func (s *Server) alarmRound(ctx context.Context) {
 	if failed(api.AlarmLookStore, "read the settings", err) || !ready {
 		return
 	}
+	if set.NamesSince.IsZero() {
+		set.NamesSince = now
+		if err := s.Store.PutSetting(ctx, store.SettingAlarms, set); err != nil {
+			set.NamesSince = time.Time{} // no real name of a removed machine is said
+			s.logAlarms(ctx, "keep the names of removed machines", err)
+		}
+	}
 	ch := s.alarmChannel(token, set)
 	if c := st.Check; c == nil || now.Sub(c.At) >= alarmCheckEvery || c.At.After(now) {
 		s.checkAlarms(ctx, ch, &set, &st)
@@ -256,11 +266,16 @@ func (s *Server) alarmRound(ctx context.Context) {
 		}
 	}
 	// Without the names the messages go out all the same.
-	names, err := s.Store.RemovedMachineNames(ctx, gone)
+	left, err := s.Store.RemovedMachines(ctx, gone)
 	s.logAlarms(ctx, "read the names of removed machines", err)
 	judge.fleet.removed = map[string]string{}
-	for id, name := range names {
-		judge.fleet.removed[id] = cmp.Or(set.Names[id], alarmShort(name))
+	for id, m := range left {
+		name := set.Names[id]
+		// Its real name only where no other one can have been forgotten.
+		if since := set.NamesSince; name == "" && !since.IsZero() && m.At.After(since) && !m.At.After(now) {
+			name = alarmShort(m.Name)
+		}
+		judge.fleet.removed[id] = name
 	}
 	s.sendAlarms(ctx, ch, &set, &st, rows, seen, judge)
 }

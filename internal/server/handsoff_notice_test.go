@@ -162,6 +162,20 @@ func TestExclusionNoticeViews(t *testing.T) {
 	check(true, 0, 0)
 }
 
+// A machine that was removed has its last name there, or none, and never its id.
+func TestExclusionNoticeOfARemovedMachine(t *testing.T) {
+	l, _ := noticeFixture(t)
+	if err := l.e.st.RevokeMachine(t.Context(), l.id[0], l.e.now()); err != nil {
+		t.Fatal(err)
+	}
+	for display, want := range map[string]string{buildN(0): buildN(0) + " (removed)", "": "Removed machine"} {
+		l.exec(`UPDATE machines SET display_name = ? WHERE id = ?`, display, l.id[0])
+		if got := l.e.srv.exclusionAlerts(t.Context(), l.e.now(), false); len(got) != 1 || got[0].Machine != want {
+			t.Errorf("%+v, want %q", got, want)
+		}
+	}
+}
+
 func TestExclusionNoticeUnavailable(t *testing.T) {
 	l, _ := noticeFixture(t)
 	ctx := t.Context()

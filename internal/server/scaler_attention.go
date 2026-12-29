@@ -92,10 +92,11 @@ func startPowerText(power, took string, polled, failed bool) string {
 
 // removedMachines is what an alert calls those of ids that are not among names.
 func (s *Server) removedMachines(ctx context.Context, names map[string]string, ids []string) (map[string]string, error) {
-	out, err := s.Store.RemovedMachineNames(ctx, slices.DeleteFunc(ids, func(id string) bool { return names[id] != "" }))
-	for id, name := range out {
-		if out[id] = name + " (removed)"; name == "" {
-			delete(out, id)
+	left, err := s.Store.RemovedMachines(ctx, slices.DeleteFunc(ids, func(id string) bool { return names[id] != "" }))
+	out := map[string]string{}
+	for id, m := range left {
+		if m.Name != "" {
+			out[id] = m.Name + " (removed)"
 		}
 	}
 	return out, err
