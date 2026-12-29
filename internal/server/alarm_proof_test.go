@@ -96,6 +96,9 @@ func TestDiskAlarmEnds(t *testing.T) {
 		e.want("silent", e.hear(disk))
 		e.advance(50 * time.Minute)
 		e.want("an hour", e.hear(disk), "sound|STILL OPEN")
+		if !strings.Contains(e.got[0], unseen) {
+			t.Errorf("%q", e.got)
+		}
 		e.machineBeat(er, disks(500))
 		e.want("space", e.hear(disk), "sound|ALARM ENDED")
 	})
