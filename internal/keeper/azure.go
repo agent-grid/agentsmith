@@ -13,6 +13,7 @@ import (
 const (
 	cloudRunning     = string(azurepower.Running)
 	cloudDeallocated = string(azurepower.Deallocated)
+	cloudUnknown     = string(azurepower.Unknown)
 )
 
 func validVMID(id string) bool { return azurepower.ValidVMID(id) }

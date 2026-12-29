@@ -21,7 +21,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
-const usage = "usage: agentsmith service install|uninstall|status server|agent [--user USER] [--data-dir DIR]"
+const usage = "usage: agentsmith service install|uninstall|status server|agent|keeper [--user USER] [--data-dir DIR]"
 
 var accountName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_.-]*$`)
 
@@ -34,7 +34,7 @@ func Main(args []string) error {
 		fmt.Println(platformUsage)
 		return flag.ErrHelp
 	}
-	if len(args) < 2 || (args[1] != "server" && args[1] != "agent") {
+	if len(args) < 2 || (args[1] != "server" && args[1] != "agent" && args[1] != "keeper") {
 		return cliutil.Usagef("%s", platformUsage)
 	}
 	action, role := args[0], args[1]
@@ -50,6 +50,14 @@ func Main(args []string) error {
 	}
 
 	system := os.Geteuid() == 0
+	if role == "keeper" {
+		if err := keeperAccount(system, action, account); err != nil {
+			return err
+		}
+		if action != "install" {
+			account = "root" // the system unit is found without its account
+		}
+	}
 	target, err := serviceUser(system, account)
 	if err != nil {
 		return err
@@ -58,6 +66,15 @@ func Main(args []string) error {
 	uid, err := strconv.ParseUint(target.Uid, 10, 32)
 	if err != nil {
 		return errors.New("invalid service user ID")
+	}
+	if role == "keeper" && action == "install" {
+		if err := keeperAlone(target, os.Getenv("SUDO_UID")); err != nil {
+			return err
+		}
+		u.accounts = systemdAccounts(target, user.Lookup)
+		if runtime.GOOS == "darwin" {
+			u.accounts = launchdAccounts(launchDaemons, target, user.Lookup)
+		}
 	}
 	if action == "install" {
 		if err := u.installPaths(target, dataDir); err != nil {
@@ -98,6 +115,121 @@ func parseFlags(action, role string, args []string) (account, dataDir string, er
 		return "", "", cliutil.Usagef("%s", usage)
 	}
 	return *user, *dir, nil
+}
+
+// keeperAccount: the keeper runs as an account of its own, which must not be
+// able to change its list or what the dashboard and the agent hold (SPEC.md §3.12).
+func keeperAccount(system bool, action, requested string) error {
+	if !system {
+		return cliutil.Usagef("the keeper is a system service: run this as root")
+	}
+	if action == "install" && requested == "" {
+		return cliutil.Usagef("the keeper needs an account of its own, without administrator rights: --user USER")
+	}
+	return nil
+}
+
+const ownAccount = "the keeper needs an account of its own"
+
+// keeperAlone refuses root, whoever called sudo (by its number: a name can have
+// another spelling or an alias), and an account with a dashboard's or an agent's
+// files. Whether it has administrator rights is for the administrator to see.
+func keeperAlone(target *user.User, sudoUID string) error {
+	if target.Uid == "0" {
+		return cliutil.Usagef("the keeper does not run as root")
+	}
+	if target.Uid == sudoUID {
+		return cliutil.Usagef("%s, not that of who installs it", ownAccount)
+	}
+	for _, file := range []string{"server/server.json", "server/agentsmith.db", "agent.json"} {
+		if _, err := os.Lstat(filepath.Join(target.HomeDir, ".agentsmith", file)); !errors.Is(err, os.ErrNotExist) {
+			return cliutil.Usagef("%s: this one holds a dashboard's or an agent's files", ownAccount)
+		}
+	}
+	return nil
+}
+
+type lookupUser func(string) (*user.User, error)
+
+// isAccount reports whether a service with this User runs as target.
+func isAccount(target *user.User, name string, lookup lookupUser) (bool, error) {
+	if name == target.Username {
+		return true, nil
+	}
+	if n, err := strconv.ParseUint(name, 10, 32); err == nil {
+		return strconv.FormatUint(n, 10) == target.Uid, nil
+	}
+	u, err := lookup(name)
+	if err != nil {
+		return false, errors.New("could not see which account a service has: it can't be looked up")
+	}
+	return u.Uid == target.Uid, nil
+}
+
+// systemdAccounts asks systemd which accounts are in effect, wherever they are
+// set: the keeper has target, and the dashboard and the agent don't.
+func systemdAccounts(target *user.User, lookup lookupUser) func(serviceControl) error {
+	return func(ctl serviceControl) error {
+		for _, role := range []string{"keeper", "server", "agent"} {
+			name := unit{role: role}.unitName()
+			out, err := ctl("show", "--property=LoadState", "--property=User", name)
+			if err != nil {
+				return fmt.Errorf("could not see which account %s has: %w", name, err)
+			}
+			state, account, told := "", "", false
+			for line := range strings.Lines(string(out)) {
+				key, value, _ := strings.Cut(strings.TrimSpace(line), "=")
+				switch key {
+				case "LoadState":
+					state = value
+				case "User":
+					account, told = value, true
+				}
+			}
+			if role != "keeper" && state == "not-found" {
+				continue
+			}
+			if state != "loaded" || !told {
+				return fmt.Errorf("could not see which account %s has: systemd says it is %q", name, state)
+			}
+			if account == "" { // systemd's word for root
+				account = "0"
+			}
+			same, err := isAccount(target, account, lookup)
+			switch {
+			case err != nil:
+				return err
+			case role == "keeper" && !same:
+				return fmt.Errorf("something gives %s another account than %s: see `systemctl cat %s`", name, target.Username, name)
+			case role != "keeper" && same:
+				return cliutil.Usagef("%s: %s runs as this one", ownAccount, name)
+			}
+		}
+		return nil
+	}
+}
+
+// launchdAccounts is the same for launchd, where only the definition itself names
+// an account. plist is plutil, which reads each form of it.
+func launchdAccounts(dir string, target *user.User, lookup lookupUser) func(plist serviceControl) error {
+	return func(plist serviceControl) error {
+		for _, role := range []string{"server", "agent"} {
+			path := filepath.Join(dir, unit{role: role}.launchLabel()+".plist")
+			if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			out, err := plist("-extract", "UserName", "raw", "-o", "-", path)
+			if err != nil {
+				return fmt.Errorf("could not see which account another service has: %w", err)
+			}
+			if same, err := isAccount(target, strings.TrimSpace(string(out)), lookup); err != nil {
+				return err
+			} else if same {
+				return cliutil.Usagef("%s: %s runs as this one", ownAccount, unit{role: role}.launchLabel())
+			}
+		}
+		return nil
+	}
 }
 
 func serviceUser(system bool, requested string) (*user.User, error) {
@@ -142,7 +274,7 @@ func (u *unit) installPaths(target *user.User, dataDir string) error {
 				return err
 			}
 		}
-	} else {
+	} else if u.role == "server" {
 		if dataDir == "" {
 			dataDir = filepath.Join(u.home, "server")
 			if target.Uid == "0" {
@@ -170,16 +302,21 @@ func validPath(path string) bool {
 	return filepath.IsAbs(path) && utf8.ValidString(path) && !strings.ContainsFunc(path, unicode.IsControl)
 }
 
+const launchDaemons = "/Library/LaunchDaemons"
+
 func launchd(action string, u unit, target *user.User, uid uint32) error {
 	domain := "system"
-	dir := "/Library/LaunchDaemons"
+	dir := launchDaemons
 	if !u.system {
 		domain = fmt.Sprintf("gui/%d", uid)
 		dir = filepath.Join(target.HomeDir, "Library", "LaunchAgents")
 	}
 	path := filepath.Join(dir, u.launchLabel()+".plist")
-	ctl := serviceCommand("/bin/launchctl")
+	ctl, plutil := serviceCommand("/bin/launchctl"), serviceCommand("/usr/bin/plutil")
 	if action == "install" {
+		if err := u.checkAccounts(plutil); err != nil {
+			return err
+		}
 		if err := makeLogs(u, target, uid); err != nil {
 			return err
 		}
@@ -187,7 +324,7 @@ func launchd(action string, u unit, target *user.User, uid uint32) error {
 			return err
 		}
 	}
-	if err := applyLaunchd(ctl, serviceCommand("/usr/bin/plutil"), action, domain, path, u); err != nil {
+	if err := applyLaunchd(ctl, plutil, action, domain, path, u); err != nil {
 		return err
 	}
 	switch action {
@@ -350,17 +487,68 @@ func applySystemd(ctl serviceControl, action, path string, u unit, stdout io.Wri
 		_, err = ctl("daemon-reload")
 		return err
 	case "install":
-		if err := writeUnit(path, renderSystemd(u)); err != nil {
-			return err
-		}
-		if _, err := ctl("daemon-reload"); err != nil {
-			return err
+		if u.role == "keeper" {
+			if err := replaceChecked(ctl, path, u); err != nil {
+				return err
+			}
+		} else {
+			if err := writeUnit(path, renderSystemd(u)); err != nil {
+				return err
+			}
+			if _, err := ctl("daemon-reload"); err != nil {
+				return err
+			}
 		}
 		if _, err := ctl("enable", name); err != nil {
 			return err
 		}
 		_, err := ctl("restart", name)
 		return err
+	}
+	return nil
+}
+
+// replaceChecked writes the definition, has systemd read it and looks at the
+// accounts that are then in effect. Nothing is started here. When anything fails,
+// what was there before is there again: the same file or link, or none.
+func replaceChecked(ctl serviceControl, path string, u unit) error {
+	aside, err := os.MkdirTemp(filepath.Dir(path), ".agentsmith-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(aside)
+	old := filepath.Join(aside, "old")
+	err = os.Link(path, old)
+	missing := errors.Is(err, os.ErrNotExist)
+	if err != nil && !missing {
+		return err
+	}
+	if err := writeUnit(path, renderSystemd(u)); err != nil {
+		return err
+	}
+	if _, err = ctl("daemon-reload"); err == nil {
+		err = u.checkAccounts(ctl)
+	}
+	if err == nil {
+		return nil
+	}
+	var backErr error
+	if missing {
+		backErr = os.Remove(path)
+	} else {
+		backErr = os.Rename(old, path)
+	}
+	_, reloadErr := ctl("daemon-reload")
+	return errors.Join(err, backErr, reloadErr)
+}
+
+// checkAccounts: a keeper is never installed without this look.
+func (u unit) checkAccounts(ctl serviceControl) error {
+	if u.accounts != nil {
+		return u.accounts(ctl)
+	}
+	if u.role == "keeper" {
+		return errors.New("the accounts of the services were not looked at")
 	}
 	return nil
 }

@@ -58,6 +58,9 @@ type Connection struct {
 	Server ServerAccess  `json:"server"`
 	GitHub GitHubAccess  `json:"github"`
 	Azure  AzureIdentity `json:"azure"`
+	// AlarmFile holds the address of a watcher outside, told after each good
+	// round (alarm.go).
+	AlarmFile string `json:"alarm_url_file"`
 }
 
 type ServerAccess struct {
@@ -228,7 +231,7 @@ func (f File) validate() error {
 	}
 	for i, m := range f.Machines {
 		switch {
-		case !machineRE.MatchString(m.ID):
+		case !machineRE.MatchString(m.ID), strings.EqualFold(m.ID, "none"): // the check says "none"
 			return fmt.Errorf("machine %d has no valid machine_id", i+1)
 		case twice("machine", m.ID):
 			return fmt.Errorf("machine %s is there twice", m.ID)
@@ -279,6 +282,8 @@ func (c Connection) validate() error {
 	switch {
 	case strings.ContainsRune(c.Server.URL, utf8.RuneError):
 		return errors.New("server.url is not valid")
+	case !fullPath(c.AlarmFile):
+		return errors.New("alarm_url_file is not a full path")
 	case !fullPath(c.Server.TokenFile):
 		return errors.New("server.token_file is not a full path")
 	case !appRE.MatchString(c.GitHub.AppID):

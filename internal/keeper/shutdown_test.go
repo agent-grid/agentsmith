@@ -444,9 +444,9 @@ func TestOnlineCheckReadsTheSchedules(t *testing.T) {
 	} {
 		w := newWorld(t, false)
 		c.change(w)
-		problems, err := w.k.online(t.Context())
-		if len(problems) != c.problems || (err != nil) != c.fails || w.moves() != 0 || len(w.azure) != 2 {
-			t.Errorf("%s: %v, %v, %v", name, problems, err, w.azure)
+		seen, err := w.online()
+		if len(seen.problems) != c.problems || (err != nil) != c.fails || w.moves() != 0 || len(w.azure) != 2 {
+			t.Errorf("%s: %v, %v, %v", name, seen.problems, err, w.azure)
 		}
 		if err != nil && strings.Contains(err.Error(), fakeAzure) {
 			t.Errorf("%s: %v", name, err)
