@@ -642,6 +642,33 @@ func TestSlowRunnersKeepNobodyWaiting(t *testing.T) {
 	}
 }
 
+// A runner that got only the short rest of a round keeps its turn, and the first
+// of a round loses it even when it did not get all of its time.
+func TestShortRestOfARoundIsNoTurn(t *testing.T) {
+	t.Parallel()
+	const ms = time.Millisecond
+	for name, round := range map[string]time.Duration{"a short rest": 800 * ms, "none": 600 * ms} {
+		w := newWorld(t, true)
+		w.k.limits.round, w.k.limits.write = round, 600*ms
+		w.put(11, "stop-hold")
+		w.put(21, "stop-hold")
+		w.slow[get11] = true
+		w.before = func(what string) {
+			if what == "GET /orgs/acme/actions/runners/21" {
+				time.Sleep(300 * ms) // more than the rest, less than its own time
+			}
+		}
+		w.setHolds(holdOf(w.f.Machines[0], 1, PhaseRelease), holdOf(w.f.Machines[1], 2, PhaseRelease))
+		for range 4 {
+			w.round()
+			w.advance(15 * time.Second)
+		}
+		if got := w.labels(21); sameLabels(got, []string{"stop-hold"}) {
+			t.Errorf("%s: never its turn: %v", name, w.asked)
+		}
+	}
+}
+
 // One slow runner leaves time for the others in the same round.
 func TestOneSlowRunner(t *testing.T) {
 	t.Parallel()
