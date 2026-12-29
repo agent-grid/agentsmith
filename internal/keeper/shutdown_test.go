@@ -570,7 +570,8 @@ func TestShutdownTimesGetANewAnswer(t *testing.T) {
 	}{
 		"good":        {func(*world) {}, 1, ""},
 		"silent":      {func(w *world) { w.holds = nil }, 0, NoAnswer},
-		"unknown":     {func(w *world) { w.holds.(*Holds).Holds = nil }, 0, BadAnswer},
+		"no list":     {func(w *world) { w.holds.(*Holds).Holds = nil }, 0, BadAnswer},
+		"unknown":     {func(w *world) { w.holds.(*Holds).Holds[0].Phase = "paused" }, 0, BadAnswer},
 		"other label": {func(w *world) { w.holds.(*Holds).HoldLabel = "other" }, 0, HoldLabel},
 		"no decision": {func(w *world) { w.holds.(*Holds).LastDecisionAt = time.Time{} }, 0, NoDecision},
 	} {
@@ -642,12 +643,19 @@ func TestSleepCounts(t *testing.T) {
 	}
 	// A pause that GitHub asked for, and a token, end during a sleep.
 	now := time.Now()
-	gh := &labelClient{now: func() time.Time { return now }, waitFor: now.Add(time.Hour)}
+	gh := &labelClient{now: func() time.Time { return now }, waitFor: now.Add(time.Hour), token: fakeToken, renewAt: now.Add(time.Hour),
+		sign: func(context.Context, []byte) ([]byte, error) { return nil, errPause }}
+	if token, err := gh.bearer(t.Context()); token != fakeToken || err != nil {
+		t.Error("the token was not used")
+	}
 	if !gh.paused() {
 		t.Error("no pause")
 	}
 	if now = slept(t, now, 2*time.Hour); gh.paused() {
 		t.Error("the pause is longer than GitHub asked for")
+	}
+	if token, err := gh.bearer(t.Context()); token != "" || err == nil {
+		t.Error("a token from before the sleep")
 	}
 }
 
