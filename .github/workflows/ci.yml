@@ -18,12 +18,12 @@ name: CI
 #   duration-weighted server race lane.
 # - race-server-fourth: the race tests of every other package and another
 #   duration-weighted server race lane.
-# - race-server-fifth and race-server-sixth: the remaining duration-weighted
+# - race-server-fifth to race-server-eighth: the remaining duration-weighted
 #   server race lanes.
 # - policy: workflow policy, gitleaks and docs tests.
 # - ui: the dashboard in headless Chromium, when what it shows may have changed.
 #   Not required yet.
-# - test: the required check for policy and the six heavy jobs.
+# - test: the required check for policy and the eight heavy jobs.
 #
 # Every job names the shared group and the labels general-ci and linux, never a
 # group alone: that could land on a runner of another platform or purpose. The
@@ -642,9 +642,71 @@ jobs:
           if-no-files-found: ignore
       - *resource_end
 
+  race-server-seventh:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on:
+      group: self-hosted-ci
+      labels: [general-ci, linux]
+    env:
+      GOMAXPROCS: "3"
+    timeout-minutes: 30
+    outputs:
+      docs_only: ${{ steps.paths.outputs.docs_only }}
+    steps:
+      - *resource_start
+      - *checkout
+      - *paths
+      - *setup-go
+      - *fetch_node
+      - run: sh scripts/test-go-race.sh seventh
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup_go.outcome == 'success' }}
+        env:
+          CGO_ENABLED: "1"
+          AGENTSMITH_RACE_TIMINGS: ${{ runner.temp }}/server-race-seventh-${{ github.run_id }}-${{ github.run_attempt }}.json
+      - *remove_node
+      - name: Upload seventh shard timings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: server-race-seventh-timings-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/server-race-seventh-${{ github.run_id }}-${{ github.run_attempt }}-*.json
+          if-no-files-found: ignore
+      - *resource_end
+
+  race-server-eighth:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on:
+      group: self-hosted-ci
+      labels: [general-ci, linux]
+    env:
+      GOMAXPROCS: "3"
+    timeout-minutes: 30
+    outputs:
+      docs_only: ${{ steps.paths.outputs.docs_only }}
+    steps:
+      - *resource_start
+      - *checkout
+      - *paths
+      - *setup-go
+      - *fetch_node
+      - run: sh scripts/test-go-race.sh eighth
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup_go.outcome == 'success' }}
+        env:
+          CGO_ENABLED: "1"
+          AGENTSMITH_RACE_TIMINGS: ${{ runner.temp }}/server-race-eighth-${{ github.run_id }}-${{ github.run_attempt }}.json
+      - *remove_node
+      - name: Upload eighth shard timings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: server-race-eighth-timings-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/server-race-eighth-${{ github.run_id }}-${{ github.run_attempt }}-*.json
+          if-no-files-found: ignore
+      - *resource_end
+
   # Keep the required check running even if a dependency failed or was skipped.
   test:
-    needs: [race-server-first, race-server-rest, race-server-third, race-server-fourth, race-server-fifth, race-server-sixth, policy]
+    needs: [race-server-first, race-server-rest, race-server-third, race-server-fourth, race-server-fifth, race-server-sixth, race-server-seventh, race-server-eighth, policy]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on:
       group: self-hosted-ci
@@ -652,7 +714,7 @@ jobs:
     timeout-minutes: 2
     steps:
       - *resource_start
-      - name: Require policy and the six race lanes
+      - name: Require policy and the eight race lanes
         id: aggregate
         if: always()
         env:
@@ -668,6 +730,10 @@ jobs:
           FIFTH_DOCS_ONLY: ${{ needs.race-server-fifth.outputs.docs_only }}
           SIXTH: ${{ needs.race-server-sixth.result }}
           SIXTH_DOCS_ONLY: ${{ needs.race-server-sixth.outputs.docs_only }}
+          SEVENTH: ${{ needs.race-server-seventh.result }}
+          SEVENTH_DOCS_ONLY: ${{ needs.race-server-seventh.outputs.docs_only }}
+          EIGHTH: ${{ needs.race-server-eighth.result }}
+          EIGHTH_DOCS_ONLY: ${{ needs.race-server-eighth.outputs.docs_only }}
           POLICY: ${{ needs.policy.result }}
         run: |
           set -eu
@@ -678,10 +744,12 @@ jobs:
           test "$FOURTH" = success
           test "$FIFTH" = success
           test "$SIXTH" = success
+          test "$SEVENTH" = success
+          test "$EIGHTH" = success
           # A heavy job that found only docs has tested nothing. That counts only
-          # on a pull request, and only when all six say so.
-          case "$GITHUB_EVENT_NAME:$FIRST_DOCS_ONLY:$REST_DOCS_ONLY:$THIRD_DOCS_ONLY:$FOURTH_DOCS_ONLY:$FIFTH_DOCS_ONLY:$SIXTH_DOCS_ONLY" in
-            *:false:false:false:false:false:false | pull_request:true:true:true:true:true:true) ;;
+          # on a pull request, and only when all eight say so.
+          case "$GITHUB_EVENT_NAME:$FIRST_DOCS_ONLY:$REST_DOCS_ONLY:$THIRD_DOCS_ONLY:$FOURTH_DOCS_ONLY:$FIFTH_DOCS_ONLY:$SIXTH_DOCS_ONLY:$SEVENTH_DOCS_ONLY:$EIGHTH_DOCS_ONLY" in
+            *:false:false:false:false:false:false:false:false | pull_request:true:true:true:true:true:true:true:true) ;;
             *) exit 1 ;;
           esac
       - *resource_end

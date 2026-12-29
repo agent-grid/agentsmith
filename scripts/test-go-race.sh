@@ -57,9 +57,9 @@ compile)
 	# shellcheck disable=SC2086 # The race flags are separate words.
 	exec go test -race $race_scope -count=1 -exec true ./...
 	;;
-first|rest|third|fourth|fifth|sixth) lane=$1 ;;
+first|rest|third|fourth|fifth|sixth|seventh|eighth) lane=$1 ;;
 *)
-	echo "usage: $0 other|first|rest|third|fourth|fifth|sixth|compile" >&2
+	echo "usage: $0 other|first|rest|third|fourth|fifth|sixth|seventh|eighth|compile" >&2
 	exit 2
 	;;
 esac
