@@ -170,7 +170,7 @@ Such a program reads the tool `scaler_holds` over [MCP](connect-an-agent.md). It
   3. On the machine, pipe it to `agentsmith runner remove NAME --token -`. That takes the runner off GitHub too. Without a token only the machine forgets it: the old one stays registered at GitHub with its old labels until you delete it there.
   4. Get a registration token the same way, with `registration-token` for `remove-token`, and pipe it to `agentsmith runner add --repo acme/web --no-default-labels --labels size-s --token -` ([agents.md](agents.md)).
 
-  If the new runner gets the name of the old one, the dashboard still counts it with the default labels, for waiting jobs and in the suggested `runs-on` line, until it has read GitHub's runner list again. That corrects itself, normally within a few minutes.
+  If the new runner gets the name of the old one, the dashboard goes by what the agent reports until it has read GitHub's runner list again. With an agent too old to report such runners it still counts the default labels for waiting jobs, and suggests no `runs-on` line for that runner. That corrects itself, normally within a few minutes.
 - **A runner of an organization** has to be in a group that is limited to selected repositories, and the dashboard has to watch all of them.
 - **No workflow may ask for the label `stop-hold`.**
 - **The waiting jobs** have to be read at least every 90 seconds (`queue_interval_s`; with a GitHub App it is 60 unless you change it).

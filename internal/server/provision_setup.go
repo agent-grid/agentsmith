@@ -139,7 +139,9 @@ func (s *Server) repoLines(ctx context.Context, repo string, roles []string) (li
 				continue
 			}
 			count[[2]string{strings.ToLower(h.OS), strings.ToLower(h.Arch)}]++
-			if l := runnerLine(h, r.labels, roles); l != "" {
+			// An older agent can't say that a runner has no default labels, so for one
+			// registered again no line until GitHub's list has it.
+			if l := runnerLine(h, r.labels, roles); l != "" && !r.maybeOld {
 				online[l] = online[l] || m.serving() && r.listener
 			}
 		}

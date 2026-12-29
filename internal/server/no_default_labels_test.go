@@ -251,3 +251,46 @@ func TestSuggestedLineFollowsGitHub(t *testing.T) {
 	list(`["stop-hold"]`)
 	want("held before a stop", own, nil)
 }
+
+// A runner removed and added again under its name has a new id. Until GitHub's
+// list is read again, the old entry says nothing about it.
+func TestRegisteredAgainUnderItsName(t *testing.T) {
+	type m = map[string]any
+	f := newOwnLabels(t)
+	old := func(labels string) {
+		f.exec(`DELETE FROM gh_runners`)
+		f.exec(`INSERT INTO gh_runners (repo, id, name, os, status, busy, labels_json, seen_at) VALUES ('acme/web', 501, 'linux-x64-1', 'Linux', 'online', 0, ?, ?)`, labels, f.e.now().Unix())
+	}
+	old(`["self-hosted","Linux","X64","size-s"]`)
+	f.report(m{"github_runner_id": 501})
+	f.want("before", true)
+	f.report(m{"github_runner_id": 502, "no_default_labels": true})
+	f.want("added again without the defaults", false)
+	old(`["size-s"]`)
+	f.report(m{"github_runner_id": 501, "no_default_labels": true})
+	f.want("the same registration", false)
+
+	f = newOnlyRunners(t)
+	for _, c := range []struct {
+		name, listed string
+		runner       m
+		want         []string
+	}{
+		{"without the defaults now", `["self-hosted","Linux","X64","size-s"]`, m{"no_default_labels": true}, []string{"[size-s]"}},
+		{"with another role", `["size-m"]`, m{"no_default_labels": true}, []string{"[size-s]"}},
+		{"the agent can't say", `["self-hosted","Linux","X64","size-s"]`, m{}, []string{}},
+		{"the agent can't say, none before", `["size-s"]`, m{}, []string{}},
+		{"not registered by AgentSmith", `["size-s"]`, m{"managed": false}, []string{}},
+	} {
+		old(c.listed)
+		r := m{"labels": []string{"size-s"}, "github_runner_id": 502}
+		maps.Copy(r, c.runner)
+		if got := f.suggested(map[string]m{"linux-x64-1": r}, []string{"size-s"}); !slices.Equal(got, c.want) {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+		f.exec(`UPDATE gh_runners SET id = 502, labels_json = '["size-s"]'`) // read again
+		if got := f.suggested(map[string]m{"linux-x64-1": r}, []string{"size-s"}); !slices.Equal(got, []string{"[size-s]"}) {
+			t.Errorf("%s, list read again: got %q", c.name, got)
+		}
+	}
+}

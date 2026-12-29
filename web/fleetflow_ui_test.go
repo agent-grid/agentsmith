@@ -395,6 +395,70 @@ process.exit(0);`)
 	}
 }
 
+// The first line, which the test workflow asks for, is the server's first: an
+// online runner's. And a line with agentsmith never stands above the sentence
+// that jobs asking for it won't reach these runners.
+func TestMakeItRunOrderAndOldLabel(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	dom := filepath.Join(dir, "dom.mjs")
+	if err := os.WriteFile(dom, []byte(`globalThis.GH_STATE = "connected";`+"\n"+fakeDOM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := runJS(t, `await import("`+filepath.ToSlash(dom)+`");
+const f = await import("./js/fleetflow.js");
+const LINUX = "[self-hosted, Linux, X64, ci]", MAC = "[self-hosted, macOS, ARM64, ci]", OLD = "[self-hosted, Linux, X64, agentsmith]";
+const make = (st, lines) => f.makeItRunSection(st, { path: "x.yml", run_url: "https://github.com/acme/web", runs_on: lines, pools: [],
+  yaml: "hello:\n    runs-on: " + lines[0] + "\n" }).textContent.replace(/\s+/g, " ");
+const st = { repo: "acme/web", runs_on: [LINUX, MAC], machines: [] };
+const s = make(st, [MAC, LINUX]);
+const warns = lines => make(null, lines).includes("Workflows that still ask for agentsmith");
+console.log([f.workflowLines(st, { runs_on: [MAC, LINUX] })[0] === MAC, s.includes("hello: runs-on: " + MAC), s.indexOf(MAC) < s.indexOf(LINUX),
+  warns([LINUX]), warns(["[agentsmith-ci]"]), warns([OLD]), warns([LINUX, OLD]), warns(["[agentsmith]"])].join(" "));
+process.exit(0);`)
+	if got != "true true true true true false false false" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// While machines of a request come online one after another, the lines follow:
+// built again for each, not on every poll.
+func TestMakeItRunFollowsMachines(t *testing.T) {
+	t.Parallel()
+	got := runFleetDialog(t, "fleetlive", `const LINUX = "[self-hosted, Linux, X64, ci]", MAC = "[self-hosted, macOS, ARM64, ci]";
+let online = 1, asked = 0, polls = 0;
+api.provisionRequest = async id => { polls++; return { id, repo: "acme/web", open: true, labels: ["ci"], runs_on: [LINUX, MAC], machines: [
+  { machine_id: "a", name: "box-1", os: "linux", arch: "amd64", count: 1, state: "online", runner_names: ["linux-x64-1"] },
+  { machine_id: "b", name: "mini-1", os: "darwin", arch: "arm64", count: 1, state: online > 1 ? "online" : "creating", runner_names: ["macos-arm64-1"] }] }; };
+api.testWorkflow = async () => { asked++; const lines = online > 1 ? [LINUX, MAC] : [LINUX];
+  return { path: "x.yml", exists: false, run_url: "https://github.com/acme/web", yaml: "runs-on: " + LINUX, runs_on: lines, pools: [] }; };
+const has = l => text(d).includes("runs-on: " + l);
+const more = async () => { const at = polls + 3; await waitFor(() => polls >= at, "three polls"); };
+await waitFor(() => has(LINUX), "the first line");
+await more();
+const out = [has(MAC), asked];
+online = 2;
+await waitFor(() => has(MAC), "the second line");
+await more();
+console.log([...out, has(LINUX), asked].join(" "));`)
+	if got != "false 1 true 2" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// Without a line there is no Make it run: not in the dialog, nor on the repo page.
+func TestNoMakeItRunWithoutALine(t *testing.T) {
+	t.Parallel()
+	got := runFleetDialog(t, "fleetdone", `
+api.testWorkflow = async () => ({ path: "x.yml", exists: true, run_url: "https://github.com/acme/web", yaml: "", runs_on: [], pools: [] });
+await waitFor(() => text(d).includes("Add runners on more machines"), "the result");
+const page = tw => text(f.repoStatus(ctx, "acme/web", { requests: [], runners: [{ machine_id: "a", machine: "box-1", name: "linux-x64-1", status: "online", labels: ["size-s"] }] }, tw)).includes("Make it run");
+console.log([text(d).includes("Make it run"), page(await api.testWorkflow()), page(null), page({ ...(await api.testWorkflow()), runs_on: ["[size-s]"] })].join(" "));`)
+	if got != "false false false true" {
+		t.Fatalf("got %q", got)
+	}
+}
+
 // The whole way over the mock: the repo's only runner has none of GitHub's
 // default labels.
 func TestMakeItRunOwnLabels(t *testing.T) {
