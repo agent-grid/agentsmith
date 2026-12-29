@@ -1,6 +1,7 @@
 package keeper
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,8 @@ import (
 
 // errUnfit is not silence: the server is there, and may be stopping a machine.
 var errUnfit = errors.New("the dashboard's list of holds has another form")
+
+var errNoHolds = errors.New("the dashboard gave no list of holds")
 
 // holdReader asks the dashboard for its holds with a read-only API token.
 type holdReader struct {
@@ -43,19 +46,64 @@ func (r *holdReader) read(ctx context.Context) (*Holds, error) {
 	if status != http.StatusOK {
 		return nil, statusError{"the dashboard", status}
 	}
+	return holdsIn(answer)
+}
+
+// answerKeys are the names that decide something, by their folded form.
+var answerKeys = func() map[string]string {
+	out := map[string]string{}
+	for _, k := range []string{"jsonrpc", "id", "result", "error", "isError", "structuredContent", "as_of", "complete", "last_decision_at",
+		"hold_label", "holds", "machine_id", "phase", "since", "runners", "github_id", "name", "scope", "labels"} {
+		out[fold(k)] = k
+	}
+	return out
+}()
+
+// holdsIn reads the whole answer to our one request. Only an error that the
+// dashboard names itself is silence. Anything else that is not exactly the
+// expected form is errUnfit, since it may say that a machine is being stopped.
+func holdsIn(answer []byte) (*Holds, error) {
+	// Valid first: it also bounds how deep the answer goes.
+	if !json.Valid(answer) || plainKeys(json.NewDecoder(bytes.NewReader(answer)), func(key string) bool {
+		known, ours := answerKeys[fold(key)]
+		return !ours || known == key
+	}) != nil {
+		return nil, errUnfit
+	}
 	var out struct {
-		ID     int             `json:"id"`
-		Error  json.RawMessage `json:"error"`
-		Result struct {
-			IsError bool            `json:"isError"`
-			Holds   json.RawMessage `json:"structuredContent"`
+		Version string `json:"jsonrpc"`
+		ID      *int   `json:"id"`
+		Error   *struct {
+			Code *int `json:"code"`
+		} `json:"error"`
+		Result *struct {
+			IsError bool                       `json:"isError"`
+			Holds   map[string]json.RawMessage `json:"structuredContent"`
 		} `json:"result"`
 	}
-	if json.Unmarshal(answer, &out) != nil || out.ID != 1 || out.Error != nil || out.Result.IsError {
-		return nil, errors.New("the dashboard gave no list of holds")
+	if json.Unmarshal(answer, &out) != nil || out.Version != "2.0" || (out.Error == nil) == (out.Result == nil) {
+		return nil, errUnfit
 	}
+	if out.Error != nil {
+		if out.Error.Code == nil || out.ID != nil && *out.ID != 1 {
+			return nil, errUnfit
+		}
+		return nil, errNoHolds
+	}
+	if out.ID == nil || *out.ID != 1 {
+		return nil, errUnfit
+	}
+	if out.Result.IsError {
+		return nil, errNoHolds
+	}
+	for _, k := range []string{"as_of", "complete", "hold_label", "holds"} {
+		if v := out.Result.Holds[k]; v == nil || string(v) == "null" {
+			return nil, errUnfit
+		}
+	}
+	raw, err := json.Marshal(out.Result.Holds)
 	var holds Holds
-	if json.Unmarshal(out.Result.Holds, &holds) != nil || holds.Holds == nil {
+	if err != nil || json.Unmarshal(raw, &holds) != nil {
 		return nil, errUnfit
 	}
 	return &holds, nil

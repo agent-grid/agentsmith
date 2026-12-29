@@ -1,17 +1,24 @@
 package keeper
 
 import (
+	"crypto/tls"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -36,7 +43,7 @@ func TestSourceSendsOnlyTheCalls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	built := map[string]int{}
+	built, sent := map[string]int{}, map[string]int{}
 	for _, name := range names {
 		if strings.HasSuffix(name, "_test.go") {
 			continue
@@ -58,9 +65,13 @@ func TestSourceSendsOnlyTheCalls(t *testing.T) {
 			switch x.Sel.Name {
 			case "NewRequest", "NewRequestWithContext":
 				built[name]++
-			case "MethodDelete", "MethodPatch", "Get", "Post", "PostForm", "Head":
-				if id, ok := x.X.(*ast.Ident); ok && id.Name == "http" {
-					t.Errorf("%s: http.%s", name, x.Sel.Name)
+			case "Do":
+				sent[name]++
+			case "MethodDelete", "MethodPatch", "Post", "PostForm", "Head", "RoundTrip", "DefaultClient":
+				t.Errorf("%s: .%s", name, x.Sel.Name)
+			case "Get": // of a header, not of a client
+				if id, ok := x.X.(*ast.Ident); !ok || id.Name != "header" {
+					t.Errorf("%s: .Get", name)
 				}
 			}
 			return true
@@ -69,9 +80,13 @@ func TestSourceSendsOnlyTheCalls(t *testing.T) {
 	if want := map[string]int{"github.go": 1, "vault.go": 1, "server.go": 1}; !reflect.DeepEqual(built, want) {
 		t.Fatalf("requests are built in %v, want %v", built, want)
 	}
+	if want := map[string]int{"vault.go": 1}; !reflect.DeepEqual(sent, want) {
+		t.Fatalf("requests are sent in %v, want %v", sent, want)
+	}
 }
 
 func TestHoldAndRelease(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t, true)
 	m := w.f.Machines[0]
 	if !w.round() || len(w.puts()) != 0 {
@@ -111,6 +126,7 @@ func TestHoldAndRelease(t *testing.T) {
 
 // Whatever a request fails with, the next round looks first and goes on.
 func TestFailuresAreLookedAtBeforeTheNextTry(t *testing.T) {
+	t.Parallel()
 	const put, read, list = "PUT /orgs/acme/actions/runners/11/labels", "GET /orgs/acme/actions/runners/11", "GET /orgs/acme/actions/runners"
 	for name, c := range map[string]struct {
 		fail   map[string]int
@@ -155,6 +171,7 @@ func TestFailuresAreLookedAtBeforeTheNextTry(t *testing.T) {
 
 // Between the list and the write a runner can change. The last read decides.
 func TestTheLastReadDecides(t *testing.T) {
+	t.Parallel()
 	for name, c := range map[string]struct {
 		change func(*world)
 		phase  string
@@ -197,6 +214,7 @@ func TestTheLastReadDecides(t *testing.T) {
 }
 
 func TestDefaultLabelsAreNotHeld(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t, true)
 	w.runners[0].Labels[0].Type = "read-only"
 	w.setHolds(holdOf(w.f.Machines[0], 1, PhaseHold))
@@ -208,6 +226,7 @@ func TestDefaultLabelsAreNotHeld(t *testing.T) {
 
 // The label that can't be taken off turned up after the list was read.
 func TestDefaultLabelInTheLastRead(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t, true)
 	w.setHolds(holdOf(w.f.Machines[0], 1, PhaseHold))
 	w.before = func(what string) {
@@ -224,6 +243,7 @@ func TestDefaultLabelInTheLastRead(t *testing.T) {
 
 // Success with other labels than those asked for is no success.
 func TestAnswerWithOtherLabels(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t, true)
 	w.deaf = true
 	w.setHolds(holdOf(w.f.Machines[0], 1, PhaseHold))
@@ -234,6 +254,7 @@ func TestAnswerWithOtherLabels(t *testing.T) {
 
 // A held runner of no listed machine takes the place of max_held.
 func TestHeldElsewhereCounts(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t, true)
 	w.put(900, "stop-hold")
 	w.setHolds(holdOf(w.f.Machines[0], 1, PhaseHold))
@@ -245,6 +266,7 @@ func TestHeldElsewhereCounts(t *testing.T) {
 
 // Our runners are on the second page.
 func TestEveryPageIsRead(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t, true)
 	var more []ghRunner
 	for i := range int64(100) {
@@ -258,6 +280,7 @@ func TestEveryPageIsRead(t *testing.T) {
 }
 
 func TestSilentServer(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t, true)
 	m := w.f.Machines[0]
 	w.setHolds(holdOf(m, 1, PhaseHold))
@@ -284,6 +307,7 @@ func TestSilentServer(t *testing.T) {
 // A server that answers something else is there and may be stopping a machine:
 // its machines stay held however long it takes, and the wait begins after it.
 func TestServerInAnotherFormIsNotSilent(t *testing.T) {
+	t.Parallel()
 	at := t0.Format(time.RFC3339)
 	for name, answer := range map[string]any{
 		"an id that is a number": map[string]any{"as_of": at, "complete": true, "hold_label": "stop-hold", "holds": []any{map[string]any{"id": 1}}},
@@ -297,21 +321,21 @@ func TestServerInAnotherFormIsNotSilent(t *testing.T) {
 		w.mu.Lock()
 		w.holds, w.power[m.AzureID] = nil, "running"
 		w.mu.Unlock()
-		for range 70 {
-			w.advance(15 * time.Second)
+		for range 35 {
+			w.advance(30 * time.Second)
 			w.round()
 		}
 		silent := w.holds
 		w.holds = answer
-		for range 30 {
-			w.advance(15 * time.Second)
+		for range 15 {
+			w.advance(30 * time.Second)
 			if w.round() || !slices.Contains(w.k.said, Report{"", BadAnswer}) {
 				t.Fatalf("%s: %v", name, w.k.said)
 			}
 		}
 		w.holds = silent
-		for range 80 {
-			w.advance(15 * time.Second)
+		for range 40 {
+			w.advance(30 * time.Second)
 			w.round()
 		}
 		if n := len(w.puts()); n != 2 {
@@ -321,6 +345,7 @@ func TestServerInAnotherFormIsNotSilent(t *testing.T) {
 }
 
 func TestWatchOnlyWritesNothing(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t, false) // the fake checks that the token may only read
 	w.setHolds(holdOf(w.f.Machines[0], 1, PhaseHold))
 	w.round()
@@ -330,6 +355,7 @@ func TestWatchOnlyWritesNothing(t *testing.T) {
 }
 
 func TestAnotherRightIsRefused(t *testing.T) {
+	t.Parallel()
 	for act, granted := range map[bool]string{true: "read", false: "write"} {
 		w := newWorld(t, act)
 		w.granted = granted
@@ -340,6 +366,7 @@ func TestAnotherRightIsRefused(t *testing.T) {
 }
 
 func TestPauseOfGitHubIsKept(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t, true)
 	w.fail["GET /orgs/acme/actions/runners"] = http.StatusTooManyRequests
 	w.round()
@@ -356,6 +383,7 @@ func TestPauseOfGitHubIsKept(t *testing.T) {
 }
 
 func TestChangedListWhileRunning(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t, true)
 	w.setHolds(holdOf(w.f.Machines[0], 1, PhaseHold))
 	good := w.f
@@ -366,6 +394,7 @@ func TestChangedListWhileRunning(t *testing.T) {
 		"gone":          {func() (File, error) { return File{}, os.ErrNotExist }, ListRefused},
 		"refused":       {func() (File, error) { return File{}, errors.New("writable by group") }, ListRefused},
 		"switched off":  {func() (File, error) { f := good; f.Act = false; return f, nil }, RestartNeeded},
+		"hold label":    {func() (File, error) { f := good; f.HoldLabel = "x-hold"; return f, nil }, RestartNeeded},
 		"other sign-in": {func() (File, error) { f := good; f.GitHub.InstallationID++; return f, nil }, RestartNeeded},
 	} {
 		w.k.load = c.load
@@ -380,7 +409,7 @@ func TestChangedListWhileRunning(t *testing.T) {
 	short.Machines = good.Machines[1:]
 	w.k.load = func() (File, error) { return short, nil }
 	w.round()
-	if !slices.Contains(w.k.said, Report{"", StillHeld}) || !slices.Contains(w.k.said, Report{"m1", NotListed}) {
+	if !slices.Contains(w.k.said, Report{"", StillHeld}) || !slices.Contains(w.k.said, Report{"", NotListed}) {
 		t.Fatalf("%v", w.k.said)
 	}
 	w.k.first = short
@@ -390,6 +419,7 @@ func TestChangedListWhileRunning(t *testing.T) {
 }
 
 func TestOnlineCheck(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t, false)
 	if problems, err := w.k.online(t.Context()); err != nil || len(problems) != 0 {
 		t.Fatalf("%v %v", problems, err)
@@ -410,6 +440,7 @@ func TestOnlineCheck(t *testing.T) {
 
 // Failing answers quote the token, and nothing of it reaches a log or an error.
 func TestNoSecretInTheLog(t *testing.T) {
+	t.Parallel()
 	for _, fail := range []string{"GET /orgs/acme/actions/runners", "GET /orgs/acme/actions/runners/11", "PUT /orgs/acme/actions/runners/11/labels", "POST /app/installations/456/access_tokens"} {
 		w := newWorld(t, true)
 		w.setHolds(holdOf(w.f.Machines[0], 1, PhaseHold))
@@ -433,27 +464,484 @@ func TestLock(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the keeper does not run there")
 	}
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := lock(dir); err == nil {
-		t.Fatal("a folder others can read")
-	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	first, err := lock(dir)
+	list := filepath.Join(t.TempDir(), "keeper.json")
+	first, err := lock(list)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := lock(dir); err == nil {
+	if _, err := lock(list); err == nil {
 		t.Fatal("two keepers at once")
 	}
 	first.Close()
-	again, err := lock(dir)
+	again, err := lock(list)
 	if err != nil {
 		t.Fatal(err)
 	}
 	again.Close()
+}
+
+const get11, put11 = "GET /orgs/acme/actions/runners/11", "PUT /orgs/acme/actions/runners/11/labels"
+
+// Whatever takes the ground from a write while its runner is read stops it.
+func TestNoWriteOnOldGround(t *testing.T) {
+	t.Parallel()
+	const s = time.Second
+	for name, c := range map[string]struct {
+		phase  string
+		since  time.Duration // how long ago the hold was asked for
+		aged   time.Duration // of the answer
+		during func(*world)
+		writes bool
+	}{
+		"in time":              {PhaseHold, 890 * s, 50 * s, func(w *world) { w.now = w.now.Add(9 * s) }, true},
+		"the answer is old":    {PhaseHold, 60 * s, 50 * s, func(w *world) { w.now = w.now.Add(11 * s) }, false},
+		"the same, back":       {PhaseRelease, 60 * s, 50 * s, func(w *world) { w.now = w.now.Add(11 * s) }, false},
+		"the hold is old":      {PhaseHold, 890 * s, 0, func(w *world) { w.now = w.now.Add(11 * s) }, false},
+		"back has no such end": {PhaseRelease, 890 * s, 0, func(w *world) { w.now = w.now.Add(11 * s) }, true},
+		"switched off":         {PhaseRelease, 0, 0, func(w *world) { w.f.Act = false }, false},
+		"another limit":        {PhaseHold, 0, 0, func(w *world) { w.f.MaxHeld++ }, false},
+		"machine taken out":    {PhaseHold, 0, 0, func(w *world) { w.f.Machines = w.f.Machines[1:] }, false},
+		"list gone":            {PhaseHold, 0, 0, func(w *world) { w.loadErr = os.ErrNotExist }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, true)
+			if c.phase == PhaseRelease {
+				w.put(11, "stop-hold")
+				w.put(12, "stop-hold")
+			}
+			h := holdOf(w.f.Machines[0], 1, c.phase)
+			h.Since = w.now.Add(-c.since)
+			w.setHolds(h)
+			w.holds.(*Holds).AsOf = w.now.Add(-c.aged)
+			w.before = func(what string) {
+				if what == get11 {
+					w.mu.Lock()
+					defer w.mu.Unlock()
+					c.during(w)
+				}
+			}
+			w.round()
+			if wrote := slices.Contains(w.puts(), put11); wrote != c.writes || !wrote && !slices.Contains(w.k.said, Report{"m1", WriteFailed}) {
+				t.Fatalf("%v %v", w.puts(), w.k.said)
+			}
+		})
+	}
+}
+
+// The token is due for renewal while the runner is read: signing in between
+// would make that read old.
+func TestNoSignInBetweenReadAndWrite(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, true)
+	w.life = time.Minute
+	w.setHolds(holdOf(w.f.Machines[0], 1, PhaseHold))
+	w.before = func(what string) {
+		if what == get11 {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			w.now = w.now.Add(35 * time.Second)
+		}
+	}
+	w.round()
+	if i := slices.Index(w.asked, get11); i < 0 || len(w.asked) < i+2 || w.asked[i+1] != put11 {
+		t.Fatalf("%v", w.asked)
+	}
+}
+
+func TestEachRequestGoesOutOnce(t *testing.T) {
+	var mu sync.Mutex
+	from := map[string]bool{}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		from[r.RemoteAddr] = r.ProtoMajor == 1
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+	client := newHTTP(requestTimeout)
+	client.Transport.(*http.Transport).TLSClientConfig = &tls.Config{RootCAs: srv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs}
+	for range 2 {
+		req, err := http.NewRequest(http.MethodPut, srv.URL, strings.NewReader("{}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status, _, _, err := fetch(client, req); err != nil || status != http.StatusOK {
+			t.Fatal(status, err)
+		}
+	}
+	if len(from) != 2 || slices.Contains(slices.Collect(maps.Values(from)), false) {
+		t.Fatalf("connections %v: want two of HTTP/1", from)
+	}
+}
+
+func TestNoProxyWithoutTLS(t *testing.T) {
+	old := envProxy
+	t.Cleanup(func() { envProxy = old })
+	envProxy = func(*http.Request) (*url.URL, error) { return url.Parse("http://proxy.example.com") }
+	for address, want := range map[string]bool{"http://ci.example.com/mcp": false, "https://ci.example.com/mcp": true} {
+		req, err := http.NewRequest(http.MethodPost, address, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := newHTTP(requestTimeout).Transport.(*http.Transport).Proxy(req); err != nil || (got != nil) != want {
+			t.Errorf("%s: proxy %v, %v", address, got, err)
+		}
+	}
+}
+
+// A machine that waits alone and a cloud that never answers for it: the others
+// still go back, by the server's word and by their own wait.
+func TestSlowCloudKeepsNobodyWaiting(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, true)
+	w.k.limits.cloud = 10 * time.Millisecond
+	w.f.MaxHeld, w.k.first.MaxHeld = 2, 2
+	m1, m2 := w.f.Machines[0], w.f.Machines[1]
+	w.put(11, "stop-hold")
+	w.put(12, "stop-hold")
+	w.put(21, "stop-hold")
+	w.slow[m1.AzureID], w.power[m2.AzureID] = true, "running"
+	for range 42 {
+		w.round()
+		w.advance(30 * time.Second)
+	}
+	if got := w.puts(); !reflect.DeepEqual(got, []string{"PUT /orgs/acme/actions/runners/21/labels"}) {
+		t.Fatalf("alone: %v", got)
+	}
+	w.put(21, "stop-hold")
+	w.setHolds(holdOf(m2, 1, PhaseRelease))
+	w.round()
+	if got := w.puts(); len(got) != 2 {
+		t.Fatalf("release: %v", got)
+	}
+}
+
+// Runners that are slow in each round come first in the file. The rest is
+// written all the same.
+func TestSlowRunnersKeepNobodyWaiting(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, true)
+	w.k.limits.round, w.k.limits.write = 1000*time.Millisecond, 900*time.Millisecond
+	w.f.MaxHeld = 2
+	w.k.first = w.f
+	m1, m2 := w.f.Machines[0], w.f.Machines[1]
+	for _, id := range []int64{11, 12, 21} {
+		w.put(id, "stop-hold")
+	}
+	w.slow[get11], w.slow["GET /orgs/acme/actions/runners/12"] = true, true
+	w.setHolds(holdOf(m1, 1, PhaseRelease), holdOf(m2, 2, PhaseRelease))
+	for range 3 { // each of the two slow ones takes a round
+		if w.round() {
+			t.Fatal("called good")
+		}
+		w.advance(15 * time.Second)
+	}
+	if got := w.labels(21); !sameLabels(got, m2.Runners[0].Labels) {
+		t.Fatalf("never its turn: %v", w.asked)
+	}
+}
+
+// One slow runner leaves time for the others in the same round.
+func TestOneSlowRunner(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, true)
+	w.k.limits.round, w.k.limits.write = 5*time.Second, 50*time.Millisecond
+	w.put(11, "stop-hold")
+	w.put(12, "stop-hold")
+	w.slow[get11] = true
+	w.setHolds(holdOf(w.f.Machines[0], 1, PhaseRelease))
+	w.round()
+	if got := w.puts(); !reflect.DeepEqual(got, []string{"PUT /orgs/acme/actions/runners/12/labels"}) {
+		t.Fatalf("%v", got)
+	}
+}
+
+// The way back comes before a new hold.
+func TestReleaseBeforeHold(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, true)
+	w.f.MaxHeld = 2
+	w.k.first = w.f
+	w.put(21, "stop-hold")
+	w.setHolds(holdOf(w.f.Machines[0], 1, PhaseHold), holdOf(w.f.Machines[1], 2, PhaseRelease))
+	w.round()
+	if got := w.puts(); len(got) != 3 || got[0] != "PUT /orgs/acme/actions/runners/21/labels" {
+		t.Fatalf("%v", got)
+	}
+}
+
+// A time in which nobody looked proves nothing: every wait begins again.
+func TestGapBeginsTheWaitAgain(t *testing.T) {
+	t.Parallel()
+	for name, gap := range map[string]func(*world){
+		"no round": func(w *world) { w.advance(21 * time.Minute) },
+		"list refused": func(w *world) {
+			w.loadErr = errors.New("writable by group")
+			for range 42 {
+				w.advance(30 * time.Second)
+				w.round()
+			}
+			w.loadErr = nil
+		},
+		"switched off": func(w *world) {
+			w.f.Act = false
+			w.advance(30 * time.Second)
+			w.round()
+			w.f.Act = true
+			for range 25 {
+				w.advance(30 * time.Second)
+				w.round()
+			}
+		},
+	} {
+		w := newWorld(t, true)
+		w.put(11, "stop-hold")
+		w.put(12, "stop-hold")
+		w.power[w.f.Machines[0].AzureID] = "running"
+		for range 20 {
+			w.round()
+			w.advance(30 * time.Second)
+		}
+		gap(w)
+		for range 5 {
+			w.round()
+			w.advance(30 * time.Second)
+		}
+		if got := w.puts(); len(got) != 0 {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
+
+// Only an error that the dashboard names is silence. An answer that says
+// anything else than expected may say that a machine is being stopped.
+func TestAnswersOfTheDashboard(t *testing.T) {
+	t.Parallel()
+	const holds = `{"as_of":"2026-12-28T12:00:00Z","complete":true,"hold_label":"stop-hold","holds":[]}`
+	whole := func(id, result string) string { return `{"jsonrpc":"2.0","id":` + id + `,"result":` + result + `}` }
+	content := func(s string) string {
+		return whole("1", `{"content":[{"type":"text","text":"x"}],"structuredContent":`+s+`}`)
+	}
+	for name, c := range map[string]struct {
+		raw         string
+		good, unfit bool
+	}{
+		"good":              {content(holds), true, false},
+		"a new field":       {content(`{"x-new":1,` + holds[1:]), true, false},
+		"tool error":        {whole("1", `{"isError":true,"content":[]}`), false, false},
+		"rpc error":         {`{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"x"}}`, false, false},
+		"rpc error, no id":  {`{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"x"}}`, false, false},
+		"error of another":  {`{"jsonrpc":"2.0","id":2,"error":{"code":-32603}}`, false, true},
+		"error and result":  {`{"jsonrpc":"2.0","id":1,"error":{"code":1},"result":{"structuredContent":` + holds + `}}`, false, true},
+		"error of no code":  {`{"jsonrpc":"2.0","id":1,"error":{"message":"x"}}`, false, true},
+		"error of no form":  {`{"jsonrpc":"2.0","id":1,"error":"x"}`, false, true},
+		"no JSON":           {`<html>`, false, true},
+		"nothing in it":     {`{}`, false, true},
+		"id as text":        {whole(`"1"`, `{"structuredContent":`+holds+`}`), false, true},
+		"another id":        {whole(`2`, `{"structuredContent":`+holds+`}`), false, true},
+		"no id":             {`{"jsonrpc":"2.0","result":{"structuredContent":` + holds + `}}`, false, true},
+		"another version":   {strings.Replace(content(holds), "2.0", "1.0", 1), false, true},
+		"isError as text":   {whole("1", `{"isError":"false","structuredContent":`+holds+`}`), false, true},
+		"no content":        {whole("1", `{}`), false, true},
+		"result of no form": {whole("1", `[]`), false, true},
+		"no as_of":          {content(strings.Replace(holds, "as_of", "at", 1)), false, true},
+		"complete is null":  {content(strings.Replace(holds, "true", "null", 1)), false, true},
+		"holds is null":     {content(strings.Replace(holds, "[]", "null", 1)), false, true},
+		"no hold label":     {content(strings.Replace(holds, "hold_label", "label", 1)), false, true},
+		"phase twice":       {content(strings.Replace(holds, "[]", `[{"id":"1","phase":"stop_sent","phase":"release"}]`, 1)), false, true},
+		"phase in capitals": {content(strings.Replace(holds, "[]", `[{"id":"1","phase":"stop_sent","Phase":"release"}]`, 1)), false, true},
+		"only in capitals":  {content(strings.Replace(holds, "[]", `[{"id":"1","PHASE":"release"}]`, 1)), false, true},
+		"very deep":         {strings.Repeat("[", 1<<20), false, true},
+	} {
+		w := newWorld(t, true)
+		w.raw = c.raw
+		got, err := w.k.holds(t.Context())
+		if (got != nil) != c.good || (err == nil) != c.good || errors.Is(err, errUnfit) != c.unfit {
+			t.Errorf("%s: %+v, %v", name, got, err)
+		}
+	}
+}
+
+func TestMoreRightsAreRefused(t *testing.T) {
+	t.Parallel()
+	for _, act := range []bool{true, false} {
+		for name, right := range map[string]string{"contents": "write", "administration": "read", "metadata": "write"} {
+			w := newWorld(t, act)
+			w.more = map[string]string{name: right}
+			if w.round() || len(w.asked) != 1 {
+				t.Errorf("went on with %s %s: %v", name, right, w.asked)
+			}
+		}
+	}
+}
+
+// With `act` on in the list, too, --watch-only signs in to read only.
+func TestWatchOnlyWithActOn(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, false)
+	w.f.Act = true
+	w.k.first = w.f
+	w.setHolds(holdOf(w.f.Machines[0], 1, PhaseHold))
+	if !w.round() || len(w.puts()) != 0 || !strings.Contains(w.log.String(), "would set labels") {
+		t.Fatalf("%v\n%s", w.puts(), w.log.String())
+	}
+}
+
+// Only a label known to be a custom one can be taken off.
+func TestUnknownLabelTypeIsNotHeld(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"", "read-only", "new"} {
+		w := newWorld(t, true)
+		w.runners[0].Labels[0].Type = kind
+		w.setHolds(holdOf(w.f.Machines[0], 1, PhaseHold))
+		w.round()
+		if len(w.puts()) != 0 || !slices.Contains(w.k.said, Report{"m1", DefaultLabel}) {
+			t.Errorf("%q: %v %v", kind, w.puts(), w.k.said)
+		}
+	}
+}
+
+// How long GitHub is left alone after a limit.
+func TestLengthOfThePause(t *testing.T) {
+	t.Parallel()
+	const list = "GET /orgs/acme/actions/runners"
+	reset := strconv.FormatInt(t0.Add(90*time.Second).Unix(), 10)
+	for name, c := range map[string]struct {
+		status int
+		header map[string]string
+		want   time.Duration
+	}{
+		"no word":          {403, nil, time.Minute},
+		"retry":            {403, map[string]string{"Retry-After": "120"}, 2 * time.Minute},
+		"a short retry":    {429, map[string]string{"Retry-After": "5"}, time.Minute},
+		"reset":            {403, map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset}, 90 * time.Second},
+		"the later one":    {429, map[string]string{"Retry-After": "10", "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset}, 90 * time.Second},
+		"quota is left":    {403, map[string]string{"X-RateLimit-Remaining": "7", "X-RateLimit-Reset": reset}, time.Minute},
+		"no usable reset":  {403, map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "x"}, time.Minute},
+		"over an hour":     {429, map[string]string{"Retry-After": "7200"}, 2 * time.Hour},
+		"out of all sense": {429, map[string]string{"Retry-After": "9000000000000"}, 24 * time.Hour},
+	} {
+		for _, cut := range []bool{false, true} {
+			w := newWorld(t, true)
+			w.fail[list], w.header, w.cut = c.status, c.header, cut
+			w.round()
+			if got := w.k.gh.waitFor.Sub(t0); got != c.want {
+				t.Errorf("%s, cut off %t: %s, want %s", name, cut, got, c.want)
+			}
+		}
+	}
+	// Again and again: twice as long each time, until it works.
+	w := newWorld(t, true)
+	w.fail[list] = 403
+	for _, want := range []time.Duration{1, 2, 4, 8, 15, 15} {
+		w.round()
+		if got := w.k.gh.waitFor.Sub(w.clock()); got != want*time.Minute {
+			t.Fatalf("%s, want %d minutes", got, want)
+		}
+		w.advance(want * time.Minute)
+	}
+	w.fail = map[string]int{}
+	w.round()
+	w.fail[list] = 403
+	w.round()
+	if got := w.k.gh.waitFor.Sub(w.clock()); got != time.Minute {
+		t.Fatalf("after a success: %s", got)
+	}
+}
+
+func TestContradictingPages(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, true)
+	w.link = `<https://api.github.com/x?page=2>; rel="next"`
+	if _, err := w.k.gh.list(t.Context()); err == nil {
+		t.Error("the count is reached, but there is another page")
+	}
+	w.link = `<https://api.github.com/x?page=1>; rel="prev"`
+	if _, err := w.k.gh.list(t.Context()); err != nil {
+		t.Error(err)
+	}
+	w.runners = nil
+	if _, err := w.k.gh.list(t.Context()); err == nil {
+		t.Error("no list of runners")
+	}
+}
+
+// One that has the hold label and another one counts, too.
+func TestHeldElsewhereWithAnotherLabel(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, true)
+	w.put(900, "linux", "Stop-Hold")
+	w.setHolds(holdOf(w.f.Machines[0], 1, PhaseHold))
+	w.round()
+	if len(w.puts()) != 0 || !slices.Contains(w.k.said, Report{"m1", HeldEnough}) || !slices.Contains(w.k.said, Report{"", StillHeld}) {
+		t.Fatalf("%v %v", w.puts(), w.k.said)
+	}
+}
+
+// A hold that `run` would not touch is a problem of the check.
+func TestOnlineCheckComparesTheHolds(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*Hold){
+		"other labels":  func(h *Hold) { h.Runners[0].Labels = []string{"linux"} },
+		"another name":  func(h *Hold) { h.Runners[0].Name = "x" },
+		"another id":    func(h *Hold) { h.Runners[0].GitHubID = 99 },
+		"another scope": func(h *Hold) { h.Runners[0].Scope = "other" },
+		"one missing":   func(h *Hold) { h.Runners = h.Runners[:1] },
+	} {
+		w := newWorld(t, false)
+		w.put(11, "stop-hold")
+		w.put(12, "stop-hold")
+		h := holdOf(w.f.Machines[0], 1, PhaseRelease)
+		w.setHolds(h)
+		if problems, err := w.k.online(t.Context()); err != nil || len(problems) != 0 {
+			t.Fatalf("%v %v", problems, err)
+		}
+		h.Runners = slices.Clone(h.Runners)
+		change(&h)
+		w.setHolds(h)
+		if problems, err := w.k.online(t.Context()); err != nil || len(problems) == 0 {
+			t.Errorf("%s: %v %v", name, problems, err)
+		}
+	}
+	// Our runners under a machine that is not in the list: two problems.
+	w := newWorld(t, false)
+	h := holdOf(w.f.Machines[0], 1, PhaseHold)
+	h.MachineID = "m9"
+	w.setHolds(h)
+	if problems, err := w.k.online(t.Context()); err != nil || len(problems) != 2 {
+		t.Errorf("%v %v", problems, err)
+	}
+}
+
+// What the server says goes into no log and no error, even when it could be a
+// machine_id.
+func TestServerWordsAreNotRepeated(t *testing.T) {
+	t.Parallel()
+	for _, id := range []string{fakeDashboard, "http://" + fakeDashboard} {
+		w := newWorld(t, false)
+		h := holdOf(w.f.Machines[0], 1, PhaseHold)
+		h.MachineID, h.Runners = id, nil
+		w.setHolds(h)
+		w.round()
+		problems, err := w.k.online(t.Context())
+		w.setHolds()
+		w.round()
+		if said := fmt.Sprint(problems, err, w.log.String()); strings.Contains(said, fakeDashboard) || !strings.Contains(said, "over") {
+			t.Errorf("%s", said)
+		}
+	}
+}
+
+func TestDetailsAreLoggedOnce(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, true)
+	w.holds = nil
+	for range 5 {
+		w.round()
+		w.advance(15 * time.Second)
+	}
+	if n := strings.Count(w.log.String(), "holds not read"); n != 1 {
+		t.Fatalf("%d lines\n%s", n, w.log.String())
+	}
 }

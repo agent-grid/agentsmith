@@ -17,8 +17,15 @@ const (
 
 func validVMID(id string) bool { return azurepower.ValidVMID(id) }
 
+// azurePower is all that the keeper can ask Azure for: with this type a power
+// request does not compile.
+type azurePower interface {
+	Read(ctx context.Context, vmID string) (azurepower.VM, error)
+	VaultToken(ctx context.Context, refused string) (string, error)
+}
+
 // cloud is the keeper's own sign-in at Azure.
-type cloud struct{ client *azurepower.Client }
+type cloud struct{ client azurePower }
 
 func newCloud(id AzureIdentity) (cloud, error) {
 	c, err := azurepower.New(azurepower.Config{TenantID: id.TenantID, ClientID: id.ClientID, CertFile: id.CertFile, KeyFile: id.KeyFile})

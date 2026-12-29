@@ -51,10 +51,9 @@ type File struct {
 // Connection is where the keeper signs in and as whom. It holds paths and
 // ids, never a secret. A change needs a restart.
 type Connection struct {
-	StateDir string        `json:"state_dir"` // of the keeper's account, 0700
-	Server   ServerAccess  `json:"server"`
-	GitHub   GitHubAccess  `json:"github"`
-	Azure    AzureIdentity `json:"azure"`
+	Server ServerAccess  `json:"server"`
+	GitHub GitHubAccess  `json:"github"`
+	Azure  AzureIdentity `json:"azure"`
 }
 
 type ServerAccess struct {
@@ -123,7 +122,9 @@ func Load(path string) (File, error) {
 		return File{}, err
 	}
 	if err := checkPath(path); err != nil {
-		return File{}, err
+		// The reason names a way out that is only the agent's.
+		reason, _, _ := strings.Cut(err.Error(), ";")
+		return File{}, fmt.Errorf("the list and every folder above it must belong to root and be writable by nobody else: %s", reason)
 	}
 	// Only root can have put it there. A pipe would still hang the open.
 	if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
@@ -145,7 +146,7 @@ func Load(path string) (File, error) {
 }
 
 func parse(raw []byte) (File, error) {
-	if err := plainKeys(json.NewDecoder(bytes.NewReader(raw))); err != nil {
+	if err := plainKeys(json.NewDecoder(bytes.NewReader(raw)), keyRE.MatchString); err != nil {
 		return File{}, fmt.Errorf("the list is not valid: %w", err)
 	}
 	var f File
@@ -163,10 +164,10 @@ func parse(raw []byte) (File, error) {
 	return f, nil
 }
 
-// plainKeys refuses a key that is there twice or has other characters than ours,
+// plainKeys refuses a key that is there twice, in whatever case, or is not fine,
 // anywhere in the next value. encoding/json would take the last one without a
 // word, and takes K, k and the Kelvin sign for the same letter.
-func plainKeys(d *json.Decoder) error {
+func plainKeys(d *json.Decoder, fine func(key string) bool) error {
 	t, err := d.Token()
 	if err != nil {
 		return err
@@ -183,12 +184,12 @@ func plainKeys(d *json.Decoder) error {
 				return err
 			}
 			key, _ := t.(string)
-			if seen[key] || !keyRE.MatchString(key) {
+			if seen[fold(key)] || !fine(key) {
 				return fmt.Errorf("the key %q is there twice or not one of ours", key)
 			}
-			seen[key] = true
+			seen[fold(key)] = true
 		}
-		if err := plainKeys(d); err != nil {
+		if err := plainKeys(d, fine); err != nil {
 			return err
 		}
 	}
@@ -246,12 +247,12 @@ func (f File) validate() error {
 			case len(r.Labels) == 0:
 				return fmt.Errorf("machine %s: runner %d has no labels", m.ID, r.GitHubID)
 			}
-			labels := map[string]bool{strings.ToLower(f.HoldLabel): true}
+			labels := map[string]bool{fold(f.HoldLabel): true}
 			for _, l := range r.Labels {
-				if !validLabel(l) || labels[strings.ToLower(l)] {
+				if !validLabel(l) || labels[fold(l)] {
 					return fmt.Errorf("machine %s: a label of runner %d is not valid, is there twice or is the hold label", m.ID, r.GitHubID)
 				}
-				labels[strings.ToLower(l)] = true
+				labels[fold(l)] = true
 			}
 		}
 	}
@@ -261,14 +262,17 @@ func (f File) validate() error {
 // org is the one organization of all runners: an App's installation has one.
 func (f File) org() string { return f.Machines[0].Runners[0].Scope }
 
+// fullPath also refuses U+FFFD, like validLabel.
+func fullPath(p string) bool { return filepath.IsAbs(p) && !strings.ContainsRune(p, utf8.RuneError) }
+
 func (c Connection) validate() error {
 	if _, err := mcpbridge.ParseDashboardURL(c.Server.URL, c.Server.AllowHTTP); err != nil {
 		return errors.New("server.url is not the address of a dashboard, or needs allow_http")
 	}
 	switch {
-	case !filepath.IsAbs(c.StateDir):
-		return errors.New("state_dir is not a full path")
-	case !filepath.IsAbs(c.Server.TokenFile):
+	case strings.ContainsRune(c.Server.URL, utf8.RuneError):
+		return errors.New("server.url is not valid")
+	case !fullPath(c.Server.TokenFile):
 		return errors.New("server.token_file is not a full path")
 	case !appRE.MatchString(c.GitHub.AppID):
 		return errors.New("github.app_id is not valid")
@@ -278,7 +282,7 @@ func (c Connection) validate() error {
 		return errors.New("github.vault_key_id is not one version of a key in a vault")
 	case !uuidRE.MatchString(c.Azure.TenantID), !uuidRE.MatchString(c.Azure.ClientID):
 		return errors.New("azure.tenant_id or azure.client_id is not valid")
-	case !filepath.IsAbs(c.Azure.CertFile), !filepath.IsAbs(c.Azure.KeyFile):
+	case !fullPath(c.Azure.CertFile), !fullPath(c.Azure.KeyFile):
 		return errors.New("azure.cert_file or azure.key_file is not a full path")
 	}
 	return nil
