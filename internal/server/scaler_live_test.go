@@ -263,8 +263,19 @@ func (l *liveFixture) heldID(ctx context.Context, machine string) (int64, error)
 			return 0, err
 		}
 	}
-	h, err := st.AskHold(ctx, machine, []scaler.Listener{{Scope: "acme", ID: 1, Name: "build", Labels: sizeS}}, now)
+	h, err := st.AskHold(ctx, machine, l.roster(slices.Index(l.id, machine)), now)
 	return h.ID, err
+}
+
+// roster is machine i's runners, with the labels that GitHub lists.
+func (l *liveFixture) roster(i int) []scaler.Listener {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := []scaler.Listener{{Scope: l.scope(), ID: int64(101 + i), Name: l.names[i], Labels: slices.Clone(l.labels[i])}}
+	if i == 0 && l.second != nil {
+		out = append(out, scaler.Listener{Scope: l.scope(), ID: secondID, Name: "build-1-b", Labels: slices.Clone(l.labels[0])})
+	}
+	return out
 }
 
 // request is the state of the newest request to stop a machine, and its reason.

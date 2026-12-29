@@ -18,11 +18,7 @@ var stopHeld = []string{"Stop-Hold"} // GitHub compares labels without case
 // ask writes down that machine i is held, with the labels its runners have.
 func (l *liveFixture) ask(i int) (hold int64) {
 	l.t.Helper()
-	roster := []scaler.Listener{{Scope: l.scope(), ID: int64(101 + i), Name: l.names[i], Labels: l.labels[i]}}
-	if i == 0 && l.second != nil {
-		roster = append(roster, scaler.Listener{Scope: l.scope(), ID: secondID, Name: "build-1-b", Labels: l.labels[0]})
-	}
-	h, err := l.e.st.AskHold(l.t.Context(), l.id[i], roster, l.e.now())
+	h, err := l.e.st.AskHold(l.t.Context(), l.id[i], l.roster(i), l.e.now())
 	if err != nil {
 		l.t.Fatal(err)
 	}

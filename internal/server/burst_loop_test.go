@@ -299,8 +299,9 @@ func TestBurstOneWayOut(t *testing.T) {
 			"StopAnswer", "OperationState", "OperationSucceeded", "OperationFailed", "OperationOpen", // what became of one stop
 			"Schedule"}, // the answer of a read: when Azure itself turns a VM off
 	}
-	// The scaler reads every runner right before it acts, and changes none.
-	orgReads := map[string][]string{"internal/server/scaler_act.go": {"OrgRunners"}}
+	// The scaler reads every runner right before it acts, and who may use their
+	// groups while a machine is held before its stop. It changes none.
+	orgReads := map[string][]string{"internal/server/scaler_act.go": {"OrgRunners"}, "internal/server/stop_hold_read.go": {"OrgRunnerGroups", "RunnerGroupRepos"}}
 	// Besides internal/burst/azure/, the one file that may name Azure's hosts.
 	const powerHosts = "internal/azurepower/azurepower.go"
 	// Who may name an organization's path, and how often. The poller's reads of

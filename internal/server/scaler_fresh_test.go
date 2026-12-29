@@ -119,7 +119,8 @@ func TestScalerStartsOnItsOwnTimer(t *testing.T) {
 
 // The list still says queued, the job itself says otherwise: nothing starts,
 // nobody is asked again before a later read lists it again. A confirmed
-// completion also releases the long-wait hold.
+// completion also lets a decision stop a machine that the long wait kept on. The
+// stop itself is not sent while GitHub still lists the job: two answers are none.
 func TestScalerFalseWait(t *testing.T) {
 	for _, live := range []bool{true, false} {
 		l := waiting(t)
@@ -147,16 +148,18 @@ func TestScalerFalseWait(t *testing.T) {
 		if n := l.asked() - before - (l.reads() - lists); n == 0 {
 			t.Errorf("live %v: no check of a job holding back a stop", live)
 		}
-		if live {
-			l.wantSent("deallocate 1")
-		} else if l.wantRows("stop 1"); len(l.az.calls()) != 0 {
-			t.Error("a dry run sent something")
+		l.wantSent()
+		if !live {
+			l.wantRows("stop 1")
+		} else if got := l.refusal(0, "stop"); got != scaler.WorkWaits {
+			t.Errorf("the stop was refused for %q", got)
 		}
 	}
 }
 
-// The run waits for its concurrency group: nothing starts for its job, and the
-// job keeps on the one machine it needs, not all.
+// The run waits for its concurrency group: nothing starts for its job, and a
+// decision keeps on the one machine that the job needs, not all. No machine is
+// really stopped that the job could go to.
 func TestScalerHeldRunKeepsOne(t *testing.T) {
 	l := waiting(t)
 	l.hub(func() { l.gh.runs = "pending" })
@@ -164,16 +167,29 @@ func TestScalerHeldRunKeepsOne(t *testing.T) {
 	l.wantSent()
 	l.wantRows()
 
-	l = idling(t)
-	l.hub(func() { l.labels[1] = sizeS })
-	l.groups(l.e.now())
-	l.job("queued", "", time.Hour)
-	l.hub(func() { l.gh.runs = "pending" })
-	for range 3 {
-		l.pass(true)
-	}
-	if got := l.az.calls(); len(got) != 1 {
-		t.Errorf("sent %q, want one stop", got)
+	for _, live := range []bool{true, false} {
+		l = idling(t)
+		l.live(live, live)
+		l.hub(func() { l.labels[1] = sizeS })
+		l.groups(l.e.now())
+		l.job("queued", "", time.Hour)
+		l.hub(func() { l.gh.runs = "pending" })
+		for range 3 {
+			l.pass(true)
+		}
+		l.wantSent()
+		stops := 0
+		for i := range l.id {
+			if l.refusal(i, "stop") == scaler.WorkWaits {
+				stops++
+			}
+		}
+		if rows := l.rows(); !live {
+			stops = len(rows)
+		}
+		if stops != 1 {
+			t.Errorf("live %v: %d stops were tried, want one: %q", live, stops, l.rows())
+		}
 	}
 }
 
