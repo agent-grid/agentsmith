@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/agent-grid/agentsmith/internal/scaler"
 )
 
 // MaxIndex bounds n in <os>-<arch>-<n>.
@@ -45,6 +47,49 @@ const DefaultRole = "ci"
 var defaultLabels = map[string]bool{
 	"self-hosted": true, "linux": true, "macos": true, "windows": true,
 	"x64": true, "arm64": true, "arm": true,
+}
+
+// NoDefaultLabelsRefused is the answer wherever a runner is asked for from
+// afar (orders, join tokens): only the local command may leave out GitHub's
+// default labels (SPEC.md §3.2).
+const NoDefaultLabelsRefused = "a runner without GitHub's default labels (self-hosted, OS, architecture) can only be added on the machine itself, with `agentsmith runner add --no-default-labels`"
+
+// OSLabel is GitHub's default label for a GOOS, "" for one it has none for.
+func OSLabel(goos string) string {
+	switch strings.ToLower(goos) {
+	case "darwin":
+		return "macOS"
+	case "linux":
+		return "Linux"
+	case "windows":
+		return "Windows"
+	}
+	return ""
+}
+
+// ArchLabel is GitHub's default label for a GOARCH, "" for one it has none for.
+func ArchLabel(goarch string) string {
+	switch strings.ToLower(goarch) {
+	case "arm64":
+		return "ARM64"
+	case "amd64":
+		return "X64"
+	case "arm":
+		return "ARM"
+	}
+	return ""
+}
+
+// GitHubLabels are the labels GitHub gives a runner on this platform unless
+// it is registered without them.
+func GitHubLabels(goos, goarch string) []string {
+	out := []string{"self-hosted"}
+	for _, l := range []string{OSLabel(goos), ArchLabel(goarch)} {
+		if l != "" {
+			out = append(out, l)
+		}
+	}
+	return out
 }
 
 // Release-lane words (SPEC.md §3.2), matched per '-'-separated part. Short
@@ -178,7 +223,7 @@ func Label(l string) bool { return l == Legacy || ruleLabelRE.MatchString(l) || 
 
 // RoleLabel checks the one optional capability/role label a new runner may
 // carry besides rule labels (e.g. size-m). It is validated, never free
-// text: ^[a-z][a-z0-9-]{1,31}$, not a default label, containing none of
+// text: ^[a-z][a-z0-9-]{1,31}$, not a default label or stop-hold, containing none of
 // release, sign, deploy or publish. The server also refuses machine and
 // repo names and reserved runners' labels, which only it knows.
 func RoleLabel(l string) error {
@@ -188,6 +233,8 @@ func RoleLabel(l string) error {
 		return errors.New("a role label must be 2 to 32 characters: a lower-case letter, then lower-case letters, digits or '-'")
 	case ruleLabelRE.MatchString(l) || l == Legacy:
 		return errors.New("labels starting with as- and the label agentsmith are set by AgentSmith itself; pick a role label such as size-s")
+	case low == scaler.StopHoldLabel:
+		return fmt.Errorf("%q is what a runner gets while its machine is held before a stop; pick a role label such as size-s", l)
 	case defaultLabels[low]:
 		return fmt.Errorf("%q is one of GitHub's default labels, which every runner already has", l)
 	}

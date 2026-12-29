@@ -71,7 +71,7 @@ A keeper that is dead can't tell you. Use a service that expects a regular reque
 - `hold_label` is always `stop-hold`; any other is refused.
 - While the keeper runs with `act`, nobody else edits the shutdown schedules of these machines: stop it before you change, turn off or delete one. Azure would lose an edit made in the moment between its read and its write. There are two exceptions: a time may be moved on by hand, by the first rule above, and one that doesn't fit may be repaired (`shutdown_unfit` below).
 - List **every** runner of a machine. Count them on the machine itself: a runner that is missing in this list and in the dashboard shows up nowhere as missing, and goes on taking jobs while its machine is "held".
-- A runner whose labels include GitHub's own (`self-hosted`, `Linux`, `X64`) can't be held, because GitHub doesn't let anyone take those off. Register it with GitHub's own `config.sh --no-default-labels --labels …`; `agentsmith runner add` can't do that.
+- A runner whose labels include GitHub's own (`self-hosted`, `Linux`, `X64`) can't be held, because GitHub doesn't let anyone take those off. Register a repository's runner with `agentsmith runner add --no-default-labels --labels …`, and an organization's with GitHub's own `config.sh --no-default-labels --labels …`, because `runner add` only does repositories. Jobs then reach it only when their `runs-on` names nothing beyond those labels, so not `self-hosted`.
 - Nobody else may use the hold label, also not to set a runner aside by hand: the keeper would put that runner back after 20 minutes. No workflow may ask for it, or for a runner group without a label: such jobs would still reach a held runner.
 - Each VM needs a daily shutdown in UTC in Azure. The keeper never makes one.
 
@@ -164,7 +164,7 @@ One line when something begins, one when it is over.
 | `github_failed`, `not_read` | GitHub gave no complete list of runners | look at the App's rights and GitHub's status |
 | `roster_differs` | the runners of a machine are not those of the list | correct the list |
 | `labels_changed` | a runner has labels that are neither normal nor the hold label alone | set the normal ones by hand, but only when the dashboard has no hold open for the machine, or says "Waits until its job labels are back" about it, and Azure has said for some minutes that it is running or deallocated, as at the end of section 6. After the dashboard was restored from a backup its list of holds can be empty while a stop is still under way |
-| `default_label` | a runner has a label that can't be taken off | register it again without default labels |
+| `default_label` | a runner has a label that can't be taken off | register it again without default labels (section 3) |
 | `not_listed`, `still_held` | something is held that is not in the list | `agentsmith keeper check --online` names the hold or the runner; put its machine back into the list |
 | `held_alone` | a machine is held and no hold explains it | nothing at first: it is released after 20 minutes, when Azure said for at least a minute that it is running or deallocated. One that is stopped but not deallocated waits for ever: start or deallocate it. After 25 minutes the outside alarm hears nothing more, whatever changed in the list meanwhile |
 | `cloud_not_read` | the same, but Azure can't be read | look at the Azure sign-in |

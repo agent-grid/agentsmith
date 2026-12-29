@@ -14,6 +14,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/cliutil"
+	"github.com/agent-grid/agentsmith/internal/runnername"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
@@ -117,7 +118,7 @@ func (c *cli) tokenCreate(args []string) error {
 	repo := fs.String("runner-repo", "", "create managed runners for this owner/repo on join (must be watched)")
 	labels := fs.String("runner-labels", "", "comma-separated as-<slug> rule labels plus at most one role label such as size-m")
 	count := fs.Int("runner-count", 1, "runners per machine (1–8)")
-	noDefault := fs.Bool("no-default-labels", false, "no longer supported: new runners keep GitHub's default labels")
+	noDefault := fs.Bool("no-default-labels", false, "refused: works only with `agentsmith runner add` on the machine itself")
 	short := fs.Bool("short", false, "a short join link instead: single use, 15m by default (max 1h); prints curl -fsS <url>/join/<code> | sh")
 	asJSON := fs.Bool("json", false, "print one JSON object {id, token, expires_at, command, windows[, short_command, powershell_command, powershell_short_command]}")
 	if err := c.parse(fs, args); err != nil {
@@ -127,6 +128,9 @@ func (c *cli) tokenCreate(args []string) error {
 	fs.Visit(func(f *flag.Flag) { ttlSet = ttlSet || f.Name == "ttl" })
 	if fs.NArg() > 0 {
 		return cliutil.Usagef("unexpected argument; run `agentsmith server token create -h`")
+	}
+	if *noDefault {
+		return cliutil.Usagef("%s", runnername.NoDefaultLabelsRefused)
 	}
 	req := api.JoinTokenRequest{TTLMinutes: int(math.Ceil(ttl.Minutes())), Uses: *uses}
 	if *short {
@@ -139,15 +143,15 @@ func (c *cli) tokenCreate(args []string) error {
 		return cliutil.Usagef("--ttl must be at least 1m")
 	}
 	if *repo != "" {
-		spec := api.RunnerSpec{Repo: *repo, Count: *count, NoDefaultLabels: *noDefault}
+		spec := api.RunnerSpec{Repo: *repo, Count: *count}
 		for _, l := range strings.Split(*labels, ",") {
 			if l = strings.TrimSpace(l); l != "" {
 				spec.Labels = append(spec.Labels, l)
 			}
 		}
 		req.Runner = &spec
-	} else if *labels != "" || *noDefault {
-		return cliutil.Usagef("--runner-labels and --no-default-labels need --runner-repo")
+	} else if *labels != "" {
+		return cliutil.Usagef("--runner-labels needs --runner-repo")
 	}
 	// Flags are checked before the data dir is opened (and its modes
 	// tightened).

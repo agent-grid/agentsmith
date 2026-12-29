@@ -108,7 +108,7 @@ func placeRunners(fleet []store.RunnerLabelSnapshot, groups runnerGroupsInventor
 			f.Labels = f.member.labels
 		case r.LabelsRead:
 		case r.Managed:
-			f.Labels = addLabels(defaultRunnerLabels(r.Host), r.Labels)
+			f.Labels = managedLabels(r.Host, r.NoDefaultLabels, r.Labels)
 		default:
 			f.unknown = true
 		}

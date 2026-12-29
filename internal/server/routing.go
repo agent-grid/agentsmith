@@ -17,6 +17,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/routing"
+	"github.com/agent-grid/agentsmith/internal/runnername"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
@@ -102,17 +103,14 @@ type routeFleet struct {
 	unplaced [][]string // labels of GitHub-listed runners no machine reports
 }
 
-// defaultRunnerLabels are the labels GitHub gives a self-hosted runner
-// unless it is registered without them. Only for a runner AgentSmith
-// registered, which always has them (SPEC.md §3.2): never a guess for others.
-func defaultRunnerLabels(h api.Host) []string {
-	out := []string{"self-hosted"}
-	for _, l := range []string{runnerOSLabel(h.OS), runnerArchLabel(h.Arch)} {
-		if l != "" {
-			out = append(out, l)
-		}
+// managedLabels are the labels of a runner AgentSmith registered, for when
+// GitHub's are not read: those it was given, with GitHub's defaults unless it was
+// registered without them (SPEC.md §3.2). Never a guess for others.
+func managedLabels(h api.Host, noDefaults bool, given []string) []string {
+	if noDefaults {
+		return slices.Clone(given)
 	}
-	return out
+	return addLabels(runnername.GitHubLabels(h.OS, h.Arch), given)
 }
 
 // loadFleet reads every live machine and its runners. A repo runner's
@@ -252,7 +250,7 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 			if !known {
 				labels = slices.Clone(r.Labels) // what the agent reports is true, not all
 				if r.Managed {
-					labels = append(defaultRunnerLabels(m.Host), labels...)
+					labels = managedLabels(m.Host, r.NoDefaultLabels, r.Labels)
 				} else if unknown, err = why.reason(ctx, scope, len(ids[i].owner) > 0); err != nil {
 					return nil, listing, err
 				}

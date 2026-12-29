@@ -164,7 +164,7 @@ Before the dashboard stops a machine, its runners must not be able to get a new 
 
 Such a program reads the tool `scaler_holds` over [MCP](connect-an-agent.md). It gives the runners of a machine in phase `hold` the single label `stop-hold`, and those in phase `release` their old labels. For the dashboard to accept it:
 
-- **No runner of the machine may have GitHub's own labels** (`self-hosted`, its system, its architecture), because they can't be taken off. Register such a runner again with `--no-default-labels`.
+- **No runner of the machine may have GitHub's own labels** (`self-hosted`, its system, its architecture), because they can't be taken off. Register such a runner again without them: `agentsmith runner remove NAME`, then `agentsmith runner add --repo acme/web --no-default-labels --labels size-s` on the machine ([agents.md](agents.md)). First change the `runs-on` of its jobs to those labels alone, such as `runs-on: size-s`: a job that asks for `self-hosted` no longer reaches it.
 - **A runner of an organization** has to be in a group that is limited to selected repositories, and the dashboard has to watch all of them.
 - **No workflow may ask for the label `stop-hold`.**
 - **The waiting jobs** have to be read at least every 90 seconds (`queue_interval_s`; with a GitHub App it is 60 unless you change it).

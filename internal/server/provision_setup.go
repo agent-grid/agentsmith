@@ -6,11 +6,13 @@ package server
 import (
 	"context"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/routing"
 	"github.com/agent-grid/agentsmith/internal/runnername"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
@@ -136,7 +138,8 @@ func (s *Server) handleTestWorkflow(w http.ResponseWriter, r *http.Request) {
 }
 
 // repoPools groups the repo's fleet runners (scoped to the repo) by their
-// machine's OS and arch: the capability pools a job can ask for.
+// machine's OS and arch: the capability pools a job can ask for. A runner
+// without GitHub's default labels is in none: such a line never reaches it.
 func (s *Server) repoPools(ctx context.Context, repo string) ([]api.RunnerPool, error) {
 	machines, err := s.Store.ListMachines(ctx)
 	if err != nil {
@@ -150,10 +153,26 @@ func (s *Server) repoPools(ctx context.Context, repo string) ([]api.RunnerPool, 
 	if err != nil {
 		return nil, err
 	}
+	gh, err := s.Store.GitHubRunners(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
+	// GitHub's labels go first, when its list has the runner.
+	bare := func(r store.RunnerRow, h api.Host) bool {
+		if !r.NoDefaultLabels {
+			return false
+		}
+		labels := r.Labels
+		if i := slices.IndexFunc(gh, func(g store.GitHubRunnerRow) bool { return strings.EqualFold(g.Name, r.Name) }); i >= 0 {
+			labels = gh[i].Labels
+		}
+		ok, _ := routing.Match(labels, runnername.GitHubLabels(h.OS, h.Arch))
+		return !ok
+	}
 	count := map[[2]string]int{}
 	for _, r := range runners {
 		h, ok := host[r.MachineID]
-		if !ok || !strings.EqualFold(r.Scope, repo) {
+		if !ok || !strings.EqualFold(r.Scope, repo) || bare(r, h) {
 			continue
 		}
 		count[[2]string{strings.ToLower(h.OS), strings.ToLower(h.Arch)}]++

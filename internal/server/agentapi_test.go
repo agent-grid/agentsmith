@@ -848,6 +848,7 @@ func TestEnrollRefusesOldRunnerLabels(t *testing.T) {
 		`{"repo":"acme/web","labels":["release-mac"],"count":1,"issued_under":1}`,
 		`{"repo":"acme/web","labels":["overflow-ci","spare-ci"],"count":1,"issued_under":1}`,
 		`{"repo":"acme/web","labels":["as-x"],"no_default_labels":true,"count":1,"issued_under":1}`,
+		`{"repo":"acme/web","labels":["size-s"],"no_default_labels":true,"count":1,"issued_under":1}`,
 		`{"repo":"acme/web","labels":["web"],"count":1,"issued_under":1}`,
 	} {
 		token := fmt.Sprintf("asj_TESTTOKENlabels%06d", i)
