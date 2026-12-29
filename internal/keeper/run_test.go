@@ -441,8 +441,10 @@ func TestOnlineCheck(t *testing.T) {
 // Failing answers quote the token, and nothing of it reaches a log or an error.
 func TestNoSecretInTheLog(t *testing.T) {
 	t.Parallel()
-	for _, fail := range []string{"GET /orgs/acme/actions/runners", "GET /orgs/acme/actions/runners/11", "PUT /orgs/acme/actions/runners/11/labels", "POST /app/installations/456/access_tokens"} {
+	for _, fail := range []string{"GET /orgs/acme/actions/runners", "GET /orgs/acme/actions/runners/11", "PUT /orgs/acme/actions/runners/11/labels", "POST /app/installations/456/access_tokens",
+		"GET " + schedulePath(testFile(t).Machines[0]), "PUT " + schedulePath(testFile(t).Machines[0])} {
 		w := newWorld(t, true)
+		w.setClock(w.f.Machines[0], "0400")
 		w.setHolds(holdOf(w.f.Machines[0], 1, PhaseHold))
 		w.fail[fail] = 403
 		w.round()
@@ -673,7 +675,7 @@ func TestShortRestOfARoundIsNoTurn(t *testing.T) {
 func TestOneSlowRunner(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, true)
-	w.k.limits.round, w.k.limits.write = 5*time.Second, 50*time.Millisecond
+	w.k.limits.round, w.k.limits.write = 10*time.Second, time.Second
 	w.put(11, "stop-hold")
 	w.put(12, "stop-hold")
 	w.slow[get11] = true

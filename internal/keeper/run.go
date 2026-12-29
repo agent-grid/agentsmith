@@ -27,9 +27,10 @@ const (
 // limits bound a round and its parts, so that no slow part takes the time of
 // the writes: runners and cloud are read side by side, then the holds, and at
 // least one write fits into the rest.
-type limits struct{ round, list, cloud, holds, write time.Duration }
+type limits struct{ round, list, cloud, holds, write, renew, renewOne time.Duration }
 
-var usual = limits{round: 45 * time.Second, list: 20 * time.Second, cloud: 10 * time.Second, holds: 10 * time.Second, write: 15 * time.Second}
+var usual = limits{round: 45 * time.Second, list: 20 * time.Second, cloud: 10 * time.Second, holds: 10 * time.Second, write: 15 * time.Second,
+	renew: 20 * time.Second, renewOne: 8 * time.Second}
 
 // keeper is one running program.
 type keeper struct {
@@ -142,12 +143,12 @@ func (k *keeper) round(ctx context.Context) bool {
 	})
 	failed := k.write(ctx, in, d.Writes)
 	reports = append(reports, failed...)
-	renewed := false
-	if fit {
-		var late []Report
-		renewed, late = k.renew(whole, in)
-		reports = append(reports, late...)
+	if fit && !k.renew(whole, in) {
+		fit = false
+		reports = append(reports, Report{"", NoDecision})
 	}
+	renewed, late := k.renewed(f)
+	reports = append(reports, late...)
 	ok := fit && renewed && len(all) > 0 && len(failed) == 0 && !slices.ContainsFunc(d.Reports, func(r Report) bool { return r.Code == CloudNotRead })
 	return k.report(ok, reports)
 }
@@ -180,6 +181,23 @@ func (k *keeper) refused(f File, err error) string {
 	}
 	k.alone = nil
 	return code
+}
+
+// stillListed reads the list again right before a write: is it still the same?
+// The code says why nothing at all may be done with it.
+func (k *keeper) stillListed(was File) (code string, same bool) {
+	f, err := k.load()
+	if code := k.refused(f, err); code != "" {
+		return code, false
+	}
+	if reflect.DeepEqual(f, was) {
+		return "", true
+	}
+	// A wait is only for what is still in the list as it was.
+	maps.DeleteFunc(k.alone, func(_ string, a Alone) bool {
+		return !slices.ContainsFunc(f.Machines, func(m Machine) bool { return f.waitKey(m) == a.For })
+	})
+	return "", false
 }
 
 func (k *keeper) askHolds(ctx context.Context) (*Holds, error) {
@@ -323,15 +341,9 @@ func (k *keeper) writeOne(ctx context.Context, in Input, w Write) (code string, 
 		return LabelsChanged, false
 	}
 	awake := k.look()
-	f, err := k.load()
-	if code := k.refused(f, err); code != "" {
+	if code, same := k.stillListed(in.File); code != "" {
 		return code, true
-	}
-	if !reflect.DeepEqual(f, in.File) {
-		// A wait is only for what is still in the list as it was.
-		maps.DeleteFunc(k.alone, func(_ string, a Alone) bool {
-			return !slices.ContainsFunc(f.Machines, func(m Machine) bool { return f.waitKey(m) == a.For })
-		})
+	} else if !same {
 		k.tell("the list changed: the next round decides", about...)
 		return WriteFailed, true
 	}
@@ -397,6 +409,7 @@ func lock(list string) (*os.File, error) {
 // online looks at GitHub, Azure and the server without changing anything, and says
 // what is in the way of a hold or of a machine that was taken out of the file.
 func (k *keeper) online(ctx context.Context) ([]string, error) {
+	whole := ctx // many machines take their time
 	ctx, cancel := context.WithTimeout(ctx, k.limits.round)
 	defer cancel()
 	all, err := k.gh.list(ctx)
@@ -435,7 +448,10 @@ func (k *keeper) online(ctx context.Context) ([]string, error) {
 		}
 	}
 	for _, m := range f.Machines {
-		if _, _, ok, err := k.shutdown.read(ctx, m.AzureID); err != nil {
+		ctx, cancel := context.WithTimeout(whole, k.limits.renewOne)
+		_, _, ok, err := k.shutdown.read(ctx, m.AzureID)
+		cancel()
+		if err != nil {
 			return nil, fmt.Errorf("the shutdown time of machine %s can't be read: %w", m.ID, err)
 		} else if !ok {
 			add("machine %s: Azure has no daily shutdown in UTC for it, or it is off", m.ID)

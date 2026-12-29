@@ -19,10 +19,11 @@ func TestNextAt(t *testing.T) {
 		want  time.Duration
 	}{
 		{10 * time.Hour, "1200", 12 * time.Hour},
-		{10*time.Hour + 30*time.Second, "1000", 10 * time.Hour}, // the running minute
+		{10*time.Hour + 30*time.Second, "1000", 34 * time.Hour}, // begun, so it is gone
+		{10*time.Hour - time.Second, "1000", 10 * time.Hour},
 		{10*time.Hour + time.Minute, "1000", 34 * time.Hour},
 		{23*time.Hour + 50*time.Minute, "0010", 24*time.Hour + 10*time.Minute},
-		{0, "0000", 0},
+		{0, "0000", 24 * time.Hour},
 	} {
 		if got := nextAt(c.clock, day.Add(c.now)); !got.Equal(day.Add(c.want)) {
 			t.Errorf("%s at %s: %s, want %s", c.clock, c.now, got, day.Add(c.want))
@@ -43,7 +44,8 @@ func (w *world) clockOf(m Machine) string {
 func TestShutdownTimeMovesOnlyLater(t *testing.T) {
 	for _, c := range []struct{ now, clock, want string }{
 		{"03:04", "0400", "0504"},
-		{"03:04", "0304", "0504"}, // due this very minute
+		{"03:04", "0304", "0304"}, // 20 seconds ago, so the next one is tomorrow
+		{"03:04", "0305", "0504"},
 		{"03:04", "0458", "0504"},
 		{"03:04", "0459", "0459"}, // near enough
 		{"03:04", "0504", "0504"},
@@ -64,7 +66,11 @@ func TestShutdownTimeMovesOnlyLater(t *testing.T) {
 		w.setHolds()
 		m := w.f.Machines[0]
 		w.setClock(m, c.clock)
-		if ok := w.round(); !ok || w.clockOf(m) != c.want || (w.moves() == 1) != (c.clock != c.want) {
+		moves := 1
+		if c.clock == c.want {
+			moves = 0
+		}
+		if ok := w.round(); !ok || w.clockOf(m) != c.want || w.moves() != moves {
 			t.Errorf("%s with %s: %s after %d writes, good %t, want %s", c.now, c.clock, w.clockOf(m), w.moves(), ok, c.want)
 		}
 	}
@@ -315,5 +321,169 @@ func TestSlowRunnersKeepNoShutdownTimeWaiting(t *testing.T) {
 	w.round()
 	if w.clockOf(m) != "0504" {
 		t.Fatalf("%s, %v", w.clockOf(m), w.k.said)
+	}
+}
+
+// One VM that Azure is slow with, first in the file: the others are renewed all
+// the same, and who got no time of his own keeps his turn.
+func TestSlowMachineKeepsNoShutdownTimeWaiting(t *testing.T) {
+	t.Parallel()
+	const ms = time.Millisecond
+	for name, c := range map[string]struct{ renew, one time.Duration }{
+		"time for one":       {800 * ms, 800 * ms},
+		"and a short rest":   {1200 * ms, 800 * ms},
+		"time for the other": {8000 * ms, 800 * ms},
+	} {
+		for _, method := range []string{"GET ", "PUT "} {
+			w := newWorld(t, true)
+			w.k.limits.renew, w.k.limits.renewOne = c.renew, c.one
+			slow, other := w.f.Machines[0], w.f.Machines[1]
+			w.setClock(slow, "0400")
+			w.setClock(other, "0400")
+			w.slow[method+schedulePath(slow)] = true
+			w.before = func(what string) {
+				if what == "GET "+schedulePath(other) {
+					time.Sleep(50 * ms)
+				}
+			}
+			w.round()
+			if name != "time for the other" && slices.Contains(w.k.said, Report{"m2", ShutdownFailed}) {
+				t.Errorf("%s: failed without a try", name)
+			}
+			w.advance(15 * time.Second)
+			w.round()
+			if w.clockOf(other) == "0400" || !slices.Contains(w.k.said, Report{"m1", ShutdownFailed}) {
+				t.Errorf("%s, slow %s: %s, %v", name, method, w.clockOf(other), w.k.said)
+			}
+		}
+	}
+}
+
+// The clock of the server is ahead and its last decision nearly too old. What
+// passes since it was asked counts by its clock, too.
+func TestTheDecisionAgesByBothClocks(t *testing.T) {
+	t.Parallel()
+	const s = time.Second
+	m := testFile(t).Machines[0]
+	for name, c := range map[string]struct {
+		ahead, decided time.Duration // as_of after our clock; the decision before as_of
+		where          string
+		way            time.Duration
+		moves          int
+	}{
+		"in time":                 {30 * s, 890 * s, "GET " + schedulePath(m), 10 * s, 1},
+		"over during the read":    {30 * s, 895 * s, "GET " + schedulePath(m), 10 * s, 0},
+		"over on the way":         {30 * s, 895 * s, "POST /mcp", 10 * s, 0},
+		"a minute since we asked": {50 * s, 60 * s, "GET " + schedulePath(m), 61 * s, 0},
+	} {
+		w := newWorld(t, true)
+		w.setClock(m, "0400")
+		h := w.holds.(*Holds)
+		h.AsOf = t0.Add(c.ahead)
+		h.LastDecisionAt = h.AsOf.Add(-c.decided)
+		first := true
+		w.before = func(what string) {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			if what == c.where && first {
+				first = false
+				w.now = w.now.Add(c.way)
+			}
+		}
+		if w.round(); w.moves() != c.moves {
+			t.Errorf("%s: %d writes, %v", name, w.moves(), w.k.said)
+		}
+	}
+}
+
+// The time that Azure has passes while the list is read again: tomorrow's is
+// later than what we want, so it stays.
+func TestShutdownTimePassesBeforeTheWrite(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, true)
+	m := w.f.Machines[0]
+	w.now = time.Date(2030, 1, 31, 3, 59, 55, 0, time.UTC)
+	w.setHolds()
+	w.setClock(m, "0400")
+	loads := 0
+	w.k.load = func() (File, error) {
+		if loads++; loads == 2 {
+			w.advance(10 * time.Second)
+		}
+		return w.load()
+	}
+	if w.round(); w.moves() != 0 || loads < 2 {
+		t.Fatalf("%d writes, %d loads", w.moves(), loads)
+	}
+}
+
+// Anything but 200 is no success: with 201 Azure says that it made a schedule.
+func TestShutdownWriteThatMadeOne(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, true)
+	m := w.f.Machines[0]
+	w.setClock(m, "0400")
+	w.fail["PUT "+schedulePath(m)] = http.StatusCreated
+	if w.round() || !slices.Contains(w.k.said, Report{"m1", ShutdownFailed}) || !strings.Contains(w.log.String(), "HTTP 201") {
+		t.Fatalf("%v\n%s", w.k.said, w.log.String())
+	}
+}
+
+// A schedule with a field twice: what is checked and what goes back could differ.
+func TestScheduleWithAFieldTwice(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, true)
+	m := w.f.Machines[0]
+	w.setClock(m, "0400")
+	path := schedulePath(m)
+	w.times[path] = strings.TrimSuffix(w.times[path], "}") + `,"Properties":{"dailyRecurrence":{"time":"0400"}}}`
+	if w.round() || w.moves() != 0 || !slices.Contains(w.k.said, Report{"m1", ShutdownFailed}) {
+		t.Fatalf("%d writes, %v", w.moves(), w.k.said)
+	}
+}
+
+// Without a server nothing is renewed, so nothing found before is over.
+func TestShutdownReportStaysWithoutAServer(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, true)
+	m := w.f.Machines[0]
+	w.round()
+	w.times[schedulePath(m)] = ""
+	w.advance(15 * time.Minute)
+	if w.round() || !slices.Contains(w.k.said, Report{"m1", ShutdownUnfit}) {
+		t.Fatalf("a good round without a schedule: %v", w.k.said)
+	}
+	w.holds = nil
+	w.round()
+	if !slices.Contains(w.k.said, Report{"m1", ShutdownUnfit}) || strings.Contains(w.log.String(), "msg=over") {
+		t.Fatalf("%v\n%s", w.k.said, w.log.String())
+	}
+}
+
+// The check reads every schedule and writes none.
+func TestOnlineCheckReadsTheSchedules(t *testing.T) {
+	t.Parallel()
+	m := testFile(t).Machines[1]
+	for name, c := range map[string]struct {
+		change   func(*world)
+		problems int
+		fails    bool
+	}{
+		"fits":    {func(*world) {}, 0, false},
+		"missing": {func(w *world) { w.times[schedulePath(m)] = "" }, 1, false},
+		"off": {func(w *world) {
+			w.times[schedulePath(m)] = strings.Replace(w.times[schedulePath(m)], "Enabled", "Disabled", 1)
+		}, 1, false},
+		"refused": {func(w *world) { w.fail["GET "+schedulePath(m)] = http.StatusForbidden }, 0, true},
+	} {
+		w := newWorld(t, false)
+		c.change(w)
+		problems, err := w.k.online(t.Context())
+		if len(problems) != c.problems || (err != nil) != c.fails || w.moves() != 0 || len(w.azure) != 2 {
+			t.Errorf("%s: %v, %v, %v", name, problems, err, w.azure)
+		}
+		if err != nil && strings.Contains(err.Error(), fakeAzure) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

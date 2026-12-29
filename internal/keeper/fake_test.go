@@ -351,6 +351,12 @@ func (w *world) schedule(rw http.ResponseWriter, r *http.Request, what string, b
 	if r.URL.RawQuery != "api-version=2018-09-15" || r.Method != http.MethodGet && r.Method != http.MethodPut {
 		w.t.Errorf("unexpected request %s?%s", what, r.URL.RawQuery)
 	}
+	if w.slow[what] {
+		w.mu.Unlock()
+		<-r.Context().Done()
+		w.mu.Lock()
+		return
+	}
 	if status := w.fail[what]; status != 0 {
 		http.Error(rw, "the body says "+fakeAzure, status)
 		return
