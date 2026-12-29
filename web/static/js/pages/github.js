@@ -38,8 +38,8 @@ const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 // The client-side shape check; the server parses the address strictly.
 const APP_URL_RE = /^https:\/\/github\.com\/(?:apps|settings\/apps|organizations\/[A-Za-z0-9-]+\/settings\/apps)\/[a-z0-9-]+\/?$/;
 
-// B4: one warning line when an installation grants more than read on
-// Actions, Administration and Metadata. AgentSmith still only reads.
+// B4: one warning line when an installation grants more than read on what
+// AgentSmith uses (the server's readPermissions). AgentSmith still only reads.
 function permWarning(extra) {
   if (!extra || !extra.length) return null;
   return h('div', { class: 'row gh-line gh-perm-warn' }, pill('warn', 'This app can do more than AgentSmith needs'),

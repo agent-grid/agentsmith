@@ -33,10 +33,12 @@ var (
 	permNameRE = regexp.MustCompile(`^[a-z_]{1,64}$`)
 )
 
-// readPermissions are the repository permissions used by the shared app and
-// the optional organization permission used for runner groups.
+// readPermissions are the repository permissions that AgentSmith can use, checks
+// only for jobs that no runner took, and the optional organization permission
+// for runner groups. TestAskedPermissionsAreAllowed holds them against those
+// that the docs and the prefilled link ask for.
 var readPermissions = map[string]bool{
-	"actions": true, "administration": true, "metadata": true,
+	"actions": true, "administration": true, "checks": true, "metadata": true,
 	"organization_self_hosted_runners": true,
 }
 

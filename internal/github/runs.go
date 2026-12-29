@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -170,4 +171,36 @@ func (c *Client) RunPage(ctx context.Context, repo string, listing *RunListing) 
 		listing.Slices = listing.Slices[1:]
 	}
 	return body.Runs, nil
+}
+
+// notAcquired is what GitHub writes on a job that it offered to self-hosted
+// runners several times and then cancelled, because none took it. GitHub doesn't
+// document it. Other cancelled jobs carry other messages.
+const notAcquired = "The job was not acquired by Runner of type self-hosted even after multiple attempts"
+
+// NotAcquired reports whether GitHub gave up on a job because no runner took
+// it, by GitHub's own message on the job. It is never read from the cache. A
+// GitHub App needs Checks: read for it.
+// https://docs.github.com/en/rest/checks/runs#list-check-run-annotations
+func (c *Client) NotAcquired(ctx context.Context, repo string, job int64) (bool, error) {
+	u := c.endpoint(repo, fmt.Sprintf("/check-runs/%d/annotations", job)) // a job's id is that of its check run
+	if u == nil {
+		return false, ErrPagination
+	}
+	u.RawQuery = "per_page=100"
+	var notes []struct {
+		Message string `json:"message"`
+	}
+	if _, err := c.request(ctx, "GET", u, &notes); err != nil {
+		return false, err
+	}
+	if notes == nil {
+		return false, ErrDecode // null is no list
+	}
+	for _, n := range notes {
+		if strings.Contains(n.Message, notAcquired) {
+			return true, nil
+		}
+	}
+	return false, nil
 }

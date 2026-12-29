@@ -17,12 +17,14 @@ type DroppedRunner struct {
 }
 
 // dropRunners remembers a machine's runners as dropped at now: the one at
-// root, or all of them for "". Call it before their rows change.
+// root, or all of them for "". Call it before their rows change. One that two
+// machines had is on neither: its machine_id is empty.
 func dropRunners(ctx context.Context, tx *sql.Tx, machineID, root string, now time.Time) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO dropped_runners (name, scope, github_runner_id, dropped_at)
-		SELECT name, scope, COALESCE(github_runner_id, 0), ?1 FROM runners
+	_, err := tx.ExecContext(ctx, `INSERT INTO dropped_runners (name, scope, github_runner_id, dropped_at, machine_id)
+		SELECT name, scope, COALESCE(github_runner_id, 0), ?1, machine_id FROM runners
 		WHERE machine_id = ?2 AND (?3 = '' OR root_hash = ?3) AND (name <> '' OR github_runner_id IS NOT NULL)
-		ON CONFLICT(name, scope, github_runner_id) DO UPDATE SET dropped_at = MAX(dropped_at, excluded.dropped_at)`, Unix(now), machineID, root)
+		ON CONFLICT(name, scope, github_runner_id) DO UPDATE SET dropped_at = MAX(dropped_at, excluded.dropped_at),
+			machine_id = CASE WHEN machine_id = excluded.machine_id THEN machine_id ELSE '' END`, Unix(now), machineID, root)
 	return err
 }
 
