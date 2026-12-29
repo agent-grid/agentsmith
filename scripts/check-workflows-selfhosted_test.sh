@@ -299,9 +299,11 @@ done
 # The removed workflow files get no exemption: their old jobs and selectors
 # fail there like in any other file.
 for removed in ordinary-ci.yml policy.yml; do
-	expect fail "removed-$removed-policy" "jobs: {policy: {runs-on: $light_selector}}" "$removed"
-	expect fail "removed-$removed-test" "jobs: {test: {runs-on: $light_selector}}" "$removed"
+	expect fail "removed-$removed-policy" "jobs: {policy: {runs-on: $linux_selector}}" "$removed"
+	expect fail "removed-$removed-test" "jobs: {test: {runs-on: $linux_selector}}" "$removed"
 done
+expect fail removed-wake-check 'jobs: {wake-check: {runs-on: {group: agentsmith-ci, labels: ["wake-check-${{ inputs.runner }}"]}}}' wake-check.yml
+expect fail removed-wake-check-linux "jobs: {wake-check: {runs-on: $linux_selector}}" wake-check.yml
 
 expect_pool fail pool '[self-hosted, linux, x64]'
 expect_selector fail old-group-name '{group: self-hosted-fleet, labels: [self-hosted, linux, x64]}'
