@@ -1064,6 +1064,7 @@ func TestRemovedMachine(t *testing.T) {
 		"stop_slow": sounds, "start_unresolved": sounds, "guard_ends": sounds, "guard_silent": sounds, "guard_unread": sounds, "guard_missing": sounds,
 		"hands_off_wait": sounds, "start_slow": sounds, "stop_late": sounds, "stop_check_slow": sounds, lastOnBudget: sounds, "vm_gone": sounds, "cant_read": sounds, "runners_stale": sounds,
 		// It is about no machine.
+		mcp.KindReleaseJobWaiting: sounds, mcp.KindReleaseJobRefused: sounds,
 		mcp.KindQueueRising: sounds, mcp.KindLoadHigh: sounds, mcp.KindRepoExposed: sounds, mcp.KindGitHubTokenSource: sounds, mcp.KindCostLimit: sounds,
 		mcp.KindBurstUnknown: sounds, mcp.KindBurstPaused: sounds, mcp.KindBurstUnreachable: sounds, mcp.KindBurstCleanup: sounds,
 		azureSignIn: sounds, "certificate": sounds, "limit_reached": sounds, "jobs_stale": sounds, "queue_not_read": sounds, "starts_held": sounds,

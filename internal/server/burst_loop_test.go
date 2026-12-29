@@ -298,6 +298,10 @@ func TestBurstOneWayOut(t *testing.T) {
 			"CodeCredential", "CodeForbidden", "CodeNotFound", "CodeInvalid", "CodeUnavailable", "CodeRateLimited", "CodeLocked",
 			"StopAnswer", "OperationState", "OperationSucceeded", "OperationFailed", "OperationOpen", // what became of one stop
 			"Schedule"}, // the answer of a read: when Azure itself turns a VM off
+		// The keeper (SPEC.md §3.12). It can't start or stop a machine.
+		"azurepower internal/keeper/azure.go": {"ValidVMID", "Running", "Deallocated"},
+		// A program apart from the server: nothing else gets at its right to set labels.
+		"keeper cmd/agentsmith/main.go": {"Main"},
 	}
 	// The scaler reads every runner right before it acts, and changes none.
 	orgReads := map[string][]string{"internal/server/scaler_act.go": {"OrgRunners"}}
@@ -343,7 +347,7 @@ func TestBurstOneWayOut(t *testing.T) {
 		for _, im := range f.Imports {
 			p, _ := strconv.Unquote(im.Path.Value)
 			pkg, ours := strings.CutPrefix(p, module)
-			if !ours || pkg != "burst/azure" && pkg != "burst/ghrunners" && pkg != "azurepower" {
+			if !ours || pkg != "burst/azure" && pkg != "burst/ghrunners" && pkg != "azurepower" && pkg != "keeper" {
 				continue
 			}
 			may := allowed[pkg+" "+rel]

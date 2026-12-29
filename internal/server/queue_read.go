@@ -749,14 +749,14 @@ type queueNow struct {
 	// Pending counts the jobs that wait their turn in a concurrency group
 	// (status pending): they wait for no runner, and are not in Waiting.
 	Pending int
-	// workflow names, by the id of a job in Waiting.
-	workflow map[int64]string
+	// workflow names, and the events of the runs, by the id of a job in Waiting.
+	workflow, event map[int64]string
 }
 
 // queue reads the queue from the store. gh is the status the caller works
 // with (store.JobGitHubStatus), so both are of one moment.
 func (s *Server) queue(ctx context.Context, now time.Time, gh api.GitHubStatus, repos ...string) (queueNow, error) {
-	out := queueNow{workflow: map[int64]string{}}
+	out := queueNow{workflow: map[int64]string{}, event: map[int64]string{}}
 	if gh.Queue != nil && gh.Queue.ReadAt != nil {
 		out.ReadAt = *gh.Queue.ReadAt
 	}
@@ -787,7 +787,7 @@ func (s *Server) queue(ctx context.Context, now time.Time, gh api.GitHubStatus, 
 			job.EarlierRead = true
 		}
 		out.Waiting = append(out.Waiting, job)
-		out.workflow[j.ID] = j.Workflow
+		out.workflow[j.ID], out.event[j.ID] = j.Workflow, j.Event
 		if j.Status == "queued" {
 			out.Ready = append(out.Ready, job)
 		}

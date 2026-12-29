@@ -84,6 +84,10 @@ var alarmRules = func() map[alarmCode]alarmRule {
 			"{n} runners keep failing and aren't started again. The machine takes fewer jobs or none. Look at their logs on the machine."),
 		{mcp.KindQueueRising, crit}: many("Jobs have waited over 30 minutes for a machine. Look on the dashboard at what they wait for.",
 			"Jobs in {n} queues have waited over 30 minutes for a machine. Look on the dashboard at what they wait for."),
+		{mcp.KindReleaseJobWaiting, crit}: many("A release job has waited over 5 minutes, and no runner has taken it. Check that the release machine is on and its runner is connected.",
+			"{n} release jobs have waited over 5 minutes, and no runner has taken them. Check that the release machines are on and their runners are connected."),
+		{mcp.KindReleaseJobRefused, crit}: {level: alarmAct, once: true, text: "A release job failed before its first step. The machine may have refused it. Look at “Set up runner” in the job's log, fix the cause, and run the job again.",
+			several: "{n} release jobs failed before their first step. Their machines may have refused them. Look at “Set up runner” in the jobs' logs, fix the cause, and run the jobs again."},
 		{mcp.KindLoadHigh, crit}: many("The machines can't keep up with the planned number of merges, so jobs will wait. Add machines or lower the target.",
 			"The machines of {n} pools can't keep up with the planned number of merges, so jobs will wait. Add machines or lower the target."),
 		{mcp.KindAgentBehind, crit}:       act("The dashboard refuses its agent because their versions don't fit. The machine reports nothing. Upgrade the older of the two."),
@@ -129,7 +133,7 @@ var alarmRules = func() map[alarmCode]alarmRule {
 		{mcp.KindCostLimit, warn}: info("Today's machines have reached the daily cost limit. Nothing is stopped by it."),
 	}
 	// These warnings stay on the dashboard.
-	for _, code := range []string{mcp.KindMachineOffline, mcp.KindRunnerFailing, mcp.KindQueueRising, mcp.KindLoadHigh, mcp.KindAgentBehind, mcp.KindDiskFull,
+	for _, code := range []string{mcp.KindMachineOffline, mcp.KindRunnerFailing, mcp.KindQueueRising, mcp.KindReleaseJobRefused, mcp.KindLoadHigh, mcp.KindAgentBehind, mcp.KindDiskFull,
 		mcp.KindGitHubSyncStale, mcp.KindQueueReadStale, mcp.KindRunUnread, mcp.KindQueueIncomplete, mcp.KindRepoExposed, mcp.KindMemoryPressure, mcp.KindJobsSlow,
 		mcp.KindObservedRunnerExposed, mcp.KindGitHubTokenSource, mcp.KindBurstCleanup, mcp.KindBurstClock, mcp.KindBurstBlind, newExclusion} {
 		t[alarmCode{code, warn}] = alarmRule{}
