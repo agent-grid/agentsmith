@@ -24,17 +24,19 @@ const (
 
 // keeper is one running program.
 type keeper struct {
-	load  func() (File, error)
-	first File // as it was at the start
-	act   bool // false: --watch-only
-	holds func(context.Context) (*Holds, error)
-	gh    *labelClient
-	power func(ctx context.Context, vmID string) (string, error)
-	now   func() time.Time
-	log   *slog.Logger
+	load     func() (File, error)
+	first    File // as it was at the start
+	act      bool // false: --watch-only
+	holds    func(context.Context) (*Holds, error)
+	gh       *labelClient
+	power    func(ctx context.Context, vmID string) (string, error)
+	shutdown *shutdownClient
+	now      func() time.Time
+	log      *slog.Logger
 
-	alone map[string]Alone
-	said  []Report
+	alone    map[string]Alone
+	renewals map[string]renewal // by cloud id
+	said     []Report
 }
 
 // newKeeper prepares the sign-ins. It sends nothing.
@@ -54,7 +56,8 @@ func newKeeper(f File, act bool, log *slog.Logger) (*keeper, error) {
 		holds: server.read,
 		gh: &labelClient{base: githubURL, org: f.org(), app: f.GitHub.AppID, install: f.GitHub.InstallationID, write: act,
 			sign: key.sign, http: newHTTP(requestTimeout), now: time.Now},
-		power: azure.power,
+		power:    azure.power,
+		shutdown: &shutdownClient{base: managementURL, token: azure.managementToken, http: newHTTP(requestTimeout)},
 	}, nil
 }
 
@@ -116,11 +119,19 @@ func (k *keeper) round(ctx context.Context) bool {
 	d := Decide(in)
 	k.alone = d.Alone
 	reports = append(reports, d.Reports...)
-	ok := in.Holds != nil && len(all) > 0 && !slices.ContainsFunc(reports, func(r Report) bool {
-		return r.Code == NoAnswer || r.Code == BadAnswer || r.Code == HoldLabel || r.Code == CloudNotRead
+	fit := !slices.ContainsFunc(d.Reports, func(r Report) bool {
+		return r.Code == NoAnswer || r.Code == BadAnswer || r.Code == HoldLabel
 	})
 	failed := k.write(ctx, f, d.Writes)
-	return k.report(ok && len(failed) == 0, append(reports, failed...))
+	reports = append(reports, failed...)
+	renewed := false
+	if fit {
+		var late []Report
+		renewed, late = k.renew(ctx, f, in.Holds)
+		reports = append(reports, late...)
+	}
+	ok := fit && renewed && len(all) > 0 && len(failed) == 0 && !slices.ContainsFunc(d.Reports, func(r Report) bool { return r.Code == CloudNotRead })
+	return k.report(ok, reports)
 }
 
 // seenBy sorts the organization's runners to their machines by id. One that is
@@ -245,7 +256,7 @@ func lock(dir string) (*os.File, error) {
 	return f, nil
 }
 
-// online looks at GitHub and the server without changing anything, and says
+// online looks at GitHub, Azure and the server without changing anything, and says
 // what is in the way of a hold or of a machine that was taken out of the file.
 func (k *keeper) online(ctx context.Context) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, roundFor)
@@ -278,6 +289,13 @@ func (k *keeper) online(ctx context.Context) ([]string, error) {
 		}
 		for _, i := range v.other {
 			add("machine %s: runner %d has other labels than the list", m.ID, m.Runners[i].GitHubID)
+		}
+	}
+	for _, m := range f.Machines {
+		if _, _, ok, err := k.shutdown.read(ctx, m.AzureID); err != nil {
+			return nil, fmt.Errorf("the shutdown time of machine %s can't be read: %w", m.ID, err)
+		} else if !ok {
+			add("machine %s: Azure has no daily shutdown in UTC for it, or it is off", m.ID)
 		}
 	}
 	for _, h := range holds.Holds {

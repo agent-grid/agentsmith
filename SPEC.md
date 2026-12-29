@@ -2775,9 +2775,9 @@ A test reads the codes from the source and fails when one has no level. A critic
 
 ### 3.12 The keeper: hold and release runners before a stop
 
-`agentsmith keeper` (#916) is a program of its own on the management host, under its own OS account. It is not the agent's keeper of managed runners (§3.2). It takes the labels off the runners of a machine that is about to be stopped, so that GitHub gives them no new job by label, and puts them back. A job that names only a runner group can still reach a held runner; the server's proof looks for those (§3.10). Later it also moves the cloud's own shutdown time on. The server decides, asks for a hold, proves it and sends the power request (§3.10). The keeper only carries out, and never decides that a machine may stop.
+`agentsmith keeper` (#916) is a program of its own on the management host, under its own OS account. It is not the agent's keeper of managed runners (§3.2). It takes the labels off the runners of a machine that is about to be stopped, so that GitHub gives them no new job by label, and puts them back. A job that names only a runner group can still reach a held runner; the server's proof looks for those (§3.10). It also moves the cloud's own shutdown time on. The server decides, asks for a hold, proves it and sends the power request (§3.10). The keeper only carries out, and never decides that a machine may stop.
 
-**Built so far:** the list, the decision, `keeper check` and `keeper run`. It is off: nothing starts it, and `act` is false unless the file says otherwise. The shutdown time, the service and the outside alarm come later.
+**Built so far:** the list, the decision, `keeper check` and `keeper run`. It is off: nothing starts it, and `act` is false unless the file says otherwise. The service and the outside alarm come later.
 
 **Why apart.** The server gets no right to change runners, so neither its web interface nor its accounts reach that right. The keeper has no inbound port and no way to write to the server, and can't start or stop a machine.
 
@@ -2849,7 +2849,7 @@ The wait is only in memory. A restart begins it again, which is the safe side.
 
 #### `keeper run`
 
-Every 15 seconds, for at most 45 seconds: read the list, GitHub's runners, for a machine held alone its power state, and last the server's holds; decide; write.
+Every 15 seconds, for at most 45 seconds: read the list, GitHub's runners, for a machine held alone its power state, and last the server's holds; decide; write; then move the shutdown times that are due.
 
 - **Four requests to GitHub and no other:** make an installation token, list the organization's runners, read one runner, set the labels of one runner. A test holds the same list. Nothing in the keeper can add, remove or regroup a runner.
 - **Sign-in:** the key of the GitHub App stays in Azure Key Vault, which only signs (RS256). The token is asked for one right, self-hosted runners of the organization (`write`, with `--watch-only` `read`), lives an hour and stays in memory. An answer with another right is refused.
@@ -2862,9 +2862,20 @@ Every 15 seconds, for at most 45 seconds: read the list, GitHub's runners, for a
 - `--watch-only` does the same and logs what it would write.
 - It logs a report when it begins and when it is over, not in between. No token, header or body is ever logged.
 
+#### Shutdown times
+
+Azure turns each listed machine off at a time of day (UTC). That is the guard for when the server is gone, so the time moves on only while the server decides.
+
+- Every 15 minutes for each listed machine, on or off, held, being stopped or set aside: read the schedule, write it back with the time `lead_s` from now, read it again. Only then it counts as done. After a failure it is tried again a minute later, and always reads first.
+- **Only later.** The new time is written when it is over 5 minutes later than the next one Azure has, counted over midnight. A time further away than `lead_s` stays.
+- **Nothing but the time changes.** Azure replaces the whole schedule, so all other fields go back as they were read. A schedule is never made, turned on or turned off. One that is missing, off, not daily, not in UTC or of another VM is left alone (`shutdown_unfit`).
+- **Only while the server decides:** its answer is whole, recent and fits, and `last_decision_at` is there and at most 15 minutes old by both clocks. Otherwise nothing is written (`no_decision`), and Azure turns the machines off at the time they have.
+- At most five machines and 20 seconds in a round, after the labels; the longest due goes first.
+- **Rights:** `Microsoft.DevTestLab/schedules/read` and `write`, and `Microsoft.Compute/virtualMachines/read` and `instanceView/read`; no start, no deallocate. Microsoft does not say whether writing a schedule also needs a right on its VM. Test that with the new identity before `act`; if it does, decide anew instead of giving more.
+
 #### `keeper check`
 
-Reads the list and says whether it is valid, with `--json` as an object. Exit 0 valid, 3 no list, 6 refused. It sends nothing. With `--online` it also asks the server and GitHub, changes nothing, and exits 6 when the runners are not those of the list, one has other labels or one that can't be taken off, the hold labels differ, or a machine that was taken out is still held; 4 when it got no answer.
+Reads the list and says whether it is valid, with `--json` as an object. Exit 0 valid, 3 no list, 6 refused. It sends nothing. With `--online` it also asks the server, GitHub and Azure, changes nothing, and exits 6 when the runners are not those of the list, one has other labels or one that can't be taken off, the hold labels differ, Azure has no fitting shutdown time for a machine, or a machine that was taken out is still held; 4 when it got no answer.
 
 ## 4. Security model
 

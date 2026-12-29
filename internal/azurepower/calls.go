@@ -58,7 +58,7 @@ func (c *Client) do(ctx context.Context, o op, vmID string, dst any, dispatched 
 	}
 	address := c.management + vmID + k.suffix + "?api-version=" + computeVersion + k.query
 	if o == opSchedule {
-		address = c.management + scheduleID(vmID) + "?api-version=" + scheduleVersion
+		address = c.management + ScheduleURL(vmID)
 	}
 	if k.method != http.MethodGet {
 		return c.once(ctx, k.method, address, dst, dispatched)

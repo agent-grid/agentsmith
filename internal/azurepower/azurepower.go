@@ -16,9 +16,12 @@ import (
 	"time"
 )
 
+// ManagementURL is the host of Azure's management API.
+const ManagementURL = "https://management.azure.com"
+
 const (
 	loginURL      = "https://login.microsoftonline.com"
-	managementURL = "https://management.azure.com"
+	managementURL = ManagementURL
 	vaultURL      = "https://vault.azure.net"
 
 	// Pinned: Azure changes behavior only under a new version.

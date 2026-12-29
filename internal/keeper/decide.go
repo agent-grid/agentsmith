@@ -81,23 +81,26 @@ func (h *Holds) understood() bool {
 
 // Codes of a Report.
 const (
-	NoAnswer      = "no_answer"      // the server gave no whole, recent answer
-	BadAnswer     = "bad_answer"     // it did, with something this version doesn't know
-	HoldLabel     = "hold_label"     // the server looks for another hold label than the file has
-	NotListed     = "not_listed"     // a hold for a machine that is not in the file
-	NotRead       = "not_read"       // GitHub did not show the runners
-	RosterDiffers = "roster_differs" // the runners are not those of the file
-	LabelsChanged = "labels_changed" // a label that is neither normal nor ours
-	DefaultLabel  = "default_label"  // a runner has a label that GitHub set itself: it can't be held
-	HeldEnough    = "held_enough"    // max_held machines are held
-	HoldOld       = "hold_old"       // asked for too long ago for a stop
-	HeldAlone     = "held_alone"     // held, and no hold explains it
-	WriteFailed   = "write_failed"   // GitHub did not take a label, or gave no clear answer
-	GitHubFailed  = "github_failed"  // the runner list could not be read
-	StillHeld     = "still_held"     // a runner that is not in the file has our hold label
-	ListRefused   = "list_refused"   // the file is gone or not valid any more
-	RestartNeeded = "restart_needed" // another sign-in, address or switch in the file
-	CloudNotRead  = "cloud_not_read" // held alone long enough, but the cloud does not say what the machine does
+	NoAnswer       = "no_answer"       // the server gave no whole, recent answer
+	BadAnswer      = "bad_answer"      // it did, with something this version doesn't know
+	HoldLabel      = "hold_label"      // the server looks for another hold label than the file has
+	NotListed      = "not_listed"      // a hold for a machine that is not in the file
+	NotRead        = "not_read"        // GitHub did not show the runners
+	RosterDiffers  = "roster_differs"  // the runners are not those of the file
+	LabelsChanged  = "labels_changed"  // a label that is neither normal nor ours
+	DefaultLabel   = "default_label"   // a runner has a label that GitHub set itself: it can't be held
+	HeldEnough     = "held_enough"     // max_held machines are held
+	HoldOld        = "hold_old"        // asked for too long ago for a stop
+	HeldAlone      = "held_alone"      // held, and no hold explains it
+	WriteFailed    = "write_failed"    // GitHub did not take a label, or gave no clear answer
+	GitHubFailed   = "github_failed"   // the runner list could not be read
+	StillHeld      = "still_held"      // a runner that is not in the file has our hold label
+	ListRefused    = "list_refused"    // the file is gone or not valid any more
+	NoDecision     = "no_decision"     // the server has not decided for 15 minutes: no shutdown time is moved
+	ShutdownUnfit  = "shutdown_unfit"  // Azure has no daily shutdown in UTC for the VM, or it is off
+	ShutdownFailed = "shutdown_failed" // the shutdown time was not read, or its move not confirmed
+	RestartNeeded  = "restart_needed"  // another sign-in, address or switch in the file
+	CloudNotRead   = "cloud_not_read"  // held alone long enough, but the cloud does not say what the machine does
 )
 
 // Report is what somebody should know. It changes nothing.

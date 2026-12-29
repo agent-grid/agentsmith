@@ -30,7 +30,7 @@ func TestCalls(t *testing.T) {
 	}
 }
 
-// Requests are built in three places: GitHub, the vault, the dashboard.
+// Requests are built in four places: GitHub, the vault, the dashboard, Azure.
 func TestSourceSendsOnlyTheCalls(t *testing.T) {
 	names, err := filepath.Glob("*.go")
 	if err != nil {
@@ -66,7 +66,7 @@ func TestSourceSendsOnlyTheCalls(t *testing.T) {
 			return true
 		})
 	}
-	if want := map[string]int{"github.go": 1, "vault.go": 1, "server.go": 1}; !reflect.DeepEqual(built, want) {
+	if want := map[string]int{"github.go": 1, "vault.go": 1, "server.go": 1, "shutdown.go": 1}; !reflect.DeepEqual(built, want) {
 		t.Fatalf("requests are built in %v, want %v", built, want)
 	}
 }
@@ -407,7 +407,7 @@ func TestNoSecretInTheLog(t *testing.T) {
 		w.holds = nil
 		w.round()
 		log := w.log.String()
-		for _, secret := range []string{fakeToken, fakeVault, fakeDashboard, "Bearer", "eyJ"} {
+		for _, secret := range []string{fakeToken, fakeVault, fakeAzure, fakeDashboard, "Bearer", "eyJ"} {
 			if strings.Contains(log, secret) {
 				t.Errorf("%s: the log has %q:\n%s", fail, secret, log)
 			}

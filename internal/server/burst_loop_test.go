@@ -298,8 +298,9 @@ func TestBurstOneWayOut(t *testing.T) {
 			"CodeCredential", "CodeForbidden", "CodeNotFound", "CodeInvalid", "CodeUnavailable", "CodeRateLimited", "CodeLocked",
 			"StopAnswer", "OperationState", "OperationSucceeded", "OperationFailed", "OperationOpen", // what became of one stop
 			"Schedule"}, // the answer of a read: when Azure itself turns a VM off
-		// The keeper (SPEC.md §3.12) reads and signs in. It can't start or stop a machine.
-		"azurepower internal/keeper/azure.go": {"Client", "Config", "New", "ValidVMID", "Running", "Deallocated"},
+		// The keeper (SPEC.md §3.12) reads, signs in and moves shutdown times. It can't start or stop a machine.
+		"azurepower internal/keeper/azure.go": {"Client", "Config", "New", "ValidVMID", "Running", "Deallocated",
+			"ManagementURL", "ScheduleURL", "ParseSchedule"}, // it alone moves shutdown times,
 		// A program apart from the server: nothing else reaches its right to set labels.
 		"keeper cmd/agentsmith/main.go": {"Main"},
 	}
@@ -364,6 +365,10 @@ func TestBurstOneWayOut(t *testing.T) {
 					t.Errorf("%s uses %s.%s", rel, id.Name, x.Sel.Name)
 				}
 				if slices.Contains(orgCalls, x.Sel.Name) && !strings.HasPrefix(rel, "internal/burst/ghrunners/") && rel != orgFile && !slices.Contains(orgReads[rel], x.Sel.Name) {
+					t.Errorf("%s calls %s", rel, x.Sel.Name)
+				}
+				// The tokens themselves are for the keeper only.
+				if (x.Sel.Name == "ManagementToken" || x.Sel.Name == "VaultToken") && rel != "internal/keeper/azure.go" {
 					t.Errorf("%s calls %s", rel, x.Sel.Name)
 				}
 				if x.Sel.Name == "runnerGroupEndpoint" && rel != groupFile && rel != orgFile {
