@@ -462,8 +462,8 @@ export const SCENARIOS = [
     await env.shot('import');
   } },
 
-  // Alarms: the three steps from nothing to a confirmed test message, each with
-  // what the card says after it, and the two states that are not a step.
+  // Alarms: the steps from nothing to alarms that are on, each with what the
+  // card says after it, and the states that need something.
   { name: 'alarms', views: VIEWS, async run(page, env) {
     const SAID = '#alarms-said', NEXT = '#alarms-next';
     await settings(page, '1');
@@ -488,8 +488,17 @@ export const SCENARIOS = [
     await shot('group');
     await page.click('#alarms-test');
     await page.see(SAID, 'Telegram confirmed the message.');
-    await page.see(NEXT, 'The connection to Telegram works.');
+    await page.see(NEXT, 'Next: switch the alarms on.');
     await shot('tested');
+    await page.click('#alarms-on');
+    await page.see('#alarms-not-yet', 'Alarms are on.');
+    await page.see(NEXT, 'Alarms go to the group.');
+    await page.click('#alarms-names summary');
+    await page.click('#alarms-name-m_2');
+    await page.type('Long one');
+    await page.click('#alarms-names-save');
+    await page.see('#alarms-names-said', 'Saved.');
+    await shot('on');
     // With a group, turning the alarms away asks for the password.
     await page.click('#alarms-group');
     await page.see(DIALOG, 'and no longer to “CI alarms”.');

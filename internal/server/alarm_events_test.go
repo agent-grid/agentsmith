@@ -730,3 +730,17 @@ func TestAlertMachines(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+// A new kind of alarm is one alert and one row in the table: loud, at once,
+// every hour, and with a prompt end.
+func TestNewAlarmIsOneRow(t *testing.T) {
+	key := alarmCode{"made_up", crit}
+	alarmRules[key] = alarmRule{level: alarmAct, text: "Something new is wrong. Look at it."}
+	t.Cleanup(func() { delete(alarmRules, key) })
+	e := newSoundEnv(t)
+	alert := machineItem(mcp.KindScaler, crit, "m_1")
+	alert.Evidence.ScalerCode = key.code
+	e.want("at once", e.round(alert), "sound|ACT NOW · No. 1\nmachine-")
+	e.want("every hour", e.rounds(120, alert), "sound|Something new is wrong. Look at it.", "sound|STILL OPEN")
+	e.want("over", e.round(), "sound|no longer raised: “Something new is wrong.”")
+}

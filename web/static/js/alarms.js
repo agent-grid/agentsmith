@@ -1,5 +1,5 @@
 // Settings → Alarms (SPEC.md §3.11): the Telegram bot and the group that alarms
-// will go to, in three steps. It names the one thing that is still missing.
+// go to, in three steps, the switch, and the machines' names in messages. It names the one thing that is still missing.
 import { h } from './dom.js';
 import { api } from './api.js';
 import { clock, clockOrStamp } from './clock.js';
@@ -23,8 +23,8 @@ const PROBLEM = {
 const why = code => PROBLEM[code] || PROBLEM.unclear;
 
 const MISSING = { // next to do
-  token: 'Next: the bot.', group: 'Next: the group.', check: 'The group isn\'t confirmed. The last check below says why.', unchecked: 'The group isn\'t confirmed yet.', untold: 'The last test message wasn\'t confirmed. Send another.',
-  test: 'Next: the test message.', '': 'The connection to Telegram works. No alarms are sent yet.' };
+  token: 'Next: the bot.', group: 'Next: the group.', check: 'The group isn\'t confirmed. The last check below says why.', unchecked: 'The group isn\'t confirmed yet.', untold: 'The last message wasn\'t confirmed.',
+  test: 'Next: the test message.', enable: 'Next: switch the alarms on.', '': 'Alarms go to the group.' };
 const AGAIN = 'Asked again so a signed-in browser alone cannot turn the alarms away.';
 const POLL_MS = 3000; // while a group is looked for or not checked yet
 const IDLE_MS = 60000; // a check that fails later must show
@@ -112,9 +112,49 @@ export function alarmsCard(ctx) {
   function testStep() {
     if (st.missing === 'token' || st.missing === 'group') return step(3, 'Test message', false);
     const result = s => (s.last_failure ? ['err', 'Telegram didn\'t confirm the message.'] : ['ok', 'Telegram confirmed the message. Look in the group: did it arrive with sound?']);
-    return step(3, 'Test message', st.missing === '', st.last_failure ? h('div', { class: 'msg err', id: 'alarms-untold' }, `Last test ${clockOrStamp(st.last_failure.at)}, not confirmed: `, why(st.last_failure.problem))
+    return step(3, 'Test message', st.missing === '' || st.missing === 'enable', st.last_failure ? h('div', { class: 'msg err', id: 'alarms-untold' }, `Last message ${clockOrStamp(st.last_failure.at)}, not confirmed: `, why(st.last_failure.problem))
       : st.last_sent_at && st.missing !== 'check' ? note(`Last confirmed ${clockOrStamp(st.last_sent_at)}.`) : null,
       h('div', { class: 'row' }, button('alarms-test', 'Send test message', () => act(result, api.testAlarms), st.missing === 'test')));
+  }
+
+  // sent: messages can go out now, though the last one may have failed.
+  const sent = () => !['token', 'group', 'check'].includes(st.missing);
+  const head = () => (!st.enabled ? 'No alarms are sent yet.' : sent() ? 'Alarms are on.' : 'Alarms are on, but can\'t be sent now.');
+
+  function switchStep() {
+    if (!st.enabled && !['enable', ''].includes(st.missing)) return step(4, 'Alarms', false);
+    if (!st.enabled) {
+      return step(4, 'Alarms', false, note('What needs you now comes with sound, again every hour, and once more when it is over. What is only good to know comes once, without sound. Alarms that are open already come as one message.'),
+        h('div', { class: 'row' }, button('alarms-on', 'Switch alarms on', () => act(() => ['ok', 'Alarms are on. The first look comes within a minute.'], () => api.patchAlarms({ enabled: true })), true)));
+    }
+    return step(4, 'Alarms', sent(), note(`${st.open || 'None'} open`, st.waiting ? `, ${st.waiting} not confirmed yet: tried again every minute` : '', '. ', st.last_look_at ? `Last look ${clockOrStamp(st.last_look_at)}.` : 'The first look comes a few minutes after the server\'s start.'),
+      h('div', { class: 'row' }, button('alarms-off', 'Switch alarms off', e => act(() => ['', 'Alarms are off.'], async () => (await confirmPassword({ ctx, opener: e.currentTarget, danger: true, confirmLabel: 'Switch off',
+        detail: 'Nobody is told of an alarm any more, nor that an open one is over.', why: AGAIN, action: password => api.patchAlarms({ enabled: false, password }) }))?.value, ''))));
+  }
+
+  // The names have fields to type in, so they are drawn anew only after a save.
+  const names = h('details', { id: 'alarms-names' });
+  function drawNames() {
+    const fields = (st.machines || []).map(m => [m, h('input', { type: 'text', maxlength: '20', id: `alarms-name-${m.id}`, value: m.custom ? m.short : '', placeholder: m.short, autocomplete: 'off', spellcheck: 'false' })]);
+    const said = h('div', { class: 'msg', role: 'status', id: 'alarms-names-said' });
+    const form = h('form', { novalidate: true }, note('A name has at most 20 characters. Empty: the start of the machine\'s own name.'),
+      ...fields.map(([m, field]) => h('div', { class: 'field' }, h('label', { for: `alarms-name-${m.id}` }, m.name), field)),
+      h('div', { class: 'row' }, h('button', { class: 'btn', type: 'submit', id: 'alarms-names-save' }, 'Save names')), said);
+    form.addEventListener('submit', async e => {
+      e.preventDefault();
+      try {
+        st = await api.patchAlarms({ names: Object.fromEntries(fields.map(([m, field]) => [m.id, field.value])) });
+        drawNames();
+        const now = names.querySelector('#alarms-names-said');
+        now.className = 'msg ok';
+        now.textContent = 'Saved.';
+      } catch (err) {
+        said.className = 'msg err';
+        said.textContent = err.message;
+      }
+    });
+    names.hidden = !st.available || !fields.length;
+    names.replaceChildren(h('summary', null, 'Machine names in messages'), form);
   }
 
   function checkLine() {
@@ -132,8 +172,8 @@ export function alarmsCard(ctx) {
       body.replaceChildren(h('div', { class: 'muted' }, 'A demo or development server sends nothing to Telegram.'));
       return;
     }
-    body.replaceChildren(h('p', { class: 'alarms-not-yet', id: 'alarms-not-yet' }, h('strong', null, 'No alarms are sent yet.'), ' This version only connects Telegram and sends test messages. The alarms come in a later version. After them comes a sign of life through a second service, which tells you when AgentSmith itself is down. Until then, keep watching the dashboard.'),
-      h('p', { class: 'panel-lead', id: 'alarms-next' }, MISSING[st.missing === 'check' && !st.last_check ? 'unchecked' : st.missing === 'test' && st.last_failure ? 'untold' : st.missing] ?? ''), h('ol', { class: 'gh-steps' }, botStep(), groupStep(), testStep()), checkLine() || '');
+    body.replaceChildren(h('p', { class: 'alarms-not-yet', id: 'alarms-not-yet' }, h('strong', null, head()), ' A sign of life through a second service comes in a later version. Until then nothing tells you when AgentSmith itself is down, so keep watching the dashboard.'),
+      h('p', { class: 'panel-lead', id: 'alarms-next' }, MISSING[st.missing === 'check' && !st.last_check ? 'unchecked' : st.missing === 'test' && st.last_failure ? 'untold' : st.missing] ?? ''), h('ol', { class: 'gh-steps' }, botStep(), groupStep(), testStep(), switchStep()), checkLine() || '');
     if (had) body.querySelector(`#${had}`)?.focus();
     again();
   }
@@ -159,15 +199,17 @@ export function alarmsCard(ctx) {
     try {
       st = await api.alarms();
       draw();
+      drawNames();
     } catch (err) {
       body.replaceChildren(kit.errorState({ what: 'the alarms', err, retry: load, inline: true }));
     }
   }
   const el = h('section', { class: 'panel', id: 'alarms' }, h('div', { class: 'panel-head' }, h('h2', null, 'Alarms'), kit.infoTip([
-    'Later versions send critical alerts to this group. This one doesn\'t.',
+    'Which alerts are sent, and how, is fixed. The others stay on the dashboard.',
+    'After a third end within an hour an alarm counts as one that keeps coming and going: its next end is told after an hour of quiet.',
     'Every 10 minutes the server asks Telegram whether the bot could write. That posts nothing.',
     'The bot takes no commands. The server reads its messages only while it looks for the group.',
-  ], { label: 'About alarms', key: 'settings:alarms' })), h('div', { class: 'panel-body' }, body, msg));
+  ], { label: 'About alarms', key: 'settings:alarms' })), h('div', { class: 'panel-body' }, body, msg, names));
   el.loaded = load();
   return el;
 }

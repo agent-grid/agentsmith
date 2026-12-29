@@ -210,6 +210,7 @@ export const api = {
   setAlarmToken: (token, password) => call('PUT', '/api/ui/alarms/token', { token, password }),
   removeAlarmToken: password => call('DELETE', '/api/ui/alarms/token', { password }),
   openAlarmGroup: password => call('POST', '/api/ui/alarms/group', { password }),
+  patchAlarms: patch => call('PATCH', '/api/ui/alarms', patch), // password: only to switch off
   testAlarms: () => call('POST', '/api/ui/alarms/test', {}),
   createJoinToken: req => call('POST', '/api/ui/join-tokens', req),
   joinTokenStatus: id => call('GET', `/api/ui/join-tokens/${encodeURIComponent(id)}`),

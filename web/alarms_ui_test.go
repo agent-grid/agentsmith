@@ -14,7 +14,7 @@ const now = new Date().toISOString();
 st = { available: true, missing: "token" };
 const sent = [];
 await open();
-const say = what => console.log(what + ": " + [text(id("alarms-next")), text(id("alarms-said")), text(id("alarms-not-yet")).startsWith("No alarms are sent yet.") && /sign of life through a second service/.test(text(id("alarms-not-yet")))].join(" | "));
+const say = what => console.log(what + ": " + [text(id("alarms-next")), text(id("alarms-said")), text(id("alarms-not-yet")).startsWith("No alarms are sent yet.") && /second service comes in a later version/.test(text(id("alarms-not-yet")))].join(" | "));
 say("start");
 api.setAlarmToken = async t => { sent.push(t); throw new Error("Telegram doesn't know this token."); };
 const paste = async () => { id("alarms-token").value = "FAKE"; fire(find(el, n => n.tag === "form"), "submit"); const left = id("alarms-token")?.value; await tick(5); return left; };
@@ -38,7 +38,7 @@ await open();
 api.testAlarms = async () => (st = { ...st, missing: "test", last_failure: { at: now, problem: "wait" } });
 fire(id("alarms-test"), "click"); await tick(5);
 say("not confirmed");
-api.testAlarms = async () => (st = { ...st, missing: "", last_failure: undefined, last_sent_at: now });
+api.testAlarms = async () => (st = { ...st, missing: "enable", last_failure: undefined, last_sent_at: now });
 fire(id("alarms-test"), "click"); await tick(5);
 say("confirmed");
 st = { available: false, missing: "token" };
@@ -55,8 +55,8 @@ everyone: true
 found: The group isn't confirmed. The last check below says why. | Found the group “CI”. | true
 as success: false
 check: Members may not write in this group. Allow it in the group's permissions.
-not confirmed: The last test message wasn't confirmed. Send another. | Telegram didn't confirm the message. | true
-confirmed: The connection to Telegram works. No alarms are sent yet. | Telegram confirmed the message. Look in the group: did it arrive with sound? | true
+not confirmed: The last message wasn't confirmed. | Telegram didn't confirm the message. | true
+confirmed: Next: switch the alarms on. | Telegram confirmed the message. Look in the group: did it arrive with sound? | true
 demo: A demo or development server sends nothing to Telegram.`
 	if strings.TrimSpace(got) != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
@@ -142,8 +142,8 @@ func TestAlarmsCardProblems(t *testing.T) {
 	got := runConnectJS(t, confirmDOM+alarmsDOM+`
 const at = new Date().toISOString(), ok = { at, problem: "" };
 const done = () => find(el, n => n.tag === "ol").kids.map(li => (li.attrs.class.includes("done") ? "done" : "open")).join();
-const show = async (what, x) => { st = { available: true, missing: "", bot: "fake_bot", group: "CI", last_sent_at: at, last_check: ok, ...x }; await open(); say(what); };
-const say = what => console.log(what + ": " + [done(), text(id("alarms-next")), ...["alarms-refused", "alarms-untold", "alarms-ended"].map(x => id(x) && text(id(x)).replace(/^Last test .*, not/, "Last test, not")).filter(Boolean)].join(" | "));
+const show = async (what, x) => { st = { available: true, enabled: true, missing: "", bot: "fake_bot", group: "CI", last_sent_at: at, last_check: ok, ...x }; await open(); say(what); };
+const say = what => console.log(what + ": " + [done(), text(id("alarms-next")), ...["alarms-refused", "alarms-untold", "alarms-ended"].map(x => id(x) && text(id(x)).replace(/^Last message .*, not/, "Last message, not")).filter(Boolean)].join(" | "));
 await show("fine", {});
 await show("token refused", { missing: "check", last_check: { at, problem: "token" } });
 console.log("connected: " + text(el).includes("is connected"));
@@ -159,20 +159,20 @@ for (const problem of ["expired", "channel", "seen"]) {
   console.log("said: " + JSON.stringify(text(id("alarms-said"))) + " " + text(id("alarms-group")));
 }
 `)
-	want := `fine: done,done,done | The connection to Telegram works. No alarms are sent yet.
-token refused: open,open,open | The group isn't confirmed. The last check below says why. | Telegram doesn't accept the token of @fake_bot any more. Paste a new one.
+	want := `fine: done,done,done,done | Alarms go to the group.
+token refused: open,open,open,open | The group isn't confirmed. The last check below says why. | Telegram doesn't accept the token of @fake_bot any more. Paste a new one.
 connected: false
-later test failed: done,done,open | The last test message wasn't confirmed. Send another. | Last test, not confirmed: Telegram refused it. Add the bot to the group again.
-not checked: done,open,open | The group isn't confirmed yet.
+later test failed: done,done,open,done,done | The last message wasn't confirmed. | Last message, not confirmed: Telegram refused it. Add the bot to the group again.
+not checked: done,open,open,open | The group isn't confirmed yet.
 points to a check: false true
-link: done,open,done | The connection to Telegram works. No alarms are sent yet.
-expired: done,done,done | The connection to Telegram works. No alarms are sent yet. | The link has expired. Make a new one.
+link: done,open,done,done | Alarms go to the group.
+expired: done,done,done,done | Alarms go to the group. | The link has expired. Make a new one.
 said: "" New link
-link: done,open,done | The connection to Telegram works. No alarms are sent yet.
-channel: done,done,done | The connection to Telegram works. No alarms are sent yet. | The code was posted in a channel, where others can read it, so the link has ended. The alarms need a group: make a new link and choose one.
+link: done,open,done,done | Alarms go to the group.
+channel: done,done,done,done | Alarms go to the group. | The code was posted in a channel, where others can read it, so the link has ended. The alarms need a group: make a new link and choose one.
 said: "" New link
-link: done,open,done | The connection to Telegram works. No alarms are sent yet.
-seen: done,done,done | The connection to Telegram works. No alarms are sent yet. | The code was posted in another place than the link puts it, so the link has ended. Make a new one.
+link: done,open,done,done | Alarms go to the group.
+seen: done,done,done,done | Alarms go to the group. | The code was posted in another place than the link puts it, so the link has ended. Make a new one.
 said: "" New link`
 	if strings.TrimSpace(got) != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
@@ -212,6 +212,50 @@ await tick(5); await confirm();
 console.log(calls.join("; "));
 `)
 	want := "no dialog\nno dialog\ntrue\ntrue\ntoken FAKE -; group -; token FAKE PW; group PW"
+	if strings.TrimSpace(got) != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// The switch: when it is offered, what the box says, the password to switch
+// off, and names that a redraw doesn't take away.
+func TestAlarmsCardSwitch(t *testing.T) {
+	t.Parallel()
+	got := runConnectJS(t, confirmDOM+alarmsDOM+`
+const at = new Date().toISOString(), ok = { at, problem: "" }, calls = [];
+const base = { available: true, bot: "fake_bot", group: "CI", last_sent_at: at, last_check: ok, open: 0, waiting: 0, machines: [{ id: "m_1", name: "build-1", short: "build-1", custom: false }] };
+api.patchAlarms = async p => { calls.push(JSON.stringify(p)); return (st = { ...st, ...("enabled" in p ? { enabled: p.enabled, missing: p.enabled ? "" : "enable" } : {}) }); };
+const box = what => console.log(what + ": " + text(id("alarms-not-yet")).split(" A sign")[0] + " | " + !!id("alarms-on") + " " + !!id("alarms-off"));
+for (const [what, x] of Object.entries({ "no test": { missing: "test" }, ready: { missing: "enable" }, "on, no group": { enabled: true, missing: "check", last_check: { at, problem: "group" } }, "on, last failed": { enabled: true, missing: "test", last_failure: { at, problem: "unclear" }, waiting: 1, open: 1 } })) {
+  st = { ...base, ...x };
+  await open();
+  box(what);
+}
+console.log(text(el).includes("1 open, 1 not confirmed yet: tried again every minute."));
+st = { ...base, missing: "enable" };
+await open();
+id("alarms-name-m_1").value = "typed";
+fire(id("alarms-on"), "click"); await tick(5);
+box("switched on");
+console.log("still typed: " + id("alarms-name-m_1").value);
+fire(find(id("alarms-names"), n => n.tag === "form"), "submit"); await tick(5);
+console.log(text(id("alarms-names-said")));
+fire(id("alarms-off"), "click"); await tick(5);
+pwInput().value = "PW";
+fire(byTag(byId("confirm-password"), "form"), "submit"); await tick(5);
+box("switched off");
+console.log(calls.join(" "));
+`)
+	want := `no test: No alarms are sent yet. | false false
+ready: No alarms are sent yet. | true false
+on, no group: Alarms are on, but can't be sent now. | false true
+on, last failed: Alarms are on. | false true
+true
+switched on: Alarms are on. | false true
+still typed: typed
+Saved.
+switched off: No alarms are sent yet. | true false
+{"enabled":true} {"names":{"m_1":"typed"}} {"enabled":false,"password":"PW"}`
 	if strings.TrimSpace(got) != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}

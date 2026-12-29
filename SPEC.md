@@ -2708,25 +2708,49 @@ Only the Settings card shows the account, reason, time, repair origin and whethe
 
 **What remains.** A job that GitHub gave a machine in the seconds between step 4 and a stop is lost. The hold is there to prevent that; until one can be put on, no stop is sent. After every stop such a job is looked for, for 6 hours, and named in `lost_job`.
 
-### 3.11 Alarms: the channel
+### 3.11 Alarms
 
-The way for critical alerts to reach a person who isn't looking at the dashboard (#857). **Built so far: the connection, its setup, a test message and a check. No alert is sent through it yet.** Settings says so, and that a sign of life through a second service comes after the alerts.
+Critical alerts reach a person who isn't looking at the dashboard (#857), through a Telegram group. Off until an admin switches them on. A sign of life through a second service, for when the server itself is down, comes later; Settings says so.
+
+**What is sent.** Once a minute the server reads the list of `what_needs_attention` (§5.5) and nothing else: no condition of its own. One table (`alarm_words.go`) gives every code, at each severity it can have, a level, an event, a rank and the words:
+
+- **Act now:** with sound, repeated every hour until it is over, and one message when it is.
+- **For information:** once, without sound. Its end isn't told.
+- **Not sent:** it stays on the dashboard.
+
+A test reads the codes from the source and fails when one has no level. A critical code that the table lacks is sent all the same, in general words. A new kind is one alert and one row.
+
+**Event.** What is heard as one thing: one code on one machine, unless the table says else. `guard_unread`, `guard_silent` and `guard_ends` (ranks 1 to 3) are one event for the whole fleet. In an open event only what got worse sounds again: a higher rank or level than was last told, or another machine. Lower is said by the next hourly message. A warning of the event that isn't sent keeps it open and pauses the repeats.
+
+**Over** goes out in the first look that doesn't show the event, as a message of its own with sound. It says only that the alarm is no longer raised, because the reason isn't known. An alarm that was never confirmed goes out before its end does. What comes back sounds at once, under a new number.
+
+**What isn't known is not over.** When the list can't be read, or is cut at its 100 rows, open events stay open and are repeated. The same holds for the first 10 minutes after the server's start, except for the guard's event, which goes by what is stored. While `azure_sign_in` is up, a guard's alert that is gone isn't over, and the hourly repeats of `guard_unread` and `guard_silent` are left out. Everything else about the guard is sent.
+
+**Coming and going.** After three ends of an event within an hour its next alarm still goes out at once, but its end waits for an hour of quiet. Until then the hourly message says "keeps coming and going" and whether it is raised right now. What got worse, or comes back with another due time, still sounds at once. An event that stays up for an hour is as any other again. The limit counts for each event on its own.
+
+**Before a due time.** An alert that names when Azure turns machines off gets one more message 20 minutes before, for each such time. None without a time, once it has passed, or when the alarm is over.
+
+**Delivery.** Each event is a row of `alarms` (migration v46) with its number, what was last told, and the message that is due. A row is told only when the channel confirmed it; any other answer sends the same message again at the next look, under the same number, so a message can arrive twice but never not at all. More than three new alarms at once go out as one message, and so does all that is open when the alarms are switched on or go to another group; the guard's alarms and every end stay messages of their own. A round sends at most 15 messages, one a second. Rows that are over are kept for 90 days.
+
+**Words.** A message is made of the table's words, numbers, times in UTC and short machine names. An alert's own text, addresses, paths, users, tokens and names of repos, branches or jobs never get in. A machine's name is cut to its first part and 20 characters; one that looks like an address becomes `machine-` with four digits of a hash. An admin can set another in Settings. The affected machines come from the alert's ids; without any it is "several machines".
 
 **Channel.** The server writes through a small interface with three methods: send one message, check without posting, say where messages go. Telegram is the only one (`internal/telegram`). It asks only `https://api.telegram.org`, follows no redirects and gives up after 10 seconds. Telegram's token is part of the request's path, so an error holds only a fixed code, never the address, Telegram's own words or the cause. A message counts as sent only when Telegram's answer names it and the group; any other answer is `unclear`. When Telegram names a time to wait for a bot, nothing is asked for that bot before it is over, a new token of it included. Another bot's token isn't held by it. When the group becomes a supergroup, Telegram's answer to a request about it names its new id. Only such an answer changes the stored one. `moved_at` says when, and what was confirmed before no longer counts.
 
-**Setup** (Settings → Alarms), in three steps; `missing` names the next one, or `check` when the group's last check did not pass or none was made yet; then neither the group nor the test counts as confirmed:
+**Setup** (Settings → Alarms), in four steps; `missing` names the next one, or `check` when the group's last check did not pass or none was made yet; then neither the group nor the test counts as confirmed:
 
 1. **`token`.** The admin pastes the bot's token. It is stored once Telegram has said whose it is and that the bot may join groups. It can be replaced or removed, never read. Removing it here doesn't end it at Telegram; the page says how to do that. Another bot's token forgets the group; a new token of the same bot keeps it, but it counts only after a check with that token passed, which is made at once.
 2. **`group`.** The server makes a link with a one-time code (130 random bits, valid for 10 minutes, kept in memory only) that opens Telegram's choice of a group. While it is valid the server reads the bot's updates every 3 seconds, a few at a time, and looks only for `/start` with that code in a group; everything else is dropped. What was read is not read again, so messages of strangers can't hold the search up. The code is used up with the first match. The group may exist already; if the bot is in it, the admin sends the same `/start@bot CODE` there. A channel is never taken: the link offers none. The code seen in one (`channel`), or in any other place or form (`seen`), ends at once, because others may know it. `setup` then has no link and says why, as it does after 10 minutes (`expired`). Everyone in the group reads the messages, with machine names, and the page says so. At no other time are updates read, and the bot takes no commands.
-3. **`test`.** A test message that Telegram confirmed. The newest one counts: a later one that fails makes this the next step again. Once it is sent, its result is kept, also when the browser has left; one that is cut off is `unclear`.
+3. **`test`.** A message that Telegram confirmed. The newest one counts: a later one that fails makes this the next step again. Once it is sent, its result is kept, also when the browser has left; one that is cut off is `unclear`.
+
+4. **`enable`.** The switch. Switching off needs the admin password. A new token or another group leaves it as it is.
 
 **Password.** The first setup needs only the session. Once there is a group, a new token and a new link ask for the admin password too, as removing the bot always does: a signed-in browser alone must not turn the alarms away.
 
 **Check.** Every 10 minutes, once there is a token and a group: is the token valid, is the bot in the group, may it write. It posts nothing. The result and its time are in the status, and `public` when the group has a public name, which the page warns of. A failure is one of `token`, `group`, `no_write`, `busy` (another program reads the bot's updates), `wait`, `refused`, `unreachable` and `unclear`.
 
-**Storage.** A change writes the token, the settings and the last results in one transaction, so what was confirmed for one token or group never stands beside another. The token is `telegram_bot_token` in the `secrets` table. The bot's name and the group are the setting `alarms`, the last results the state row `alarms`. The API never returns the token or the group's address.
+**Storage.** A change writes the token, the settings and the last results in one transaction, so what was confirmed for one token or group never stands beside another. The token is `telegram_bot_token` in the `secrets` table. The bot's name and the group are the setting `alarms`, the last results the state row `alarms`. The short names and the switch are in the setting too. The API never returns the token or the group's address.
 
-**A demo or development server** never asks Telegram anything: it runs no check, and every write answers 403.
+**A demo or development server** never asks Telegram anything: it runs no check, sends no alarm, and every write answers 403.
 
 ## 4. Security model
 
@@ -3623,7 +3647,8 @@ type StopAck struct {
 | POST | `/api/ui/join-tokens` body `JoinTokenRequest` | `JoinTokenResponse` (`id`, `token`, `expires_at`, `command`, `windows`; with `kind: "short"` also `short_command`; Windows `ok` adds `powershell_command` and, for short tokens, `powershell_short_command`; `no-store`) |
 | PATCH | `/api/ui/settings` body `SettingsPatch` (`poll_interval_s`, `github_requests_per_hour` and `github_app_requests_per_hour` (0 = the default), `queue_interval_s` (§3.1 "Queue read": 0 = the default, else 30–3,600), `merges_per_day_target`, `watch` `{repo, watch}`, `provider_rules` (§3.1.1), `vm_prices` and `vm_limit` (§3.9), `burst` (§3.7, the whole object, but a missing `azure` stays; 409 `burst_unavailable` for mode `on`), `scaler` (§3.10, only the fields sent, in a request of its own, with `password` where §3.10 asks for it; 409 `scaler_unavailable` for anything that is not a dry run), with `password` and `confirm_limits` for a `burst` that needs them (§3.8)) | `Settings`. Changes only the fields present, so saving the capacity target never rewrites a watch list saved meanwhile, and a repo tick (`watch`) adds or removes that one repo in one read-modify-write of the stored list, never touching other settings or another tab's picks. A `watch` addition must come from the app's last repo discovery, as with PUT; repeating a tick is a no-op. 400 when no known field is present |
 | GET | `/api/ui/scaler` | `ScalerStatus` (§3.10) |
-| GET | `/api/ui/alarms` | `AlarmStatus` (§3.11), `no-store`: `available`, `missing`, `bot`, `group`, `public`, `moved_at`, `setup` (`link`, `expires_at`, `problem`), `last_check`, `last_sent_at`, `last_failure`. The writes below answer the same, and 403 on a demo or development server |
+| GET | `/api/ui/alarms` | `AlarmStatus` (§3.11), `no-store`: `available`, `missing`, `bot`, `group`, `public`, `moved_at`, `setup` (`link`, `expires_at`, `problem`), `last_check`, `last_sent_at`, `last_failure`, `enabled`, `open`, `waiting`, `last_look_at`, `machines` (`id`, `name`, `short`, `custom`). The writes below answer the same, and 403 on a demo or development server |
+| PATCH | `/api/ui/alarms` body `AlarmPatch` (`enabled`, `names` by machine id, `password`) | Switch the alarms on (400 while something is missing) or off (401 `wrong_password`), and set short names; "" goes back to the default |
 | PUT / DELETE | `/api/ui/alarms/token` body `AlarmToken` / `ClearTokenRequest` | Store the bot's token (401 `wrong_password` once there is a group, 429 `telegram_wait`, 400 when it isn't one, Telegram doesn't know it or the bot may not join groups; 502 `telegram_…` when Telegram couldn't be asked; nothing is stored then) / remove it with its group (401 `wrong_password`) |
 | POST | `/api/ui/alarms/group` body `AlarmConfirm` | Make a new link for a group; an earlier one stops working (401 `wrong_password` once there is a group) |
 | POST | `/api/ui/alarms/test` | Send the test message. How it ended is in `last_sent_at` or `last_failure`. 429 `telegram_wait` while Telegram wants no request |

@@ -1,6 +1,6 @@
 // Settings → Alarms without a server: ?mock=alarms is set up, alarmsgroup waits
 // for the group, alarmsfail has a check that failed, alarmsmoved a public group
-// that became a supergroup, alarmstoken a refused token, alarmstest a test that
+// that became a supergroup, alarmstoken a refused token, alarmstest a message that
 // failed later, alarmsexpired and alarmschannel a link that ended. Elsewhere it
 // starts empty, and a group is found after two looks.
 const FAKE = 'https://t.me/example_alarms_bot?startgroup=MOCKCODENOTREAL0000000000';
@@ -8,8 +8,9 @@ const at = ms => new Date(Date.now() + ms).toISOString();
 let st = null, looks = 0;
 
 export function alarms(method, path, body, scenario, refuse) {
-  st ||= scenario.startsWith('alarms') ? { available: true, missing: '', bot: 'example_alarms_bot', group: 'CI alarms', last_sent_at: at(-3600e3), last_check: { at: at(-240e3), problem: '' } }
+  st ||= scenario.startsWith('alarms') ? { available: true, missing: '', bot: 'example_alarms_bot', group: 'CI alarms', last_sent_at: at(-3600e3), last_check: { at: at(-240e3), problem: '' }, enabled: true, open: 2, waiting: 0, last_look_at: at(-20e3) }
     : { available: true, missing: 'token' };
+  st.machines ||= [{ id: 'm_1', name: 'build-1', short: 'build-1', custom: false }, { id: 'm_2', name: 'a-machine-with-a-very-long-name', short: 'a-machine-with-a-ver', custom: false }];
   if (scenario === 'alarmsgroup' && !looks++) Object.assign(st, { missing: 'group', group: '', last_sent_at: undefined, last_check: undefined, setup: { link: FAKE, expires_at: at(540e3) } });
   if (scenario === 'alarmsmoved') Object.assign(st, { missing: 'test', last_sent_at: undefined, public: true, moved_at: at(-240e3) });
   if (scenario === 'alarmsfail') st.missing = 'check';
@@ -30,8 +31,12 @@ export function alarms(method, path, body, scenario, refuse) {
     if (st.group) password();
     looks = 0;
     st.setup = { link: FAKE, expires_at: at(600e3) };
+  } else if (route === 'PATCH ') {
+    if (body.enabled === false) password();
+    if ('enabled' in body) Object.assign(st, { enabled: body.enabled, missing: body.enabled ? '' : 'enable', open: 0, waiting: 0 });
+    for (const m of st.machines) if (body.names) Object.assign(m, { custom: !!body.names[m.id], short: body.names[m.id] || m.name.slice(0, 20) });
   } else if (route === 'POST /test') {
-    Object.assign(st, { missing: '', last_sent_at: at(0), last_check: { at: at(0), problem: '' } });
+    Object.assign(st, { missing: st.enabled ? '' : 'enable', last_failure: undefined, last_sent_at: at(0), last_check: { at: at(0), problem: '' } });
   } else if (st.setup && scenario !== 'alarmsgroup' && ++looks > 1) {
     st = { available: true, missing: 'test', bot: st.bot, group: 'CI alarms', last_check: { at: at(0), problem: '' } };
   }
