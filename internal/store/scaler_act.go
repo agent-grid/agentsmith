@@ -361,11 +361,9 @@ const maybeJobsRunner = `LOWER(r.scope) IN ('', LOWER(j.repo), LOWER(SUBSTR(j.re
 					OR r.name = '' AND r.github_runner_id = j.runner_id)`
 
 // MarkScalerLostJobs finds the jobs that began on a machine between the last
-// look at GitHub before its stop and its end, and did not succeed or get
-// skipped. The 30 s are for GitHub's clock at the start; at the end there is
-// no such allowance to make, because completed_at is GitHub's clock and
-// ended_at is this server's: a job that succeeded is never lost, whenever
-// GitHub says it ended.
+// look at GitHub before its stop and its end. One that succeeded or was skipped
+// is never lost, whenever GitHub says it ended. The 30 s are for GitHub's clock at
+// the start.
 //
 // A job without a machine is the stop's when the machine has its runner: by the
 // name, the scope and, where both are known, GitHub's id. A machine that was
