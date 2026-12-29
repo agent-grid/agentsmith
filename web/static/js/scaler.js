@@ -139,7 +139,11 @@ const REASON = {
 export const reasonWords = code => REASON[code] || code;
 // The detail of queue_not_read is the server's words for why, made for the end of a sentence.
 // That of guard_unreadable is Azure's code.
-const DETAIL = { queue_not_read: detail => detail, guard_unreadable: detail => ERROR[detail] || detail };
+const POWER = {
+  agent_refused: 'this server refuses its agent', no_runners: 'no runner of it is known', job_in_progress: 'GitHub shows a job on it',
+  runner_not_listed: 'GitHub\'s list lacks a runner of it', idle_not_shown: 'it went silent before it showed itself idle', list_old: 'GitHub\'s list is too old',
+};
+const DETAIL = { power_unknown: detail => POWER[detail] || detail, queue_not_read: detail => detail, guard_unreadable: detail => ERROR[detail] || detail };
 const reasonWith = (code, detail) => reasonWords(code) + (DETAIL[code] && detail ? `: ${DETAIL[code](detail)}` : '');
 
 // HOLD is what keeps a machine from its stop, or why it was let go, for the end

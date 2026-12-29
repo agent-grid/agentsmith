@@ -1377,7 +1377,8 @@ const UnknownKept = 10 * time.Minute
 
 // CantStop is why a machine may not be stopped, whatever the others do; "" when
 // it may, and also while it is off, busy or not idle for long enough: due is
-// false then. One of unknown power is never due, however long that lasts. The same check goes right before a real stop, on a machine read again.
+// false then. One of unknown power is never due, however long that lasts. The
+// same check goes right before a real stop, on a machine read again.
 func CantStop(m Machine, set Settings, now time.Time) (due bool, why string) {
 	switch {
 	case m.Power == Off || m.Power == PowerNotKnown && !m.OffAt.IsZero():

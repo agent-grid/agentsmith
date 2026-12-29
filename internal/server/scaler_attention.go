@@ -466,6 +466,10 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 			name(m.MachineID), humanDur(last.At.Sub(since)), powerWhy(last, m.MachineID))
 	}
 	for _, r := range last.Refusals {
+		// Of unknown power the alert above speaks, or will once it lasts.
+		if _, unknown := last.PowerUnknown[r.MachineID]; r.Reason == scaler.PowerUnknown && (r.Action == "stop" || unknown && set.StopEnabled) {
+			continue
+		}
 		if since, slow := last.SlowStops[r.MachineID]; slow && set.StopEnabled && r.Action == "stop" && r.Detail == "slow" {
 			if !odd[r.MachineID] {
 				odd[r.MachineID] = true

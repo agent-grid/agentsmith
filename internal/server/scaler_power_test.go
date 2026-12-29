@@ -177,3 +177,105 @@ func TestMissedStopOfADrainedMachine(t *testing.T) {
 		t.Errorf("rows %q", l.rows())
 	}
 }
+
+// Each cause has its own detail. With stops off there is a record and no alarm.
+func TestMissedStopDetails(t *testing.T) {
+	for want, lose := range map[string]func(*liveFixture){
+		scalerRefused: func(l *liveFixture) {
+			l.lost()
+			l.exec(`UPDATE machines SET rejected_reason = 'agent_too_old', rejected_since = ?1, rejected_last_at = ?1 + 55 WHERE id = ?2`, l.e.now().Unix(), l.id[0])
+		},
+		scalerNoRunners: func(l *liveFixture) {
+			l.lost()
+			l.exec(`DELETE FROM runners WHERE machine_id = ?`, l.id[0])
+		},
+		scalerJobRuns: func(l *liveFixture) {
+			if l.up[0] {
+				l.off(0)
+				l.job("in_progress", "build-1-a", time.Minute)
+			}
+		},
+		scalerNeverIdle: func(l *liveFixture) {
+			if l.up[0] {
+				l.agent[0] = true
+				l.beat()
+				l.off(0)
+			}
+		},
+		scalerNotListed: (*liveFixture).lost,
+	} {
+		t.Run(want, func(t *testing.T) {
+			t.Parallel()
+			l := newLiveFixture(t)
+			l.live(false, true)
+			l.agent[1], l.runner[1].Busy = true, true
+			l.minute()
+			for range 13 {
+				lose(l)
+				l.minute()
+			}
+			if rows := l.rows(); !slices.Contains(rows, "stop 1 power_unknown "+want) {
+				t.Errorf("rows %q", rows)
+			}
+			for _, code := range []string{scaler.PowerUnknown, "cant_read"} {
+				if card, _ := l.alertsOf(code); len(card) != 0 {
+					t.Errorf("stops are off: %q", card)
+				}
+			}
+		})
+	}
+}
+
+// Only the list is old, and a job waits, so that the lists count strictly.
+func TestMissedStopOldList(t *testing.T) {
+	f := newScalerFixture(t)
+	f.off(0)
+	f.agent[1], f.runner[1].Busy = true, true
+	old := f.e.now().Add(-time.Second)
+	f.job("queued", "", time.Hour)
+	for range 13 {
+		f.e.advance(time.Minute)
+		f.beat()
+		f.sync()
+		f.groups(old)
+		f.sample()
+	}
+	if rows := f.rows(); !slices.Contains(rows, "stop 1 power_unknown list_old") {
+		t.Errorf("rows %q", rows)
+	}
+}
+
+func TestPowerSince(t *testing.T) {
+	now := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+	ago := func(d time.Duration) time.Time { return now.Add(-d) }
+	at := func(v time.Time) map[string]time.Time { return map[string]time.Time{"m": v} }
+	for name, c := range map[string]struct {
+		m            scaler.Machine
+		last         scalerLast
+		known        scaler.Known
+		unknown, off time.Time
+	}{
+		"new":                       {unknown: now},
+		"goes on":                   {last: scalerLast{PowerUnknown: at(ago(time.Hour))}, unknown: ago(time.Hour)},
+		"the clock was set back":    {last: scalerLast{PowerUnknown: at(now.Add(time.Hour))}, unknown: now},
+		"it reported since":         {m: scaler.Machine{AgentAt: ago(time.Minute)}, last: scalerLast{PowerUnknown: at(ago(48 * time.Hour))}, unknown: ago(time.Minute)},
+		"it was refused since":      {m: scaler.Machine{AgentAt: ago(time.Minute), BusyWhy: scalerRefused}, last: scalerLast{PowerUnknown: at(ago(time.Hour))}, unknown: ago(time.Hour)},
+		"on and silent":             {m: scaler.Machine{Power: scaler.On, BusyWhy: scalerSilent}, last: scalerLast{PowerUnknown: at(ago(time.Hour))}, unknown: ago(time.Hour)},
+		"on":                        {m: scaler.Machine{Power: scaler.On}, last: scalerLast{PowerUnknown: at(ago(time.Hour))}},
+		"off":                       {m: scaler.Machine{Power: scaler.Off}, last: scalerLast{PowerUnknown: at(ago(time.Hour))}, off: now},
+		"seen off":                  {m: scaler.Machine{BusyWhy: scalerListOld}, last: scalerLast{OffAt: at(ago(time.Hour))}, off: ago(time.Hour)},
+		"seen off, a job since":     {m: scaler.Machine{BusyWhy: scalerJobRuns}, last: scalerLast{OffAt: at(ago(time.Hour))}, unknown: now},
+		"seen off, a call since":    {m: scaler.Machine{BusyWhy: scalerListOld, AgentAt: ago(time.Minute)}, last: scalerLast{OffAt: at(ago(time.Hour))}, unknown: now},
+		"seen off, online since":    {m: scaler.Machine{BusyWhy: scalerListOld, OnlineAt: ago(time.Minute)}, last: scalerLast{OffAt: at(ago(time.Hour))}, unknown: now},
+		"seen off, started since":   {m: scaler.Machine{BusyWhy: scalerListOld}, last: scalerLast{OffAt: at(ago(time.Hour))}, known: scaler.Known{Started: ago(time.Minute)}, unknown: now},
+		"seen off, clock set back":  {m: scaler.Machine{BusyWhy: scalerListOld}, last: scalerLast{OffAt: at(now.Add(time.Hour))}, unknown: now},
+		"seen off, started earlier": {m: scaler.Machine{BusyWhy: scalerNotListed}, last: scalerLast{OffAt: at(ago(time.Hour))}, known: scaler.Known{Started: ago(2 * time.Hour)}, off: ago(time.Hour)},
+	} {
+		c.m.ID, c.m.Listed = "m", true
+		in := scaler.Input{Machines: []scaler.Machine{c.m}, Known: map[string]scaler.Known{"m": c.known}}
+		powerSince(&in, c.last, now)
+		if got := in.Machines[0]; !got.UnknownFrom.Equal(c.unknown) || !got.OffAt.Equal(c.off) {
+			t.Errorf("%s: unknown from %v, off at %v", name, got.UnknownFrom, got.OffAt)
+		}
+	}
+}

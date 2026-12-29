@@ -258,6 +258,9 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 		if r.Reason != scaler.LastOn {
 			r.Detail = cmp.Or(r.Detail, s.refusedDetail(r))
 		}
+		if r.Stop && r.Reason == scaler.PowerUnknown { // no list from after its last start or stop
+			r.Detail = cmp.Or(r.Detail, scalerListOld)
+		}
 		refuse(api.ScalerRefusal{MachineID: r.Machine, Action: action[r.Stop], Reason: r.Reason, Requires: r.Requires, Detail: r.Detail},
 			api.ScalerAction{At: now, MachineID: r.Machine, Action: action[r.Stop], Kind: kind(r.Stop), Requires: r.Requires})
 	}

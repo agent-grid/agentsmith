@@ -620,6 +620,7 @@ func TestKnownPower(t *testing.T) {
 	// Another machine is not stopped for one that is off, or not up yet.
 	for name, k := range map[string]Known{"off": stopped, "started": started} {
 		in := Input{Now: t0, Settings: rules(), Machines: []Machine{idle("b2", 1, time.Hour), listed(true, before, before)}, Known: map[string]Known{"b1": k}}
+		in.Machines[1].UnknownFrom = t0 // too short for a missed stop of its own
 		if got := did(Decide(in)); !slices.Equal(got, []string{"no stop b2 last_on"}) {
 			t.Errorf("%s: %q", name, got)
 		}

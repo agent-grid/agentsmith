@@ -2524,11 +2524,12 @@ One every 60 seconds and at the server's start, by the scaler's own timer, wheth
 
 **A missed stop (#953).** A machine whose power isn't known is never stopped, however long that lasts: time is no proof. But it may be on and cost money, so the scaler says so:
 
-- After 10 minutes without a break the stop is recorded as refused with `power_unknown`, in a dry run too. `detail` says what is missing: `agent_refused` (by this server, for its version), `no_runners` (none is known), `job_in_progress` (GitHub still shows one there), `runner_not_listed`, `idle_not_shown` (it went silent before it showed itself idle) or `list_old` (also: from before the agent's last call). It is one row for as long as this is the reason, also when the detail changes.
+- After 10 minutes without a break the stop is recorded as refused with `power_unknown`, in a dry run too. `detail` says what is missing: `agent_refused` (by this server, for its version), `no_runners` (none is known), `job_in_progress` (GitHub still shows one there), `runner_not_listed`, `idle_not_shown` (it went silent before it showed itself idle) or `list_old` (also: from before the agent's last call or the scaler's last start or stop). It is one row for as long as this is the reason, also when the detail changes.
 - A stop that was decided and then dropped by the last check for this reason counts as refused with it at once.
 - With stops on, the alert `power_unknown` then names the machine. It comes also for a machine marked as stopped on purpose (§3.2), for which there is no `machine_offline`: the mark is no proof that it is off.
+- A machine that is turned off from outside is unknown until GitHub's next list. With a sync interval of 2 minutes or more that can take over 10 minutes, and then makes one row and one alert that ends with the list.
 - The time goes on over a restart of the server. It also goes on while GitHub shows a runner online and the agent stays silent (`busy_unknown`), so that a list that comes and goes hides nothing. It ends when the machine is known to be off or its agent reports again.
-- **Seen off before:** a machine that was last seen off counts as off for this while GitHub's list is only old or lacks a runner. That ends with a call of its agent, a runner online, a job on it, or a start by the scaler. So a pause of GitHub raises no alarm for each machine that is off.
+- **Seen off before:** a machine that was last seen off counts as off for this while GitHub's list is only old or lacks a runner. That ends with a call of its agent, a runner online, a job on it, or a start by the scaler, unless a list from after the start still has every runner offline. So a pause of GitHub raises no alarm for each machine that is off.
 - Not for a machine that is set aside or draining, nor while a start or stop of it is under way.
 
 **When a stop is decided.**

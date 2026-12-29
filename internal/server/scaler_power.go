@@ -32,6 +32,10 @@ func powerSince(in *scaler.Input, last scalerLast, now time.Time) {
 			m.OffAt = last.OffAt[m.ID]
 		case known:
 			m.UnknownFrom, m.StopMissed = since, stopMissed(last, m.ID)
+			// It reported while nothing was decided, as with the mode off.
+			if m.BusyWhy != scalerRefused && m.AgentAt.After(since) && !m.AgentAt.After(now) {
+				m.UnknownFrom = m.AgentAt.UTC()
+			}
 		default:
 			m.UnknownFrom = now.UTC()
 		}
