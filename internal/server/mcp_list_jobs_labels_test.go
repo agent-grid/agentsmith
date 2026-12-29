@@ -71,6 +71,9 @@ func TestMCPListJobsLabels(t *testing.T) {
 		github.Job{Labels: []string{"macOS"}, Status: "waiting"},    // held for an approval
 		github.Job{Labels: []string{"windows"}, Status: "pending"},  // held by its concurrency group
 		github.Job{Labels: []string{"linux", " 192.0.2.9 ", "arm"}}, // cleaned as in get_job
+		github.Job{Labels: []string{"linux", "linux\u200b"}},        // one label once cleaned: none is missing
+		github.Job{Labels: append(labelNames(mcpMaxLabels+1), "label-00\u200b")},
+		github.Job{Labels: []string{"linux", "\u200b", "\u200b\u200b"}},
 	)
 	now := s.Now().UTC().Truncate(time.Second)
 	start, done := now.Add(-time.Hour), now.Add(-30*time.Minute)
@@ -103,6 +106,9 @@ func TestMCPListJobsLabels(t *testing.T) {
 		109: {labels: anys("macOS")},
 		110: {labels: anys("windows")},
 		111: {labels: anys("linux", "[ip]", "arm")},
+		112: {labels: anys("linux")},
+		113: {labels: anys(full...), more: 1.0},
+		114: {labels: anys("linux"), more: 2.0},
 		200: {},
 		201: {},
 		202: {},
@@ -123,6 +129,35 @@ func TestMCPListJobsLabels(t *testing.T) {
 		}
 		if want, _ := detail["labels"].([]any); has && len(got.([]any))+len(want) > 0 && !reflect.DeepEqual(got, any(want)) {
 			t.Errorf("job %d: list_jobs %v, get_job %v", id, got, want)
+		}
+	}
+}
+
+// An answer of GitHub without a labels field says nothing: it never replaces
+// what an earlier one said, and a later one with the field always counts.
+func TestMCPListJobsLabelsAfterLaterRead(t *testing.T) {
+	s := jobTestServer(t, false)
+	for i, c := range []struct {
+		name  string
+		reads [][]string // nil: no labels field
+		want  any        // nil: the field is absent
+	}{
+		{"labels, then no field", [][]string{{"linux", "x64"}, nil}, []any{"linux", "x64"}},
+		{"none, then no field", [][]string{{}, nil}, []any{}},
+		{"no field, then labels", [][]string{nil, {"linux", "x64"}}, []any{"linux", "x64"}},
+		{"no field, then none", [][]string{nil, {}}, []any{}},
+		{"no field twice", [][]string{nil, nil}, nil},
+	} {
+		id := int64(100 * (i + 1))
+		for _, labels := range c.reads {
+			seedWaiting(t, s, id, github.Job{Labels: labels})
+		}
+		row := listedJobs(t, s)[id]
+		if row == nil {
+			t.Fatalf("%s: job not listed", c.name)
+		}
+		if got, has := row["labels"]; has != (c.want != nil) || !reflect.DeepEqual(got, c.want) || row["more_labels"] != nil {
+			t.Errorf("%s: labels %v (present %v), more_labels %v; want %v", c.name, got, has, row["more_labels"], c.want)
 		}
 	}
 }
