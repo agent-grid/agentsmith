@@ -344,6 +344,21 @@ func (in Input) stands(w Write, now time.Time) bool {
 	})
 }
 
+// unusable is why nothing may be done with the server's answer, or "".
+func (in Input) unusable() string {
+	switch {
+	case in.Unfit:
+		return BadAnswer
+	case !in.Holds.recent(in.Now) || in.age(in.Now) > maxAnswerAge:
+		return NoAnswer
+	case !in.Holds.understood():
+		return BadAnswer
+	case in.Holds.HoldLabel != in.File.HoldLabel:
+		return HoldLabel
+	}
+	return ""
+}
+
 // Decide is the table of SPEC.md §3.12. It keeps nothing that a restart may not
 // lose: the server's holds and GitHub's labels say what is left to do.
 func Decide(in Input) Decision {
@@ -355,22 +370,15 @@ func Decide(in Input) Decision {
 	}
 
 	holds := map[string]Hold{}
-	if in.Unfit {
-		report("", BadAnswer)
-		return out
-	} else if !in.Holds.recent(in.Now) || in.age(in.Now) > maxAnswerAge {
-		report("", NoAnswer)
-	} else {
+	switch code := in.unusable(); code {
+	case NoAnswer:
+		report("", code)
+	case BadAnswer, HoldLabel:
 		// A server that is there but doesn't agree with us may be stopping any
 		// machine: nothing is written, and every wait begins again.
-		if !in.Holds.understood() {
-			report("", BadAnswer)
-			return out
-		}
-		if in.Holds.HoldLabel != in.File.HoldLabel {
-			report("", HoldLabel)
-			return out
-		}
+		report("", code)
+		return out
+	default:
 		for _, h := range in.Holds.Holds {
 			holds[h.MachineID] = h
 		}

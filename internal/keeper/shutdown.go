@@ -8,7 +8,9 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
+	"sync"
 	"time"
 )
 
@@ -25,8 +27,6 @@ const (
 	maxDecisionAge = 15 * time.Minute
 	// closeEnough: a time this near to the wanted one is not written again.
 	closeEnough = 5 * time.Minute
-	// Labels come first: at most so many renewals in a round.
-	renewAtOnce = 5
 )
 
 // shutdownClient reads and writes the shutdown schedule of a VM, nothing else.
@@ -168,115 +168,185 @@ func (in Input) deciding(now time.Time) bool {
 		h.AsOf.Sub(h.LastDecisionAt)+in.age(now) <= maxDecisionAge && now.Sub(h.LastDecisionAt) <= maxDecisionAge
 }
 
-// renew moves the shutdown times on that are due, whatever the machine does. The
-// reports say why none may be moved.
-func (k *keeper) renew(ctx context.Context, in Input) []Report {
-	now := k.now()
-	// By the clock that went further: a host that slept is late with all of them.
-	late := func(m Machine) time.Duration { return elapsed(k.renewals[m.AzureID].due, now) }
-	due := slices.DeleteFunc(slices.Clone(in.File.Machines), func(m Machine) bool { return late(m) < 0 })
-	slices.SortStableFunc(due, func(a, b Machine) int { return cmp.Compare(late(b), late(a)) })
-	if len(due) > 0 {
-		// The labels took their time. With a new answer there is enough for these.
-		if why := unusable(k.decide(ctx, &in)); len(why) > 0 {
-			return why
-		}
+// renewer moves the shutdown times on, in rounds of its own, whatever the
+// machines do and however slow GitHub is.
+type renewer struct {
+	common
+	shutdown *shutdownClient
+	retries  bool // the next round begins with one that failed
+
+	mu   sync.Mutex         // for the round that reports them
+	last map[string]renewal // by cloud id
+	why  string             // why none that is due may be moved, or ""
+}
+
+func (r *renewer) of(m Machine) renewal {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.last[m.AzureID]
+}
+
+// round moves on what is due, as far as its time goes.
+func (r *renewer) round(ctx context.Context) {
+	defer r.roundOver()
+	why := ""
+	defer func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.why = why
+	}()
+	f, err := r.load()
+	if why = r.refused(f, err); why != "" {
+		return
 	}
-	if !in.deciding(k.now()) {
-		return []Report{{"", NoDecision}}
+	r.forget(f)
+	due := r.due(f)
+	if len(due) == 0 {
+		return
 	}
-	if k.renewals == nil {
-		k.renewals = map[string]renewal{}
+	in := Input{File: f}
+	r.ask(ctx, &in)
+	if why = in.unusable(); why == "" && !in.deciding(in.Now) {
+		why = NoDecision
 	}
-	ctx, cancel := context.WithTimeout(ctx, k.limits.renew)
+	if why != "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, r.limits.renew)
 	defer cancel()
-	end, _ := ctx.Deadline()
-	for i, m := range due[:min(len(due), renewAtOnce)] {
-		// Who can't get all of his time stays due, and comes before those that
-		// were tried.
-		if i > 0 && (time.Until(end) < k.limits.renewOne || in.expired(k.now())) {
+	began := r.now()
+	for i, m := range due {
+		// Who can't get all of his time stays due, and keeps his turn.
+		if i > 0 && elapsed(began, r.now()) > r.limits.renew-r.limits.renewOne {
 			break
 		}
-		r := k.renewals[m.AzureID]
-		var over bool
-		r.code, over = k.renewOne(ctx, in, m)
+		code, over := r.renewOne(ctx, in, m)
 		if over && i > 0 {
 			break // no fault of this machine, but the first had all of the round
 		}
-		if r.code == "" {
-			r.confirmed = k.now()
-			r.due = r.confirmed.Add(renewEvery)
-		} else {
-			r.due = k.now().Add(retryEvery)
+		now := r.now()
+		x := renewal{due: now.Add(renewEvery), confirmed: now}
+		if code != "" {
+			x = renewal{due: now.Add(retryEvery), confirmed: r.of(m).confirmed, code: code}
 		}
-		k.renewals[m.AzureID] = r
+		r.mu.Lock()
+		if r.last == nil {
+			r.last = map[string]renewal{}
+		}
+		r.last[m.AzureID] = x
+		r.mu.Unlock()
 		if over {
 			break
 		}
 	}
-	return nil
+}
+
+// due is who gets a turn now, the longest due first. Those that failed and the
+// others take turns: many of one kind keep nobody of the other waiting, also
+// when a round has time for only one.
+func (r *renewer) due(f File) []Machine {
+	now := r.now()
+	// By the clock that went further: a host that slept is late with all of them.
+	late := func(m Machine) time.Duration { return elapsed(r.of(m).due, now) }
+	var kinds [2][]Machine
+	for _, m := range f.Machines {
+		if late(m) < 0 {
+			continue
+		}
+		i := 0
+		if (r.of(m).code != "") != r.retries {
+			i = 1
+		}
+		kinds[i] = append(kinds[i], m)
+	}
+	r.retries = !r.retries
+	var out []Machine
+	for i := range kinds {
+		slices.SortStableFunc(kinds[i], func(a, b Machine) int { return cmp.Compare(late(b), late(a)) })
+	}
+	for i := range max(len(kinds[0]), len(kinds[1])) {
+		for _, kind := range kinds {
+			if i < len(kind) {
+				out = append(out, kind[i])
+			}
+		}
+	}
+	return out
+}
+
+// forget drops what is not in the list any more.
+func (r *renewer) forget(f File) {
+	listed := map[string]bool{}
+	for _, m := range f.Machines {
+		listed[m.AzureID] = true
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	maps.DeleteFunc(r.last, func(id string, _ renewal) bool { return !listed[id] })
 }
 
 // renewed reports whether every machine has a time that was confirmed lately and
 // none failed since. What the last try found stays true until the next one, also
 // while nothing may be renewed.
-func (k *keeper) renewed(f File) (bool, []Report) {
-	ok := true
+func (r *renewer) renewed(f File) (bool, []Report) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ok := r.why == ""
 	var reports []Report
-	listed := map[string]bool{}
-	for _, m := range f.Machines {
-		listed[m.AzureID] = true
-		r := k.renewals[m.AzureID]
-		if r.code != "" {
-			reports = append(reports, Report{m.ID, r.code})
-		}
-		ok = ok && r.code == "" && elapsed(r.confirmed, k.now()) <= 2*renewEvery
+	if !ok {
+		reports = append(reports, Report{"", r.why})
 	}
-	maps.DeleteFunc(k.renewals, func(id string, _ renewal) bool { return !listed[id] })
+	for _, m := range f.Machines {
+		x := r.last[m.AzureID]
+		if x.code != "" {
+			reports = append(reports, Report{m.ID, x.code})
+		}
+		ok = ok && x.code == "" && elapsed(x.confirmed, r.now()) <= 2*renewEvery
+	}
 	return ok, reports
 }
 
 // renewOne moves one shutdown time on, or says why not, and whether the round
 // ends with that.
-func (k *keeper) renewOne(ctx context.Context, in Input, m Machine) (code string, over bool) {
-	ctx, cancel := context.WithTimeout(ctx, k.limits.renewOne)
+func (r *renewer) renewOne(ctx context.Context, in Input, m Machine) (code string, over bool) {
+	ctx, cancel := context.WithTimeout(ctx, r.limits.renewOne)
 	defer cancel()
-	raw, clock, ok, err := k.shutdown.read(ctx, m.AzureID)
+	raw, clock, ok, err := r.shutdown.read(ctx, m.AzureID)
 	if err != nil {
-		k.tell("shutdown time not read", "machine_id", m.ID, "error", err)
+		r.tell("shutdown time not read", "machine_id", m.ID, "error", err)
 		return ShutdownFailed, false
 	}
 	if !ok {
 		return ShutdownUnfit, false
 	}
-	if _, same := k.stillListed(in.File); !same {
-		k.tell("the list changed: a later round moves the shutdown time", "machine_id", m.ID)
+	if f, err := r.load(); r.refused(f, err) != "" || !reflect.DeepEqual(f, in.File) {
+		r.tell("the list changed: a later round moves the shutdown time", "machine_id", m.ID)
 		return ShutdownFailed, true
 	}
 	// Nothing takes time from here to the write.
-	now := k.now()
+	now := r.now()
 	want := now.UTC().Add(time.Duration(in.File.LeadS) * time.Second).Truncate(time.Minute)
 	// Only ever later. The minutes spare a write after a restart or a retry.
 	if !want.After(nextAt(clock, now).Add(closeEnough)) {
 		return "", false
 	}
 	if in.expired(now) || !in.deciding(now) {
-		k.tell("the server's answer is too old: a later round moves the shutdown time", "machine_id", m.ID)
+		r.tell("the server's answer is too old: a later round moves the shutdown time", "machine_id", m.ID)
 		return ShutdownFailed, true
 	}
 	to := want.Format("1504")
-	if !k.act {
-		k.log.Info("would move the shutdown time", "machine_id", m.ID, "from", clock, "to", to)
+	if !r.act {
+		r.log.Info("would move the shutdown time", "machine_id", m.ID, "from", clock, "to", to)
 		return "", false
 	}
-	if err := k.shutdown.move(ctx, m.AzureID, raw, to); err != nil {
-		k.tell("shutdown time not confirmed", "machine_id", m.ID, "error", err)
+	if err := r.shutdown.move(ctx, m.AzureID, raw, to); err != nil {
+		r.tell("shutdown time not confirmed", "machine_id", m.ID, "error", err)
 		return ShutdownFailed, false
 	}
-	if _, got, ok, err := k.shutdown.read(ctx, m.AzureID); err != nil || !ok || got != to {
-		k.tell("shutdown time not confirmed", "machine_id", m.ID, "error", err)
+	if _, got, ok, err := r.shutdown.read(ctx, m.AzureID); err != nil || !ok || got != to {
+		r.tell("shutdown time not confirmed", "machine_id", m.ID, "error", err)
 		return ShutdownFailed, false
 	}
-	k.log.Info("shutdown time moved", "machine_id", m.ID, "from", clock, "to", to)
+	r.log.Info("shutdown time moved", "machine_id", m.ID, "from", clock, "to", to)
 	return "", false
 }

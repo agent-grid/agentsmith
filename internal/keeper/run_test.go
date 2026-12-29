@@ -985,7 +985,8 @@ func TestDetailsAreLoggedOnce(t *testing.T) {
 		w.round()
 		w.advance(15 * time.Second)
 	}
-	if n := strings.Count(w.log.String(), "holds not read"); n != 1 {
+	// Once for the labels and once for the shutdown times.
+	if n := strings.Count(w.log.String(), "holds not read"); n != 2 {
 		t.Fatalf("%d lines\n%s", n, w.log.String())
 	}
 }
@@ -1238,5 +1239,59 @@ func TestWatchOnlyReadsTheRunner(t *testing.T) {
 	w.round()
 	if !slices.Contains(w.k.said, Report{"m1", LabelsChanged}) || strings.Contains(w.log.String(), "would set labels") || len(w.puts()) != 0 {
 		t.Fatalf("%v\n%s", w.k.said, w.log.String())
+	}
+}
+
+// Runners that are slow to read take turns in a preview, too, though it changes
+// nothing: all of them are looked at.
+func TestPreviewLooksAtAll(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, false)
+	w.many(4)
+	w.f.MaxHeld = 4
+	w.k.first = w.f
+	var holds []Hold
+	for i, m := range w.f.Machines {
+		w.put(m.Runners[0].GitHubID, "stop-hold")
+		holds = append(holds, holdOf(m, i+1, PhaseRelease))
+	}
+	w.setHolds(holds...)
+	w.k.limits.writes, w.k.limits.write = 500*time.Millisecond, 400*time.Millisecond
+	w.before = func(what string) {
+		if strings.HasPrefix(what, "GET /orgs/acme/actions/runners/") {
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	for range 5 {
+		w.k.round(t.Context())
+		w.advance(15 * time.Second)
+	}
+	for _, m := range w.f.Machines {
+		if !strings.Contains(w.log.String(), `"would set labels" machine_id=`+m.ID+" ") {
+			t.Errorf("%s was never looked at: %v", m.ID, w.asked)
+		}
+	}
+}
+
+// GitHub refuses a release in the short rest of a round. That is an answer, so
+// after the pause it goes behind a hold that was not tried.
+func TestARefusalIsATurn(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, true)
+	w.f.MaxHeld = 2
+	w.k.first = w.f
+	w.k.limits.writes, w.k.limits.write = 700*time.Millisecond, 500*time.Millisecond
+	w.put(11, "stop-hold")
+	w.put(12, "stop-hold")
+	w.setHolds(holdOf(w.f.Machines[0], 1, PhaseRelease), holdOf(w.f.Machines[1], 2, PhaseHold))
+	const get12, get21 = "GET /orgs/acme/actions/runners/12", "GET /orgs/acme/actions/runners/21"
+	w.slow[get11], w.fail[get12] = true, http.StatusForbidden
+	w.round()
+	w.advance(2 * time.Minute)
+	before := len(w.asked)
+	w.round()
+	after := w.asked[before:]
+	if at := slices.Index(after, get21); at < 0 || slices.Contains(after[:at], get12) {
+		t.Fatalf("%v, then %v", w.asked[:before], after)
 	}
 }

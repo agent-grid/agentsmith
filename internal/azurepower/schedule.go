@@ -45,7 +45,7 @@ func (c *Client) Schedule(ctx context.Context, vmID string) (Schedule, error) {
 	return ParseSchedule(vmID, answer)
 }
 
-// ParseSchedule reads Azure's answer about the schedule of a VM.
+// ParseSchedule reads Azure's answer about the schedule of a VM; vmID is valid.
 func ParseSchedule(vmID string, body []byte) (Schedule, error) {
 	var answer struct {
 		ID         string `json:"id"`
