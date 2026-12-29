@@ -189,6 +189,41 @@ func (h *queueHub) edit(fn func()) {
 	fn()
 }
 
+// hubEvent is a change on GitHub, and when it comes.
+type hubEvent struct {
+	at time.Time
+	do func()
+}
+
+// traffic is what happens in acme/web and acme/api when so many runs with so many
+// jobs come in the hour from t0. A job starts 20 s after its run was created, the
+// next one 40 s later, and each runs 4 minutes.
+func (h *queueHub) traffic(t0 time.Time, runs, jobs int) (events []hubEvent) {
+	for i := range runs {
+		n := jobs / (runs - i)
+		jobs -= n
+		created := t0.Add(time.Duration(i) * time.Hour / time.Duration(runs))
+		var hr *hubRun
+		events = append(events, hubEvent{created, func() {
+			hr = h.add([]string{"acme/web", "acme/api"}[i%2], int64(1000+i), created, "queued", selfHosted, slices.Repeat([]string{"queued"}, n)...)
+		}})
+		for k := range n {
+			start := created.Add(20*time.Second + time.Duration(k)*40*time.Second)
+			end := start.Add(4 * time.Minute)
+			events = append(events, hubEvent{start, func() { h.start(hr, k, start) }}, hubEvent{end, func() {
+				h.edit(func() {
+					hr.jobs[k].Status, hr.jobs[k].Conclusion, hr.jobs[k].Completed, hr.run.Updated = "completed", "success", &end, end
+					if !slices.ContainsFunc(hr.jobs, func(j github.Job) bool { return j.Status != "completed" }) {
+						hr.run.Status, hr.run.Conclusion = "completed", "success"
+					}
+				})
+			}})
+		}
+	}
+	slices.SortStableFunc(events, func(a, b hubEvent) int { return a.at.Compare(b.at) })
+	return events
+}
+
 // start marks job i started at at, as GitHub shows it.
 func (h *queueHub) start(hr *hubRun, i int, at time.Time) {
 	h.edit(func() {
@@ -1198,9 +1233,8 @@ func TestSyncNowIsTheFastRead(t *testing.T) {
 
 // The requests of the fast read, counted on a GitHub that answers 304 for
 // what has not changed: an hour of 30 runs with 130 jobs and one of 300 runs
-// with 1,500 jobs, in two repositories, read every 60 and every 120 seconds.
-// A job starts 20 s after its run was created, the next one 40 s later, and
-// each runs 4 minutes. No cap applies here: this is what the read asks for.
+// with 1,500 jobs, in two repositories, read every 60 and every 120 seconds
+// (queueHub.traffic). No cap applies here: this is what the read asks for.
 func TestQueueReadRequestsPerHour(t *testing.T) {
 	for _, tc := range []struct {
 		name                  string
@@ -1228,43 +1262,14 @@ func TestQueueReadRequestsPerHour(t *testing.T) {
 			if err := e.s.Store.PutSetting(t.Context(), store.SettingQueueIntervalS, tc.intervalS); err != nil {
 				t.Fatal(err)
 			}
-			type event struct {
-				at time.Duration
-				do func()
-			}
-			var events []event
-			left := tc.jobs
-			for i := range tc.runs {
-				n := left / (tc.runs - i)
-				left -= n
-				created := time.Duration(i) * time.Hour / time.Duration(tc.runs)
-				var hr *hubRun
-				events = append(events, event{created, func() {
-					statuses := slices.Repeat([]string{"queued"}, n)
-					hr = e.hub.add([]string{"acme/web", "acme/api"}[i%2], int64(1000+i), e.t0.Add(created), "queued", selfHosted, statuses...)
-				}})
-				for k := range n {
-					start := created + 20*time.Second + time.Duration(k)*40*time.Second
-					end := start + 4*time.Minute
-					events = append(events, event{start, func() { e.hub.start(hr, k, e.t0.Add(start)) }}, event{end, func() {
-						e.hub.edit(func() {
-							at := e.t0.Add(end)
-							hr.jobs[k].Status, hr.jobs[k].Conclusion, hr.jobs[k].Completed, hr.run.Updated = "completed", "success", &at, at
-							if !slices.ContainsFunc(hr.jobs, func(j github.Job) bool { return j.Status != "completed" }) {
-								hr.run.Status, hr.run.Conclusion = "completed", "success"
-							}
-						})
-					}})
-				}
-			}
-			slices.SortStableFunc(events, func(a, b event) int { return int(a.at - b.at) })
+			events := e.hub.traffic(e.t0, tc.runs, tc.jobs)
 			base, _, _ := e.hub.counts()
 			hour, lists, most, longest := 0, 0, 0, time.Duration(0)
 			// Each request takes 300 ms on the server's clock.
 			e.hub.edit(func() { e.hub.tick = func(string) { e.pass(300 * time.Millisecond) } })
 			step := time.Duration(tc.intervalS) * time.Second
 			for at := step; at <= time.Hour+15*time.Minute; at += step {
-				for len(events) > 0 && events[0].at <= at {
+				for len(events) > 0 && !events[0].at.After(e.t0.Add(at)) {
 					events[0].do()
 					events = events[1:]
 				}

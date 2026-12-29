@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -18,8 +19,9 @@ import (
 // every job there that could still reach one, or ended without a runner since.
 
 const (
-	// holdReads is the most requests of one read. Without a limit a long queue
-	// would use up what the other reads need.
+	// holdReads is the most requests of one read, whatever they cost: an answer
+	// that did not change counts for nothing in the hour (fastSpare), so that alone
+	// would not end the read of a long queue.
 	holdReads = 300
 	// holdSlack is how far GitHub's clock may be from ours: what happened so long
 	// before a hold was asked for counts as since.
@@ -116,17 +118,49 @@ func (m heldMachine) access(r *holdRead, l scaler.Listener) []string {
 // the others from being read.
 type holdBatch func(keys []string, read func(ctx context.Context, c *github.Client, i int) error)
 
+// errNoSpare is why a read for the holds is not whole although GitHub did not fail.
+var errNoSpare = fmt.Errorf("the queue read and starts can need all the requests that are left: %w", holdWhy{refusedTooMuch, ""})
+
+// spareForHolds returns what one read for the holds asks before each request:
+// errNoSpare while none can be spared (fastSpare), by the settings of now.
+func (s *Server) spareForHolds(ctx context.Context) func(context.Context) error {
+	settings, err := s.Store.Settings(ctx)
+	cred, err1 := s.pollingCredential(ctx)
+	limit, err2 := s.hourlyLimit(ctx, cred)
+	if err := errors.Join(err, err1, err2); err != nil {
+		return func(context.Context) error { return err }
+	}
+	limit = cred.queueLimit(limit)
+	perRead, interval := cred.queuePerRead(settings, limit), time.Duration(cred.queueIntervalS(settings.QueueIntervalS))*time.Second
+	return func(ctx context.Context) error {
+		b, err := s.readGitHubBudget(ctx, cred.BudgetKey)
+		if err == nil && b.fastSpare(s.Now(), limit, cred.queueFloor(), perRead, interval) <= 0 {
+			err = errNoSpare
+		}
+		return err
+	}
+}
+
 // readHolds reads for all machines at once, so that five holds cost what one
 // does. before is each repository as the last read saw it: a run that was not
 // done then and is on no list any more is looked up by its id, and so is an open
-// job, for it may have ended without ever having had a runner.
+// job, for it may have ended without ever having had a runner. It makes only
+// requests that can be spared, but the runner lists that close a hold are read in
+// any case: its machine waits for them.
 func (s *Server) readHolds(ctx context.Context, client *github.Client, parallel int, machines []heldMachine, before map[string]map[int64]holdRun) *holdRead {
 	client = limitedClient(client, holdReads, holdWhy{refusedTooMuch, ""})
+	spare, careful := s.spareForHolds(ctx), *client
+	careful.BeforeRequest = func(ctx context.Context, path string) error {
+		if err := spare(ctx); err != nil {
+			return err
+		}
+		return client.BeforeRequest(ctx, path)
+	}
 	r := &holdRead{began: s.Now(), runners: map[string][]runnerNow{}, access: map[string][]string{}, runs: map[string]map[int64]holdRun{}, failed: map[string]holdWhy{}}
 	slots := make(chan struct{}, parallel)
 	each := func(keys []string, read func(context.Context, *github.Client, int) error) {
 		errs := slices.Repeat([]error{context.Canceled}, len(keys)) // until it was read
-		_ = stopBatch(ctx, slots, client, len(keys), func(ctx context.Context, c *github.Client, i int) error {
+		_ = stopBatch(ctx, slots, &careful, len(keys), func(ctx context.Context, c *github.Client, i int) error {
 			errs[i] = read(ctx, c, i)
 			return nil
 		})
@@ -143,14 +177,21 @@ func (s *Server) readHolds(ctx context.Context, client *github.Client, parallel 
 	scopes, groups, used := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, m := range machines {
 		for _, l := range m.Roster {
-			scopes[strings.ToLower(l.Scope)] = true
+			scope := strings.ToLower(l.Scope)
+			scopes[scope] = scopes[scope] || m.Phase == store.HoldRelease
 		}
 	}
 	delete(scopes, "") // nobody knows where that one is registered
 	keys := slices.Sorted(maps.Keys(scopes))
 	lists := make([]*sharedList, len(keys))
-	each(keys, func(ctx context.Context, c *github.Client, i int) error {
-		lists[i] = s.sharedList(c, keys[i], r.began, true) // decisions go by it too
+	each(keys, func(ctx context.Context, _ *github.Client, i int) error {
+		if !scopes[keys[i]] { // it closes no hold
+			if err := spare(ctx); err != nil {
+				return err
+			}
+		}
+		// Decisions go by it too, and a start may share it: once begun it is read.
+		lists[i] = s.sharedList(client, keys[i], r.began, true)
 		select {
 		case <-lists[i].done:
 			return lists[i].err
@@ -239,6 +280,9 @@ func (r *holdRead) readGroups(keys []string, each holdBatch) {
 	repos := make([][]string, len(keys))
 	each(keys, func(ctx context.Context, c *github.Client, i int) (err error) {
 		org := owner(keys[i])
+		if why, failed := r.failed[org]; failed {
+			return why
+		}
 		for _, g := range groups[slices.Index(orgs, org)] {
 			if runnerGroupKey(org, g.ID) != keys[i] {
 				continue
