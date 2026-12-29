@@ -43,25 +43,63 @@ expect() {
 	fi
 }
 
-# Every Go that CI installs is the one go.mod pins. /dev/null makes grep name the
-# file also when there is only one.
-pins=$(grep -rn 'go-version:' "$root/.github" /dev/null || :)
-downloads=$(grep -n 'go\.dev/dl/go' "$root/scripts/ci-tool.sh" /dev/null || :)
-if [ -z "$pins" ] || [ -z "$downloads" ]; then
-	echo "FAIL found no Go version in .github or scripts/ci-tool.sh" >&2
-	fail=1
-fi
-other=$(
-	printf '%s\n' "$pins" | grep -vF "go-version: \"$want\"" || :
-	printf '%s\n' "$downloads" | grep -vF "go.dev/dl/go$want." || :
-)
-if [ -n "$other" ]; then
-	echo "FAIL not go$want, the toolchain in go.mod:" >&2
-	printf '%s\n' "$other" >&2
-	fail=1
-else
+# Every Go that CI installs is the one go.mod pins. Each setup-go step has one
+# go-version line with nothing else on it, and each download of Go in ci-tool.sh
+# one url line; whatever else names a Go version there fails. A step may also
+# read go.mod itself, as release.yml does.
+pattern=$(printf '%s' "$want" | sed 's/\./\\./g')
+pin_line=" *(go-version: \"$pattern\"|go-version-file: go\\.mod)\$"
+url_line="[[:space:]]*url=https://go\\.dev/dl/go$pattern\\.[a-z0-9-]+\\.tar\\.gz\$"
+go_pins_ok() { # go_pins_ok GITHUB_DIR CI_TOOL: prints what is wrong
+	steps=$(grep -rhE '^[^#]*actions/setup-go@' "$1" | wc -l)
+	pins=$(grep -rhE "^$pin_line" "$1" | wc -l)
+	urls=$(grep -cE "^$url_line" "$2" || :)
+	wrong=$(
+		grep -rn 'go-version' "$1" | grep -vE ":[0-9]+:$pin_line" || :
+		grep -nE 'go\.dev/dl|dl\.google\.com/go' "$2" /dev/null | grep -vE ":[0-9]+:$url_line" || :
+	)
+	if [ -n "$wrong" ]; then
+		printf 'not go%s, the toolchain in go.mod:\n%s\n' "$want" "$wrong"
+		return 1
+	fi
+	if [ "$steps" -eq 0 ] || [ "$steps" -ne "$pins" ] || [ "$urls" -eq 0 ]; then
+		echo "$((steps)) setup-go steps, $((pins)) with go$want; $((urls)) Go downloads in ci-tool.sh"
+		return 1
+	fi
+}
+if go_pins_ok "$root/.github" "$root/scripts/ci-tool.sh" >&2; then
 	echo "ok   CI installs go$want everywhere"
+else
+	echo "FAIL CI does not install go$want everywhere" >&2
+	fail=1
 fi
+good_pin="go-version: \"$want\""
+good_url="url=https://go.dev/dl/go$want.linux-arm64.tar.gz"
+# expect_pins <pass|fail> <what is tested> <the step's version line> <second download line>
+expect_pins() {
+	mkdir -p "$work/pins"
+	printf '      - uses: actions/setup-go@0123 # v7\n        with:\n          %s\n' \
+		"$good_pin" "$3" >"$work/pins/w.yml"
+	printf '\t%s\n' "url=https://go.dev/dl/go$want.linux-amd64.tar.gz" "$4" >"$work/ci-tool.sh"
+	got=fail
+	if go_pins_ok "$work/pins" "$work/ci-tool.sh" >/dev/null; then got=pass; fi
+	if [ "$got" = "$1" ]; then
+		echo "ok   $1: $2"
+	else
+		echo "FAIL want $1, got $got: $2" >&2
+		fail=1
+	fi
+}
+other_pin="go-version: \"$older\""
+other_url="url=https://go.dev/dl/go$older.linux-arm64.tar.gz"
+expect_pins pass "the same Go everywhere" "$good_pin" "$good_url"
+expect_pins pass "a step that reads go.mod" "go-version-file: go.mod" "$good_url"
+expect_pins fail "a step with another version" "$other_pin" "$good_url"
+expect_pins fail "a step with another version, the right one in a comment" "$other_pin # $good_pin" "$good_url"
+expect_pins fail "a step that reads another file" "go-version-file: other/go.mod" "$good_url"
+expect_pins fail "a step without a version" "cache: false" "$good_url"
+expect_pins fail "another download" "$good_pin" "$other_url"
+expect_pins fail "another download, the right one in a comment" "$good_pin" "$other_url # $good_url"
 
 expect pass "go$want" "$work/agentsmith"
 expect pass "go$newer" "$work/agentsmith"
