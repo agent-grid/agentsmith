@@ -3,11 +3,13 @@
 package server
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/github"
 	"github.com/agent-grid/agentsmith/internal/scaler"
 	"github.com/agent-grid/agentsmith/internal/store"
@@ -252,6 +254,9 @@ func TestHoldLastLookSeesHeldRuns(t *testing.T) {
 					})
 				})
 				h.minute()
+				if n := h.jobLists(50); n != 1 {
+					t.Errorf("the jobs of the run were read %d times, want once", n)
+				}
 				if c.ends.Why == "" && c.waits.Why == "" {
 					h.wantSent("deallocate 1")
 					return
@@ -268,6 +273,80 @@ func TestHoldLastLookSeesHeldRuns(t *testing.T) {
 					want.Why = holdApproval
 				}
 				h.wantHold(store.HoldRelease, want)
+			})
+		}
+	}
+}
+
+// Stops of a shared machine and those that make room look once more at the runs,
+// in three lists that have no held one. The hold's own look must count for them
+// like for any other stop: only that one sees a job that waits in a held run.
+func TestHoldLastLookOfEveryStop(t *testing.T) {
+	const web = "acme/web"
+	docs, release := []string{"linux", "docs"}, []string{"release"} // no runner here has release
+	for name, c := range map[string]struct {
+		set    func(h *heldFixture)
+		labels []string // of machine 1
+		demand []string // of its stop
+	}{
+		"a shared machine": {labels: customS, set: func(h *heldFixture) {
+			h.set(func(s *api.ScalerSettings) {
+				h.liveSet(s)
+				s.MaxHeld, s.Machines[0].LinuxWakeLabels = 1, []string{"size-s"}
+			})
+		}},
+		// Only machine 2 can serve job 1, and one machine may be on.
+		"making room": {labels: docs, demand: []string{"1"}, set: func(h *heldFixture) {
+			h.hub(func() { h.labels[0], h.labels[1] = docs, sizeS })
+			h.off(1)
+			h.set(func(s *api.ScalerSettings) { h.liveSet(s); s.MaxHeld, s.MaxOn = 1, 1 })
+			h.job("queued", "", time.Hour)
+		}},
+	} {
+		for _, r := range []struct {
+			status string
+			fits   bool
+		}{{"pending", true}, {"waiting", true}, {"requested", true}, {"pending", false}} {
+			t.Run(fmt.Sprintf("%s/%s/fits %v", name, r.status, r.fits), func(t *testing.T) {
+				h := newHeldFixture(t)
+				c.set(h)
+				h.due()
+				h.atLook(func() {
+					now := h.e.now()
+					hr := h.q.add(web, 50, now, r.status, release, r.status, "queued")
+					h.q.edit(func() { // an old run that was started again, in the list of its state only
+						h.q.paths = nil
+						hr.run.Created, hr.run.Started, hr.run.Attempt = now.Add(-4*24*time.Hour), &now, 2
+						for i := range hr.jobs {
+							hr.jobs[i].Attempt = 2
+						}
+						if r.fits {
+							hr.jobs[1].Labels = c.labels
+						}
+					})
+				})
+				h.minute()
+				lists := 0
+				h.q.edit(func() {
+					for _, p := range h.q.paths {
+						if strings.HasPrefix(p, "/repos/"+web+"/actions/runs?") {
+							lists++
+						}
+					}
+				})
+				// Seven of the hold's look, and three that only these stops read.
+				if jobs := h.jobLists(50); lists != 10 || jobs != 1 {
+					t.Errorf("%d lists of runs and %d of the run's jobs were read, want 10 and 1", lists, jobs)
+				}
+				if r.fits {
+					h.wantSent()
+					h.wantHold(store.HoldRelease, holdWhy{holdJobWaits, web})
+					return
+				}
+				h.wantSent("deallocate 1")
+				if rows := h.auto(); len(rows) != 1 || !slices.Equal(rows[0].Demand, c.demand) {
+					t.Errorf("rows %+v, want one stop for %q", rows, c.demand)
+				}
 			})
 		}
 	}
