@@ -136,6 +136,81 @@ func TestSeenOffIsNoMissedStop(t *testing.T) {
 	l.wantMissed("seen on since", 1, 1)
 }
 
+// It was seen off. Somebody turned it on, its agent is dead, and no list had its
+// runner online: only a job that is over by now says that it was on.
+func TestSeenOffThenAShortJob(t *testing.T) {
+	l := newLiveFixture(t)
+	l.agent[1], l.runner[1].Busy = true, true
+	done := func(began, ended time.Duration) {
+		now, id := l.e.now(), l.job("completed", "build-1-a", began)
+		l.exec(`UPDATE jobs SET started_at = ?, completed_at = ? WHERE id = ?`, now.Add(-began).Unix(), now.Add(-ended).Unix(), id)
+	}
+	done(time.Minute, 30*time.Second)
+	l.minute()
+	l.off(0)
+	l.minutes(3)
+	l.lost()
+	l.minutes(12)
+	l.wantMissed("the job was before", 0, 0)
+
+	done(40*time.Second, 10*time.Second)
+	l.minutes(9)
+	l.wantMissed("a job since, too early", 0, 0)
+	l.minutes(4)
+	l.wantMissed("a job since", 1, 1)
+}
+
+// GitHub can't be read at all. The jobs are not known then, but a machine that
+// may be on is named all the same, and one that was seen off is not.
+func TestMissedStopInAnOutage(t *testing.T) {
+	l := newLiveFixture(t)
+	l.off(1)
+	l.minutes(3)
+	l.up[0] = false
+	outage := func(n int) {
+		for range n {
+			l.e.advance(time.Minute)
+			l.beat()
+			l.sample()
+		}
+		if !l.read().Stale {
+			t.Fatal("the jobs are known")
+		}
+	}
+	outage(9)
+	l.wantMissed("too early", 0, 0)
+	outage(5)
+	l.wantMissed("in the outage", 1, 1)
+	for _, r := range l.rows() {
+		if strings.HasPrefix(r, "stop 2") {
+			t.Errorf("seen off before: %q", r)
+		}
+	}
+	l.lost()
+	l.minutes(2)
+	l.wantMissed("GitHub is back", 1, 1)
+	outage(3)
+	l.wantMissed("another outage", 1, 1)
+	inForce := func() (n int) {
+		for _, r := range l.read().Refusals {
+			if r.MachineID == l.id[0] && r.Action == "stop" {
+				n++
+			}
+		}
+		return n
+	}
+	if n := inForce(); n != 1 {
+		t.Errorf("another outage: %d refusals, want 1", n)
+	}
+	l.hub(func() { l.up[0], l.names[0], l.gh.gone[101] = true, "build-1-a", false })
+	outage(1)
+	l.wantMissed("it reports in the outage", 1, 0)
+	if n := inForce(); n != 0 {
+		t.Errorf("it reports in the outage: %d refusals, want none", n)
+	}
+	l.wantSent()
+}
+
 // One that was dropped right before it was sent is recorded at the next
 // decision, not after ten minutes.
 func TestDroppedStopIsRecorded(t *testing.T) {
@@ -253,26 +328,29 @@ func TestPowerSince(t *testing.T) {
 		return scaler.Machine{Power: scaler.Off, Slots: []scaler.Slot{{ListAt: now}, {ListAt: list}}}
 	}
 	called := func(m scaler.Machine, at time.Time) scaler.Machine { m.AgentAt = at; return m }
+	missed := []api.ScalerRefusal{{MachineID: "m", Action: "stop", Reason: scaler.PowerUnknown}}
 	for name, c := range map[string]struct {
 		m            scaler.Machine
 		last         scalerLast
 		known        scaler.Known
 		unknown, off time.Time
+		missed       bool // it goes on
 	}{
 		"new":                       {unknown: now},
 		"goes on":                   {last: scalerLast{PowerUnknown: at(ago(time.Hour))}, unknown: ago(time.Hour)},
 		"the clock was set back":    {last: scalerLast{PowerUnknown: at(now.Add(time.Hour))}, unknown: now},
-		"it called in a gap":        {m: scaler.Machine{AgentAt: ago(time.Minute)}, last: scalerLast{At: ago(47 * time.Hour), PowerUnknown: at(ago(48 * time.Hour))}, unknown: ago(time.Minute)},
-		"it was refused since":      {m: scaler.Machine{AgentAt: ago(time.Minute), BusyWhy: scalerRefused}, last: scalerLast{At: ago(time.Minute), PowerUnknown: at(ago(time.Hour))}, unknown: ago(time.Hour)},
+		"it called in a gap":        {m: scaler.Machine{AgentAt: ago(time.Minute)}, last: scalerLast{At: ago(47 * time.Hour), PowerUnknown: at(ago(48 * time.Hour)), Refusals: missed}, unknown: ago(time.Minute)},
+		"it called, no gap":         {m: scaler.Machine{AgentAt: ago(2 * time.Minute)}, last: scalerLast{At: ago(time.Minute), PowerUnknown: at(ago(time.Hour)), Refusals: missed}, unknown: ago(time.Hour), missed: true},
+		"it was refused in a gap":   {m: scaler.Machine{AgentAt: now, BusyWhy: scalerRefused}, last: scalerLast{At: ago(6 * time.Minute), PowerUnknown: at(ago(time.Hour)), Refusals: missed}, unknown: ago(time.Hour), missed: true},
 		"on and silent":             {m: scaler.Machine{Power: scaler.On, BusyWhy: scalerSilent}, last: scalerLast{PowerUnknown: at(ago(time.Hour))}, unknown: ago(time.Hour)},
 		"on":                        {m: scaler.Machine{Power: scaler.On}, last: scalerLast{PowerUnknown: at(ago(time.Hour))}},
 		"off":                       {m: offAt(ago(time.Minute)), last: scalerLast{PowerUnknown: at(ago(time.Hour))}, off: ago(time.Minute)},
 		"off, says the cloud":       {m: offAt(ago(time.Hour)), known: scaler.Known{Off: ago(time.Minute)}, off: ago(time.Minute)},
 		"off, by an older list":     {m: offAt(ago(2 * time.Hour)), last: scalerLast{PowerUnknown: at(ago(time.Hour))}, unknown: ago(time.Hour)},
-		"a newer list had it on":    {m: offAt(ago(2 * time.Minute)), last: scalerLast{At: ago(time.Minute), OnSince: at(ago(time.Minute))}, unknown: now},
+		"a newer list had it on":    {m: offAt(ago(2 * time.Minute)), last: scalerLast{At: ago(time.Minute), OnlineAt: at(ago(time.Minute))}, unknown: now},
+		"its agent was on after it": {m: called(offAt(ago(2*time.Minute)), ago(3*time.Minute)), last: scalerLast{At: ago(time.Minute), OnSince: at(ago(time.Hour)), OnlineAt: at(ago(4 * time.Minute))}, off: ago(2 * time.Minute)},
 		"off, but just started":     {m: offAt(ago(time.Minute)), known: scaler.Known{Started: ago(2 * time.Minute)}},
 		"off, started long ago":     {m: called(offAt(ago(time.Minute)), ago(time.Hour)), known: scaler.Known{Started: ago(2 * time.Hour)}, off: ago(time.Minute)},
-		"seen off, a short job":     {m: scaler.Machine{BusyWhy: scalerListOld, Slots: []scaler.Slot{{JobAt: ago(time.Minute)}}}, last: scalerLast{OffAt: at(ago(time.Hour))}, unknown: now},
 		"seen off":                  {m: scaler.Machine{BusyWhy: scalerListOld}, last: scalerLast{OffAt: at(ago(time.Hour))}, off: ago(time.Hour)},
 		"seen off, a job since":     {m: scaler.Machine{BusyWhy: scalerJobRuns}, last: scalerLast{OffAt: at(ago(time.Hour))}, unknown: now},
 		"seen off, a call since":    {m: scaler.Machine{BusyWhy: scalerListOld, AgentAt: ago(time.Minute)}, last: scalerLast{OffAt: at(ago(time.Hour))}, unknown: now},
@@ -284,8 +362,8 @@ func TestPowerSince(t *testing.T) {
 		c.m.ID, c.m.Listed = "m", true
 		in := scaler.Input{Machines: []scaler.Machine{c.m}, Known: map[string]scaler.Known{"m": c.known}}
 		powerSince(&in, c.last, now)
-		if got := in.Machines[0]; !got.UnknownFrom.Equal(c.unknown) || !got.OffAt.Equal(c.off) {
-			t.Errorf("%s: unknown from %v, off at %v", name, got.UnknownFrom, got.OffAt)
+		if got := in.Machines[0]; !got.UnknownFrom.Equal(c.unknown) || !got.OffAt.Equal(c.off) || got.StopMissed != c.missed {
+			t.Errorf("%s: unknown from %v, off at %v, missed %v", name, got.UnknownFrom, got.OffAt, got.StopMissed)
 		}
 	}
 }

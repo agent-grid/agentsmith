@@ -2495,7 +2495,7 @@ One every 60 seconds and at the server's start, by the scaler's own timer, wheth
 | off: agent silent, a current list from after its last call has every runner offline, and GitHub has no job on it | no | yes | no |
 | being stopped, until Azure says `deallocated` | yes | no: `stopping` | no; a waiting job does not count on it |
 | Azure said `deallocated`, and neither its agent called nor a list read since has a runner online | no | yes | no |
-| the same, but a list from the 5 minutes after it has one online: GitHub may be late | yes, but no capacity | no: `power_unknown` | no |
+| the same, but a list from the 5 minutes after it has one online: GitHub may be late | yes, but no capacity | no: `power_unknown` | no: `power_unknown` after 10 minutes |
 | starting, or on but no runner online on GitHub yet, at most 10 minutes | yes | no, and it counts against the need | no |
 | past the deadline with no usable runner | yes, until confirmed off. Only a start confirmed by Azure releases its assignments at the deadline | no: `start_failed` | no |
 | off again after a start, or its agent reports and no runner came online in 10 minutes | as it is | not for an hour: `start_failed` | as it is |
@@ -2516,7 +2516,7 @@ One every 60 seconds and at the server's start, by the scaler's own timer, wheth
 | not read again by this sync, only by an earlier one | none; it keeps the start it caused open and blocks a stop |
 | over the limit, only machines that are off can take it | start up to `step` of them (default 2), cheapest first, each for distinct work |
 | names no labels, only a group | none: every runner would fit, and it may never go to one of these. It blocks a stop |
-| the queue not read, or not recently | nothing is decided: `jobs_stale`. A stop that a failing fast read holds back is `queue_not_read` then too, so that the reason does not change with each full sync |
+| the queue not read, or not recently | nothing is decided: `jobs_stale`. Only a missed stop is still recorded ("A missed stop"). A stop that a failing fast read holds back is `queue_not_read` then too, so that the reason does not change with each full sync |
 | the most machines are on | none: `max_on` |
 | the day's cost (UTC) so far + one hour of all machines on and of the new one passes the limit | none: `max_usd` |
 | no daily limit is set | none: `no_limit_set` |
@@ -2525,11 +2525,12 @@ One every 60 seconds and at the server's start, by the scaler's own timer, wheth
 **A missed stop (#953).** A machine whose power isn't known is never stopped, however long that lasts: time is no proof. But it may be on and cost money, so the scaler says so:
 
 - After 10 minutes without a break the stop is recorded as refused with `power_unknown`, in a dry run too. `detail` says what is missing: `agent_refused` (by this server, for its version), `no_runners` (none is known), `job_in_progress` (GitHub still shows one there), `runner_not_listed`, `idle_not_shown` (it went silent before it showed itself idle) or `list_old` (also: from before the agent's last call or the scaler's last start or stop). It is one row for as long as this is the reason, also when the detail changes.
-- A stop that was decided and then dropped by the last check for this reason counts as refused with it at once.
+- A stop that was decided and then dropped by the last check for this reason counts as refused with it at once, also one that was to make room for a waiting job.
 - With stops on, the alert `power_unknown` names the machine once the 10 minutes are over, also after a dropped stop. It comes also for a machine marked as stopped on purpose (§3.2), for which there is no `machine_offline`: the mark is no proof that it is off.
 - A machine that is turned off from outside is unknown until GitHub's next list. With a sync interval of 2 minutes or more that can take over 10 minutes, and then makes one row and one alert that ends with the list.
-- The time goes on over a restart of the server. It also goes on while GitHub shows a runner online and the agent stays silent (`busy_unknown`), so that a list that comes and goes hides nothing. It ends when the machine is known to be off or its agent reports again. When it called while nothing was decided for over 5 minutes, as with the mode `off`, the time begins at its last call.
-- **Seen off before:** a machine that was last seen off counts as off for this while GitHub's list is only old or lacks a runner. That ends with a call of its agent, a runner online, a job that began on it, or a start by the scaler until its agent has called since. It counts from the list that showed it off, not from the decision, so an older list never hides what a newer one saw. So a pause of GitHub raises no alarm for each machine that is off.
+- The time goes on over a restart of the server. It also goes on while GitHub shows a runner online and the agent stays silent (`busy_unknown`), so that a list that comes and goes hides nothing. It ends when the machine is known to be off or its agent reports again. When it called while nothing was decided for over 5 minutes, as with the mode `off`, the time begins at its last call and it is another missed stop, with a row of its own. A call that the server refuses for the agent's version is no report.
+- **Seen off before:** a machine that was last seen off counts as off for this while GitHub's list is only old or lacks a runner. That ends with a call of its agent, a runner online, a job that runs on it or ended on it since, or a start by the scaler until its agent has called since. It counts from the list that showed it off, not from the decision, so an older list never hides what a newer one saw. So a pause of GitHub raises no alarm for each machine that is off.
+- While the waiting jobs were read too long ago (`jobs_stale`) nothing else is decided, but a missed stop is recorded and its alert comes all the same: an outage of GitHub hides no machine that may be on. No runner list is read again then either, so one older than 90 seconds that has a runner online doesn't count as proof that a machine with a silent agent is on.
 - Not for a machine that is set aside or draining, nor while a start or stop of it is under way.
 
 **When a stop is decided.**

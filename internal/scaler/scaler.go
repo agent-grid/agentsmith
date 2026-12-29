@@ -226,9 +226,9 @@ func (m Machine) After(k Known) (out Machine, pending bool) {
 	case off && !m.OnlineAt.After(at):
 		m.Power = Off
 	case m.Power == On:
-		m.Power = PowerNotKnown
+		m.Power, m.BusyWhy = PowerNotKnown, ""
 	}
-	m.Busy, m.BusyWhy, m.IdleFrom, m.AgentIdle = BusyNotKnown, "", time.Time{}, time.Time{}
+	m.Busy, m.IdleFrom, m.AgentIdle = BusyNotKnown, time.Time{}, time.Time{}
 	return m, true
 }
 

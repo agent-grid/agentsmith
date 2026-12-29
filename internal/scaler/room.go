@@ -57,5 +57,10 @@ func RecheckRoom(in Input, machine, req, limit string, demand []string) Refusal 
 			}
 		}
 	}
+	for _, m := range in.Machines {
+		if _, why := CantStop(m, in.Settings, in.Now); m.ID == machine && why == PowerUnknown {
+			return Refusal{Machine: machine, Stop: true, Reason: why, Requires: req, Detail: m.stopDetail(why)}
+		}
+	}
 	return Refusal{Machine: machine, Stop: true, Reason: WorkWaits, Requires: req}
 }

@@ -24,12 +24,11 @@ func powerSince(in *scaler.Input, last scalerLast, now time.Time) {
 		switch {
 		case m.Power == scaler.Off:
 			proof := offProof(*m, in.Known[m.ID])
-			_, wasOn := last.OnSince[m.ID]
 			switch {
 			case known && !proof.After(since): // an older list than what made it unknown
 				m.UnknownFrom = since
 			case startedUnseen(*m, in.Known[m.ID]):
-			case wasOn && !proof.After(last.At): // a newer list had it on, and is too old by now
+			case last.OnlineAt[m.ID].After(proof): // a newer list had it on, and is too old by now
 				m.UnknownFrom = now.UTC()
 			default:
 				m.OffAt = proof.UTC()
@@ -42,9 +41,10 @@ func powerSince(in *scaler.Input, last scalerLast, now time.Time) {
 			m.OffAt = last.OffAt[m.ID]
 		case known:
 			m.UnknownFrom, m.StopMissed = since, stopMissed(last, m.ID)
-			// It called while nothing was decided, as with the mode off.
-			if now.Sub(last.At) > decisionGap && m.AgentAt.After(since) && !m.AgentAt.After(now) {
-				m.UnknownFrom = m.AgentAt.UTC()
+			// It called while nothing was decided, as with the mode off: this is
+			// another missed stop. One that is refused doesn't report.
+			if now.Sub(last.At) > decisionGap && m.BusyWhy != scalerRefused && m.AgentAt.After(since) && !m.AgentAt.After(now) {
+				m.UnknownFrom, m.StopMissed = m.AgentAt.UTC(), false
 			}
 		default:
 			m.UnknownFrom = now.UTC()
@@ -76,10 +76,10 @@ func startedUnseen(m scaler.Machine, k scaler.Known) bool {
 }
 
 // stillOff: m was seen off at off, and since then GitHub only has nothing to say.
+// Once its agent is silent, IdleFrom moves on only with the end of a job.
 func stillOff(m scaler.Machine, off time.Time, k scaler.Known, now time.Time) bool {
 	return !off.IsZero() && !off.After(now) && (m.BusyWhy == scalerListOld || m.BusyWhy == scalerNotListed) &&
-		!m.AgentAt.After(off) && !m.OnlineAt.After(off) && !k.Started.After(off) && !startedUnseen(m, k) &&
-		!slices.ContainsFunc(m.Slots, func(s scaler.Slot) bool { return s.JobAt.After(off) })
+		!m.AgentAt.After(off) && !m.OnlineAt.After(off) && !m.IdleFrom.After(off) && !startedUnseen(m, k)
 }
 
 func missedStop(r api.ScalerRefusal) bool {

@@ -148,6 +148,15 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 		maps.Copy(last.Returned, returned)
 	}
 	if in.Stale { // what it would do, for the record only
+		// No list is read again now, and an old one is no proof that a machine
+		// whose agent is silent is on.
+		in.Machines = slices.Clone(in.Machines)
+		for i, m := range in.Machines {
+			if j := slices.IndexFunc(sure.Machines, func(x scaler.Machine) bool { return x.ID == m.ID }); m.BusyWhy == scalerSilent && j >= 0 && sure.Machines[j].Power == scaler.PowerNotKnown {
+				in.Machines[i] = sure.Machines[j]
+			}
+		}
+		d.States = scaler.Decide(in).States
 		would := in
 		would.Stale = false
 		// A fast read that fails or is paused holds stops between full syncs and
@@ -156,7 +165,10 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 			would.StopsHeld = ""
 		}
 		wd := scaler.Decide(would)
-		d.Refusals = slices.DeleteFunc(wd.Refusals, func(r scaler.Refusal) bool { return !r.Stop || r.Reason != scaler.QueueNotRead })
+		// A stop is missed whether the jobs are known or not.
+		d.Refusals = slices.DeleteFunc(wd.Refusals, func(r scaler.Refusal) bool {
+			return !r.Stop || r.Reason != scaler.QueueNotRead && r.Reason != scaler.PowerUnknown
+		})
 		for _, a := range wd.Actions {
 			not = append(not, notDone{a, scaler.Stale})
 		}
