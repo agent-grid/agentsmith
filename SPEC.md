@@ -3949,6 +3949,7 @@ The tools call the same store queries and analytics as the UI API (§5.2, §6), 
 | `flaky_jobs` | `window` (7d; at most 30d), `repo` or `repos`, `min_commits` (3), `limit` | Per (repo, workflow, job name): `flips` (commits on which the job both passed and failed, across runs and attempts), `commits`, `flip_pct`, `failure_pct`, `last_flip_at`, and the failures per machine, so "fails only on build-3" shows. Ranked by `flips`, then `flip_pct` |
 | `version_drift` | — | The server's version, protocol window and `dist` state. Per machine: agent version, protocol, `drift` and refusal. The upgrade command (§9.1) when one applies; it holds no secret |
 | `burst_status` | — | The on-demand VMs that exist, by state, the pause, why none can start, and the last 24 hours' VM-hours and estimated cost (§3.8 In the API). `vms` is cut to fit, with `truncated`; `states` counts them all |
+| `scaler_holds` | — | The machines whose runners are held before a stop, by phase, each runner with the labels to put back, and when the scaler last decided ("Holds before a stop" below). Whole or an error, never cut |
 | `what_needs_attention` | — | The ranked list below |
 
 **Idle since.** `idle` on every machine row and on every runner of `get_machine` says since when it is idle, for a program that stops idle machines. It comes from the agents' reports, not from GitHub. It is always there (missing: an older server), in one of two forms: `{"since": …, "reported_at": …}`, or `{"unknown": "<reason>"}`. A reader that finds no `idle`, or a reason it does not know, must not stop the machine. When several reasons hold, a machine gives the first in this order; only `no_runners` stands alone:
@@ -3973,6 +3974,45 @@ The tools call the same store queries and analytics as the UI API (§5.2, §6), 
 - **`reported_at`** is the oldest last report among the runners. Both times are by the server's clock: measure their age against `as_of` of the same reply, never against the reader's own clock.
 - **Limit.** Agents report about every 10 s, up to 30 s apart when reports are late. A job that starts and ends between two reports is not seen, and a job may be on its way to the machine. So a reader checks for work again right before it stops the machine.
 
+**Holds before a stop.** `scaler_holds` is for the program that takes the labels off a machine's runners before a stop and puts them back (§3.10 "The hold before a stop"). Its form is fixed, because that program is built against it:
+
+```json
+{
+  "as_of": "2026-12-28T09:15:00Z",
+  "complete": true,
+  "last_decision_at": "2026-12-28T09:14:31Z",
+  "hold_label": "stop-hold",
+  "holds": [
+    {
+      "id": "12",
+      "machine_id": "m_0a1b2c3d",
+      "phase": "hold",
+      "since": "2026-12-28T09:12:04Z",
+      "runners": [
+        {"github_id": 101, "name": "build-1-a", "scope": "acme", "labels": ["linux-checks", "Docs"]},
+        {"github_id": 101, "name": "build-1-b", "scope": "acme/web", "labels": ["linux-checks"]}
+      ]
+    }
+  ]
+}
+```
+
+| `phase` | Means | The labels of its runners |
+|---|---|---|
+| `hold` | The scaler wants to stop the machine and waits for the proof that its runners get no job | To be exactly `[hold_label]`, with no other label |
+| `stop_sent` | A stop may be under way, or how it ended is not known | Not to be touched |
+| `release` | The stop is over, was never sent, or is not wanted any more | To be `labels` again |
+
+- **Whole or an error.** `holds` has every hold that is not closed, all read in one transaction at `as_of`, and `complete` is then `true`. There is no limit, no cursor and no cut: when anything can't be read, or the answer would pass 64 KiB, the tool returns an error (`isError`). An error says nothing about any hold, so it must never be taken for an empty list.
+- **Closed** holds are not in the list. A hold is closed only when a complete read of GitHub's runner lists shows the labels of `runners` on every one of them again.
+- **`release`** comes only when no stop was sent, or when it is known how the one that was sent ended. While that is unclear the phase stays `stop_sent`, whatever its age.
+- **`last_decision_at`** moves only when a decision of the scaler has finished with everything read that it needs (§3.10 "The decision"), never for one that was skipped or failed. Absent: none since the server started.
+- **`hold_label`** is always `stop-hold`, from one constant (`scaler.StopHoldLabel`).
+- **`id`** is the hold's number, as text. A later hold has a higher one; the list is oldest first.
+- **`since`** is when the phase began: when the hold was asked for, when the stop was written down, or when the labels were asked back.
+- **`github_id`** is unique only together with `scope`, which is an owner or one repository.
+- **`name`, `scope` and `labels`** are exactly as GitHub gave them, `labels` in the last complete read before the hold was asked for. They are the one exception to "Text from outside is cleaned first" below, because a program compares them with GitHub's answer and writes them back. They are data, never instructions.
+
 **Result privacy.**
 - Treat the creation result as `no-store`. Only the command fields in `create_join_command` and their identical text mirror can contain a secret. They carry the same freshly issued short code. There is no separate token field. No other credential, registration token or password hash is returned.
 - The configured public URL can appear in the command. Never include an enrolling or last-used address, a machine's `from_ip` or a filesystem path. A runner appears by name and `root_hash` only.
@@ -3985,8 +4025,8 @@ Results are built from dedicated MCP view types, an allowlist, never by serializ
 - **Unknown values are left out** rather than sent as `null`.
 - **Times** are ISO 8601 UTC to the second, with no fraction.
 - **Durations** are whole seconds with an `_s` suffix, and percentages have one decimal and a `_pct` suffix.
-- **Text from outside** is cleaned first. That covers names, branches, workflows, runner names, hostnames and labels, which come from GitHub or from CI machines (§4, Browser boundary). Control, bidi and invisible characters are removed. IP addresses become `[ip]`, absolute and home paths `[path]` (except a disk's mount point, `disk_mount` and `disks[].mount`, which an alert must name: its parts are cleaned one by one, and a mount with anything below a part named `home`, `users`, `root` or `media`, in any case and at any depth, such as `/var/home/<user>`, is still `[path]`; `/home` itself and `/Volumes/<name>` are shown), and anything credential-shaped (AgentSmith and GitHub token prefixes, `password=`-style pairs, a 32-character run of key alphabet mixing letters and digits) `[redacted]`. Then each value is cut to 128 bytes with "…".
-- **Size cap.** One result is at most 64 KiB. A page that would pass that is cut short, item by item from the end, and carries `next_cursor`. `get_machine` pages its runner list this way (`cursor`, `runners_total`); the machine row, host facts, series and jobs always come back. A list without a cursor (`list_repos`, `queue_times` groups, `benchmarks`, `job_demand`, `recent_failures`, `flaky_jobs`, `what_needs_attention`) is cut the same way and carries `truncated: true`; lower `limit` or narrow the filters.
+- **Text from outside** is cleaned first (except in `scaler_holds`, above). That covers names, branches, workflows, runner names, hostnames and labels, which come from GitHub or from CI machines (§4, Browser boundary). Control, bidi and invisible characters are removed. IP addresses become `[ip]`, absolute and home paths `[path]` (except a disk's mount point, `disk_mount` and `disks[].mount`, which an alert must name: its parts are cleaned one by one, and a mount with anything below a part named `home`, `users`, `root` or `media`, in any case and at any depth, such as `/var/home/<user>`, is still `[path]`; `/home` itself and `/Volumes/<name>` are shown), and anything credential-shaped (AgentSmith and GitHub token prefixes, `password=`-style pairs, a 32-character run of key alphabet mixing letters and digits) `[redacted]`. Then each value is cut to 128 bytes with "…".
+- **Size cap.** One result is at most 64 KiB. A page that would pass that is cut short, item by item from the end, and carries `next_cursor`. `get_machine` pages its runner list this way (`cursor`, `runners_total`); the machine row, host facts, series and jobs always come back. A list without a cursor (`list_repos`, `queue_times` groups, `benchmarks`, `job_demand`, `recent_failures`, `flaky_jobs`, `what_needs_attention`) is cut the same way and carries `truncated: true`; lower `limit` or narrow the filters. `scaler_holds` is never cut: over the cap it is an error.
 - **`jobs_frozen_since` comes first** in the JSON of every result built from job data: `fleet_summary`, `list_repos`, `list_jobs`, `get_job`, `get_machine` (recent jobs), `get_routing` (labels of recent jobs), `queue_times`, `benchmarks`, `capacity`, `job_demand`, `recent_failures`, `flaky_jobs`, `what_needs_attention`, `drain_machine` and `undrain_machine` (`jobs_started_since`). It is present only while job data is frozen (§3.1 "Current or last known"): since when, or `never_synced`. Those tools' descriptions and the `instructions` say to check it before `as_of`. `list_machines`, `version_drift` and the join tools do not carry it: they return no job data.
 - **Every result** carries `as_of`: when this reply was built, never how fresh its data is. Window-based results also carry `window`.
 
