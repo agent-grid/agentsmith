@@ -155,7 +155,7 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 		in.Spend.NotRecorded = slices.Clone(in.Spend.NotRecorded)
 		for i, m := range in.Machines {
 			j := slices.IndexFunc(sure.Machines, func(x scaler.Machine) bool { return x.ID == m.ID })
-			doubt := m.BusyWhy == scalerSilent || m.Power == scaler.Off && !m.UnknownFrom.IsZero()
+			doubt := m.BusyWhy == scalerSilent || !m.UnknownFrom.IsZero()
 			if doubt && j >= 0 && sure.Machines[j].Power == scaler.PowerNotKnown {
 				in.Machines[i] = sure.Machines[j]
 				// What it cost is as doubtful.
