@@ -400,7 +400,7 @@ func (s *Server) attentionAll(ctx context.Context) (mcp.Attention, error) {
 	if err := s.attentionQueue(ctx, now, status, settings.WatchedRepos, github); err != nil {
 		return out, err
 	}
-	if err := s.attentionRelease(ctx, now, settings.PollIntervalS, read, fresh, github); err != nil {
+	if err := s.attentionRelease(ctx, now, status.Queue, settings.ProviderRules, read, fresh, github); err != nil {
 		return out, err
 	}
 	step(ctx, "attn_queue")

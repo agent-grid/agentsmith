@@ -3,6 +3,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/github"
 	"github.com/agent-grid/agentsmith/internal/mcp"
+	"github.com/agent-grid/agentsmith/internal/store"
 )
 
 // releaseEnv is a server that reads the queue of acme/web, and hears the alarms.
@@ -20,6 +22,8 @@ type releaseEnv struct {
 	agent  string
 	jobs   []github.Job
 	runner api.RunnerState
+	event  string // of the runs
+	every  time.Duration
 }
 
 var releaseLabels = []string{"self-hosted", "linux", "acme-release"}
@@ -28,7 +32,7 @@ func newReleaseEnv(t *testing.T) *releaseEnv {
 	e := newTestEnv(t)
 	e.freeze()
 	e.watch("acme/web")
-	r := &releaseEnv{soundEnv: listen(e), agent: e.mustEnroll().AgentToken,
+	r := &releaseEnv{soundEnv: listen(e), event: "push", every: time.Minute, agent: e.mustEnroll().AgentToken,
 		runner: api.RunnerState{RootHash: "aaaaaaaaaaa1", Name: "build-1-a", Scope: "acme/web", Managed: true, Labels: releaseLabels}}
 	return r
 }
@@ -48,23 +52,49 @@ func (e *releaseEnv) becomes(id int64, status string) {
 	}
 }
 
-// read is a minute with a report of the agent and a read of the queue, and what
-// arrives of the alarms about waiting jobs.
-func (e *releaseEnv) read(minutes int) (got []string) {
+// restart is a new server on the same database.
+func (e *releaseEnv) restart() {
 	e.t.Helper()
-	for range minutes {
-		e.advance(time.Minute)
+	srv, err := New(e.srv.Cfg, e.st, e.srv.Log)
+	e.ok(err)
+	srv.Now = e.now
+	srv.alarms.rt, srv.alarms.pause, srv.alarms.began = e.soundEnv, func(context.Context) {}, e.now()
+	e.srv = srv
+}
+
+// listed is the severity of an item of what_needs_attention, "" without one.
+func (e *releaseEnv) listed(id string) string {
+	e.t.Helper()
+	att, err := e.srv.attention(e.t.Context())
+	e.ok(err)
+	for _, it := range att.Items {
+		if it.ID == id {
+			return it.Severity
+		}
+	}
+	return ""
+}
+
+// read is a minute (every) with a report of the agent and a read of the queue, and what
+// arrives of the alarms about waiting jobs.
+func (e *releaseEnv) read(times int) (got []string) {
+	e.t.Helper()
+	for range times {
+		e.advance(e.every)
 		if code, out := e.heartbeat(e.agent, api.Heartbeat{SentAt: e.now(), Host: testHost("build-1"), RunnersOK: true, Runners: []api.RunnerState{e.runner}}); code != http.StatusOK {
 			e.t.Fatalf("%d %s", code, out)
 		}
 		for _, j := range e.jobs {
-			run := github.Run{ID: j.ID + 1000, Name: j.Workflow, Event: "push", Created: j.Created, Updated: e.now(), Status: "in_progress", Attempt: 1}
+			run := github.Run{ID: j.ID + 1000, Name: j.Workflow, Event: e.event, Created: j.Created, Updated: e.now(), Status: "in_progress", Attempt: 1}
 			if j.Status == "completed" {
 				run.Status, run.Conclusion = j.Status, j.Conclusion
 			}
 			seedRun(e.t, e.srv, "acme/web", run, j)
 		}
 		e.sample()
+		if e.now().Sub(e.srv.alarms.began) < alarmQuietStart {
+			continue // no look yet
+		}
 		got = append(got, e.hear("release job", "Jobs")...)
 	}
 	return got
@@ -74,6 +104,7 @@ func (e *releaseEnv) sample() {
 	e.t.Helper()
 	q, err := e.st.QueueRead(e.t.Context())
 	e.ok(err)
+	q.IntervalS = int(e.every / time.Second)
 	at := e.now().UTC().Truncate(time.Second)
 	if !e.srv.queueWasRead(e.t.Context(), at, &q) {
 		e.t.Fatal("the read was not stored")
@@ -165,8 +196,69 @@ func TestReleaseJobNotJudged(t *testing.T) {
 	if !strings.Contains(e.got[0], unseen) {
 		t.Errorf("%q", e.got)
 	}
-	e.srv.alarms.began = e.now().Add(-time.Hour) // as after a restart: all is stored
-	e.want("no second alarm", e.read(5))
+	e.watch() // nobody is meant to read GitHub any more
+	if got := e.listed(mcp.KindReleaseJobWaiting + ":1"); got != "" {
+		t.Errorf("listed as %s from old data", got)
+	}
+	e.want("ended on purpose", e.hear("release job"), "sound|ALARM ENDED")
+}
+
+func TestReleaseJobRestart(t *testing.T) {
+	e := newReleaseEnv(t)
+	e.job(1, "queued", releaseLabels...)
+	e.want("3 minutes", e.read(4))
+	e.restart()
+	e.want("goes on, once the machines had time to report", e.read(3), "sound|ACT NOW · No. 1")
+	e.restart()
+	e.want("no second alarm", e.read(12))
+	e.becomes(1, "in_progress")
+	e.want("taken", e.read(1), "sound|ALARM ENDED")
+}
+
+// The interval in effect decides what a gap is: a login reads every 2 minutes and
+// a bit, and a setting can make it longer. Two reads alone never make up the wait.
+func TestReleaseJobReadInterval(t *testing.T) {
+	for every, reads := range map[time.Duration]int{121 * time.Second: 3, 145 * time.Second: 3, 10 * time.Minute: 2} {
+		t.Run(every.String(), func(t *testing.T) {
+			e := newReleaseEnv(t)
+			e.every = every
+			e.job(1, "queued", releaseLabels...)
+			e.want("too short", e.read(reads))
+			e.want("5 minutes", e.read(1), "sound|ACT NOW · No. 1\nA release job has waited")
+		})
+	}
+	t.Run("the poll interval is none", func(t *testing.T) {
+		e := newReleaseEnv(t)
+		e.ok(e.st.PutSetting(t.Context(), store.SettingPollIntervalS, 360))
+		e.job(1, "queued", releaseLabels...)
+		e.want("4 minutes", e.read(5))
+		e.advance(6 * time.Minute)
+		e.want("a gap of 7 minutes", e.read(5))
+		e.want("5 minutes", e.read(1), "sound|ACT NOW")
+	})
+	t.Run("the clock was set back", func(t *testing.T) {
+		e := newReleaseEnv(t)
+		e.job(1, "queued", releaseLabels...)
+		e.read(6)
+		e.advance(-20 * time.Minute)
+		if got := e.listed(mcp.KindReleaseJobWaiting + ":1"); got != "" {
+			t.Errorf("listed as %s by a read from the future", got)
+		}
+	})
+}
+
+// The machine goes off in the middle of a job, which GitHub shows as running for
+// long: its runner is not busy, because its agent says so.
+func TestReleaseJobBehindDeadMachine(t *testing.T) {
+	e := newReleaseEnv(t)
+	e.job(1, "queued", releaseLabels...)
+	e.becomes(1, "in_progress")
+	e.jobs[0].RunnerID, e.jobs[0].RunnerName = nil, e.runner.Name
+	e.runner.Listener, e.runner.Busy = true, true
+	e.job(2, "queued", releaseLabels...)
+	e.want("its turn", e.read(8))
+	e.runner.Listener, e.runner.Busy = false, false
+	e.want("off", e.read(6), "sound|ACT NOW · No. 1\nA release job has waited")
 }
 
 // The rule for other jobs is as before.
@@ -214,8 +306,9 @@ func TestNoReleaseAlarm(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newReleaseEnv(t)
+			e.event = c.event
 			at := e.now()
-			waits := github.Job{ID: 1, Attempt: 1, Name: "release snapshot", Workflow: c.workflow, Event: c.event, Status: "queued", Created: at, Labels: c.labels}
+			waits := github.Job{ID: 1, Attempt: 1, Name: "release snapshot", Workflow: c.workflow, Status: "queued", Created: at, Labels: c.labels}
 			failed := waits
 			failed.ID, failed.Status, failed.Conclusion, failed.RunnerName, failed.Started, failed.Completed = 2, "completed", "failure", "vm-1", &at, &at
 			failed.Steps = []github.Step{{Name: "Set up runner", Conclusion: "failure"}}
@@ -229,9 +322,10 @@ func TestNoReleaseAlarm(t *testing.T) {
 // where GitHub gives no steps that is said, and asked a few times.
 func TestReleaseJobRefused(t *testing.T) {
 	e := newReleaseEnv(t)
+	workflow := "CI"
 	fail := func(id int64, labels []string, steps ...github.Step) github.Run {
 		at := e.now()
-		run := github.Run{ID: id, Name: "CI", Event: "push", Created: at.Add(-time.Hour), Updated: at, Status: "completed", Conclusion: "failure", Attempt: 1}
+		run := github.Run{ID: id, Name: workflow, Event: "push", Created: at.Add(-time.Hour), Updated: at, Status: "completed", Conclusion: "failure", Attempt: 1}
 		seedRun(t, e.srv, "acme/web", run, github.Job{ID: id, Attempt: 1, Name: "build", Status: "completed", Conclusion: "failure", Created: at.Add(-time.Hour), Started: &at, Completed: &at,
 			RunnerID: ptr(int64(9)), RunnerName: "vm-1", Labels: labels, Steps: steps})
 		return run
@@ -239,12 +333,25 @@ func TestReleaseJobRefused(t *testing.T) {
 	ok, refused := github.Step{Name: "Set up job", Conclusion: "success"}, github.Step{Name: "Set up runner", Conclusion: "failure"}
 	fail(1, releaseLabels, ok, github.Step{Name: "Set up runner", Conclusion: "success"}, github.Step{Name: "make", Conclusion: "failure"})
 	fail(2, []string{"self-hosted", "ci"}, ok, refused)
-	e.want("another step, another job", e.hear("release job"))
+	workflow = "Desktop Release"
+	fail(7, []string{"ubuntu-latest"}, ok, refused)
+	fail(8, []string{"ubuntu-latest"})
+	runs, err := e.st.PendingPollRuns(t.Context(), "acme/web")
+	if e.ok(err); len(runs) > 0 {
+		t.Errorf("a hosted job is read again: %+v", runs)
+	}
+	workflow = "CI"
+	e.want("another step, another job, a hosted one", e.hear("release job"))
 	fail(3, releaseLabels, ok, refused)
 	e.want("refused", e.hear("release job"), "sound|ACT NOW · No. 1\nA release job failed before its first step. The machine may have refused it. Look at “Set up runner” in the job's log, fix the cause, and run the job again.")
 	fail(3, releaseLabels, ok, refused)
+	fail(3, releaseLabels) // the steps are gone: it is known already
+	if got := e.listed(mcp.KindReleaseJobRefused + ":3"); got != mcp.SeverityCritical {
+		t.Errorf("listed as %q", got)
+	}
+	e.restart()
 	e.advance(2 * time.Hour)
-	e.want("once", e.hear("release job"))
+	e.want("once, also after a restart", e.hear("release job"))
 	fail(4, releaseLabels, ok, refused)
 	fail(5, releaseLabels, ok, refused)
 	e.want("two more", e.hear("release job"), "sound|ACT NOW · No. 2, 3\n2 release jobs failed before their first step. Their machines may have refused them. Look at “Set up runner” in the jobs' logs, fix the cause, and run the jobs again.")
@@ -252,11 +359,7 @@ func TestReleaseJobRefused(t *testing.T) {
 	unread := func() (reads int, listed bool) {
 		runs, err := e.st.PendingPollRuns(t.Context(), "acme/web")
 		e.ok(err)
-		att, err := e.srv.attention(t.Context())
-		e.ok(err)
-		return len(runs), slices.ContainsFunc(att.Items, func(it mcp.AttentionItem) bool {
-			return it.ID == mcp.KindReleaseJobRefused+":6" && it.Severity == mcp.SeverityWarning
-		})
+		return len(runs), e.listed(mcp.KindReleaseJobRefused+":6") == mcp.SeverityWarning
 	}
 	for i := 1; i <= 5; i++ {
 		fail(6, releaseLabels)

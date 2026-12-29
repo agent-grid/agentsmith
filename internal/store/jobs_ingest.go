@@ -232,7 +232,7 @@ func (s *Store) SaveOpenRunJobs(ctx context.Context, repo string, run github.Run
 			return false, err
 		}
 	}
-	again, err := noteSetups(ctx, tx, run, jobs, now)
+	again, err := s.noteSetups(ctx, tx, run, jobs, now)
 	if err != nil {
 		return false, err
 	}

@@ -105,6 +105,7 @@ func New(cfg Config, st *store.Store, log *slog.Logger) (*Server, error) {
 	if st != nil {
 		st.Clock = func() time.Time { return s.Now() }
 		st.GitHubUsable = s.githubUsable
+		st.ReleaseJob = s.releaseJob
 	}
 	if err := s.initFleet(); err != nil {
 		return nil, err
