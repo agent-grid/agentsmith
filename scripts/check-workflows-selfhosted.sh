@@ -12,8 +12,7 @@
 # test check use exactly agentsmith-linux and linux. Policy and release-snapshot
 # also require posix. GitHub matches labels case-insensitively.
 # ci.yml's jobs may instead name the group agentsmith-ci with the one label
-# agentsmith-linux (the test gate: or agentsmith-light), as main does: the
-# runners this line's CI runs on now.
+# agentsmith-linux, as main does: machines are started for that label only.
 # Reusable workflow calls (jobs with `uses:`) are refused because they route
 # through selectors in the called workflow.
 #
@@ -111,11 +110,10 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 					)
 				)
 				# ci.yml on the present runners (v0.1 line): the group
-				# agentsmith-ci with the one label agentsmith-linux, or for the
-				# test gate, which only compares results, agentsmith-light.
+				# agentsmith-ci with the one label agentsmith-linux.
 				or (($selector | type) == "!!map" and ($selector | keys | length) == 2
 					and $selector.group == "agentsmith-ci" and ($ci_go or $ci_posix) and $count == 1
-					and ($labels[0] == "agentsmith-linux" or (.key == "test" and $labels[0] == "agentsmith-light"))))
+					and $labels[0] == "agentsmith-linux"))
 		) as $valid_list
 		# This line has no release.yml or pages.yml: both run from main. A
 		# file of either name is refused, on a hosted runner and on ours.

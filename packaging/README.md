@@ -1,6 +1,6 @@
 # Packaging and releases
 
-Releases are built by [GoReleaser](https://goreleaser.com) from `.goreleaser.yaml`. This release line (v0.1) has no release workflow of its own: pushing a `v*` tag on it starts nothing. A maintainer starts the Release workflow of `main` (`.github/workflows/release.yml` there) for the tag; it builds this tree and publishes the release, and it never runs on a GitHub-hosted runner. See `packaging/README.md` on `main` for how that workflow runs.
+Releases are built by [GoReleaser](https://goreleaser.com) from `.goreleaser.yaml`. This release line (v0.1) has no release workflow of its own: pushing a `v*` tag on it starts nothing. A maintainer starts the Release workflow of `main` (`.github/workflows/release.yml` there) for the tag; it builds this tree and leaves the release as a draft, which the maintainer then makes public. It never runs on a GitHub-hosted runner. See `packaging/README.md` on `main` for how that workflow runs.
 
 ## What a release contains
 
@@ -35,7 +35,7 @@ cp dist/agentsmith-* dist/checksums.txt dist/install.sh dist/install.ps1 ~/.agen
 
 ## Cut a release
 
-In the commands below `<new version>` is the version being released, such as `v0.1.3`, and `<sha>` is the full commit SHA that step 1 prints. Replace both everywhere. The tag command in step 3 fails, and pushes nothing, if a placeholder is left in.
+In the commands below `<new version>` is the version being released, such as `v0.1.3`, and `<sha>` is the full commit SHA that step 1 prints. Replace both everywhere.
 
 1. Choose the commit once, and make sure it passed CI. A push to `release/v0.1` starts no CI: the green run is the one of the pull request into `release/v0.1`. Fetch, and note the SHA of the branch head. This is `<sha>` from here on; don't fetch again later.
 
@@ -59,15 +59,8 @@ In the commands below `<new version>` is the version being released, such as `v0
    ```
 
    If only a local tag is left from an earlier try, delete it with `git tag -d '<new version>'` and check again. Never move a tag that is on origin.
-3. Tag `<sha>`, not whatever is checked out, and push the tag. One line, so that a failed tag pushes nothing. The push alone starts nothing:
-
-   ```sh
-   git tag -a '<new version>' -m '<new version>' '<sha>' && git push origin '<new version>'
-   ```
-
-   `releases/latest` (the README's one-line install) skips pre-releases, so a version with a suffix such as `-rc.1` never becomes the one it installs.
-4. Run **Release** from the Actions tab. Select `main`, enter `<new version>` as `release_tag` and `<sha>` as `release_commit`, and select `publish`. Leave `publish` off for a read-only test and a GoReleaser snapshot without a release. The workflow checks that the tag is annotated and resolves to that commit, runs the tests, then GoReleaser builds everything and creates the GitHub release with the artifacts above. Tags with a pre-release suffix (`v0.2.0-rc.1`) are marked as pre-releases.
-5. Check the version you just released, not "latest" (which skips pre-releases). Start with an empty `dist`: `gh release download` stops at a file that already exists, and the lines after it would then check the old files. Download it, verify it, and install from it on a scratch machine through a local server:
+3. Follow "Cut a release" in `packaging/README.md` on `main` with this `<sha>`, from its trial on: trial, upgrade test, tag, draft, publish. The order matters, and `main`'s text is the one that fits its Release workflow. Tag `<sha>` itself, not whatever is checked out.
+4. Check the version you just released, not "latest" (which skips pre-releases). Start with an empty `dist`: `gh release download` stops at a file that already exists, and the lines after it would then check the old files. Download it, verify it, and install from it on a scratch machine through a local server:
 
    ```sh
    gh release download '<new version>' --repo agent-grid/agentsmith --dir dist \

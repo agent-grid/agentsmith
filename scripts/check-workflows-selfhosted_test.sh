@@ -225,18 +225,17 @@ expect ok ci-jobs "jobs:
   policy: {runs-on: $posix_selector}
   release-snapshot: {runs-on: $posix_selector}" ci.yml
 # ci.yml on the present runners: group agentsmith-ci with exactly one label,
-# agentsmith-linux, or agentsmith-light for the test gate only. Nowhere else.
+# agentsmith-linux. Nowhere else, and not the retired agentsmith-light.
 now_selector='{group: agentsmith-ci, labels: [agentsmith-linux]}'
 light_selector='{group: agentsmith-ci, labels: [agentsmith-light]}'
 expect ok ci-jobs-now "jobs:
   go-checks: {runs-on: $now_selector}
   race-server-first: {runs-on: $now_selector}
   race-server-rest: {runs-on: $now_selector}
-  test: {runs-on: $light_selector}
+  test: {runs-on: $now_selector}
   policy: {runs-on: $now_selector}
   release-snapshot: {runs-on: $now_selector}" ci.yml
-expect ok now-test-linux "jobs: {test: {runs-on: $now_selector}}" ci.yml
-for job in go-checks race-server-first race-server-rest policy release-snapshot; do
+for job in go-checks race-server-first race-server-rest test policy release-snapshot; do
 	expect fail "now-light-$job" "jobs: {$job: {runs-on: $light_selector}}" ci.yml
 	expect fail "now-two-labels-$job" "jobs: {$job: {runs-on: {group: agentsmith-ci, labels: [agentsmith-linux, linux]}}}" ci.yml
 	expect fail "now-list-$job" "jobs: {$job: {runs-on: [agentsmith-linux]}}" ci.yml
