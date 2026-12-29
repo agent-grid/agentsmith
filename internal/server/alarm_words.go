@@ -166,7 +166,7 @@ const (
 
 var (
 	alarmNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 _-]{0,19}$`)
-	addressRE   = regexp.MustCompile(`^[0-9]*$|[0-9]+([-_][0-9]+){3}|([0-9A-Fa-f]{2}[-_]){5}`)
+	addressRE   = regexp.MustCompile(`^[0-9]*$|[0-9]+([-_.][0-9]+){3}|([0-9A-Fa-f]{2}[-_:]){5}|([0-9A-Fa-f]{4}\.){2}|:.*:`)
 )
 
 // alarmName is the first part of a machine's name, or a neutral one where that
@@ -178,10 +178,11 @@ func alarmName(id, display string) string {
 	if i := strings.LastIndexByte(s, '@'); i >= 0 {
 		s = s[i+1:]
 	}
+	address := addressRE.MatchString(s) // of the whole name: a cut one can hide a part
 	if i := strings.IndexFunc(s, func(r rune) bool { return !strings.ContainsRune("-_", r) && !(r < 128 && isAlnum(byte(r))) }); i >= 0 {
 		s = s[:i]
 	}
-	if s = strings.Trim(s[:min(len(s), alarmNameMax)], "-_"); s == "" || ipErr == nil || macErr == nil || addressRE.MatchString(s) {
+	if s = strings.Trim(s[:min(len(s), alarmNameMax)], "-_"); s == "" || address || ipErr == nil || macErr == nil || addressRE.MatchString(s) {
 		return "machine-" + shortHash(id)[:4]
 	}
 	return s
@@ -195,6 +196,7 @@ func isAlnum(c byte) bool {
 const (
 	alarmNoteLeft   = "The machine was removed from AgentSmith or shut down on purpose."
 	alarmNoteUnseen = "Whether it is still so can't be checked right now."
+	alarmRemoved    = "a removed machine" // in place of its name, as on the dashboard
 )
 
 // alarmText is the message that waits about a, in words of the table alone.
@@ -237,7 +239,7 @@ func alarmText(a *store.Alarm, code string, machines []string, n int, note strin
 	if strings.Contains(text, "{affected}") {
 		text = strings.TrimSpace(strings.Replace(text, "{affected}", "Affected: "+affected+". ", 1))
 	} else if a.MachineID != "" && len(machines) > 0 {
-		text = affected + ": " + text
+		text = strings.Replace(affected, "a removed", "A removed", 1) + ": " + text
 	}
 	return fmt.Sprintf("%s · No. %d\n%s%s", head, a.ID, text, tail)
 }

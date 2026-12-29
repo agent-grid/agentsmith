@@ -142,7 +142,7 @@ export function alarmsCard(ctx) {
   function switchStep() {
     if (!st.enabled && !['enable', ''].includes(st.missing)) return step(4, 'Alarms', false);
     if (!st.enabled) {
-      return step(4, 'Alarms', false, note('What needs you now comes with sound, again every hour, and once more when it is over. A lost job comes once. What is only good to know comes once, without sound. Alarms that are open already come as one message.'),
+      return step(4, 'Alarms', false, note('What needs you now comes with sound, again every hour, and once more when it is over. A lost job comes once. What is only good to know comes once, without sound. Alarms that are open already come as one message, but those about shutdown times come separately.'),
         h('div', { class: 'row' }, button('alarms-on', 'Switch alarms on', () => flip('#alarms-off', () => ['ok', 'Alarms are on.'], () => api.patchAlarms({ enabled: true })), true)));
     }
     const bad = late('alarms-late-step');

@@ -287,8 +287,8 @@ func TestGuardIsOneEvent(t *testing.T) {
 		"a warning keeps it open": {{items{unread}, []string{"sound|can't be checked"}},
 			{items{unsent}, nil}, {items{unread}, nil}, {nil, []string{"sound|" + guardEnded}}},
 		"a warning alone": {{items{unsent}, nil}, {nil, nil}},
-		"a machine is added": {{items{silent}, []string{"sound|Affected: machine-"}},
-			{items{scalerItem("guard_silent", crit, "m_1", "m_2")}, []string{"sound|, machine-"}}},
+		"a machine is added": {{items{silent}, []string{"sound|Affected: a removed machine. "}},
+			{items{scalerItem("guard_silent", crit, "m_1", "m_2")}, []string{"sound|Affected: 2 removed machines. "}}},
 		"missing is another event": {{items{silent}, []string{"sound|Shutdown times"}},
 			{items{silent, scalerItem("guard_missing", crit, "m_1")}, []string{"sound|Machines have no working shutdown time in Azure"}},
 			{items{silent, scalerItem("guard_missing", warn, "m_1")}, nil}, {items{silent}, []string{"sound|no longer raised: “Machines have no working"}}},
@@ -427,7 +427,7 @@ func TestFlappingAlarm(t *testing.T) {
 			e.want("down", e.round())
 			again()
 			e.want("no rise", e.round(ends))
-			e.want("machine", e.round(scalerItem("guard_silent", crit, "m_1", "m_2")), "sound|, machine-")
+			e.want("machine", e.round(scalerItem("guard_silent", crit, "m_1", "m_2")), "sound|2 removed machines")
 		})
 	}
 	t.Run("a due time that moved", func(t *testing.T) {
@@ -438,6 +438,21 @@ func TestFlappingAlarm(t *testing.T) {
 		e.want("down", e.round())
 		e.want("another", e.round(dueItem(at.Add(time.Hour))), "sound|ACT NOW")
 	})
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a due time that moved, not confirmed/restart %v", restart), func(t *testing.T) {
+			at := time.Now().Add(100 * time.Hour)
+			e := limited(t, dueItem(at))
+			moved := dueItem(at.Add(time.Hour))
+			e.want("down", e.round())
+			e.down = 3
+			e.want("three fail", e.rounds(3, moved))
+			if restart {
+				e.restart()
+			}
+			e.want("then it arrives", e.round(moved), "sound|ACT NOW")
+			e.want("once", e.rounds(30, moved))
+		})
+	}
 	t.Run("not another event", func(t *testing.T) {
 		e := limited(t, machineItem(mcp.KindDiskFull, crit, "m_1"))
 		both := []mcp.AttentionItem{machineItem(mcp.KindDiskFull, crit, "m_2"), silent}
@@ -617,10 +632,16 @@ func TestAlarmWords(t *testing.T) {
 	bad := regexp.MustCompile(`(?i)https?:|www\.|/[a-z]+/|\\|@|\b\d+\.\d+\.\d+\.\d+|_[A-Z]{4}|asa_|ghp_|\x{202e}|[<>*]|acme|outside`)
 	names := map[string]string{}
 	for i, n := range []string{"build-1", "192.0.2.10", "192-0-2-10", "fe80::1", "00:00:5e:00:53:01", "00-00-5e-00-53-01", "/home/runner/work", `C:\runner`, "runner@build-2", "build-3.example.com",
-		"https://example.com/x", "asa_TESTTOKEN", "ghp_" + strings.Repeat("a", 36), "\u202eabc", "<b>x</b>", "", "  ", "12345", strings.Repeat("x", 300), "機械", "a\nACT NOW"} {
+		"https://example.com/x", "asa_TESTTOKEN", "ghp_" + strings.Repeat("a", 36), "\u202eabc", "<b>x</b>", "", "  ", "12345", strings.Repeat("x", 300), "機械", "a\nACT NOW",
+		"machine-198-51-100-123", "runner-00-00-5e-00-53-01", "build-192.0.2.10", "build-fe80::1", "build-0000.5e00.5301"} {
 		id := fmt.Sprint("m_", i)
 		if names[id] = alarmName(id, n); len(names[id]) == 0 || len(names[id]) > alarmNameMax || bad.MatchString(names[id]) || strings.ContainsAny(names[id], "\n.:/") {
 			t.Errorf("%q becomes %q", n, names[id])
+		}
+	}
+	for i := 21; i < len(names); i++ { // an address is seen before the name is cut
+		if id := fmt.Sprint("m_", i); names[id] != alarmName(id, "") {
+			t.Errorf("%s keeps a part of an address: %q", id, names[id])
 		}
 	}
 	for id, want := range map[string]string{"m_0": "build-1", "m_8": "build-2", "m_9": "build-3", "m_18": strings.Repeat("x", alarmNameMax)} {
@@ -790,7 +811,7 @@ func TestNewAlarmIsOneRow(t *testing.T) {
 	e := newSoundEnv(t)
 	alert := machineItem(mcp.KindScaler, crit, "m_1")
 	alert.Evidence.ScalerCode = key.code
-	e.want("at once", e.round(alert), "sound|ACT NOW · No. 1\nmachine-")
+	e.want("at once", e.round(alert), "sound|ACT NOW · No. 1\nA removed machine: ")
 	e.want("every hour", e.rounds(120, alert), "sound|Something new is wrong. Look at it.", "sound|STILL OPEN")
 	e.want("over", e.round(), "sound|no longer raised: “Something new is wrong.”")
 }
@@ -854,7 +875,7 @@ func TestLostJobSoundsOnce(t *testing.T) {
 		}
 		got := e.round(other...)
 		e.want("one message", got, "sound|ACT NOW · No. ", "sound|5 messages at once")
-		if want := fmt.Sprintf("\nAt least 3 jobs were lost when machines were stopped: %s (2), %s. Find them", alarmName("m_1", ""), alarmName("m_2", "")); !strings.Contains(got[0], want) {
+		if want := "\nAt least 3 jobs were lost when machines were stopped: a removed machine (3). Find them"; !strings.Contains(got[0], want) {
 			t.Errorf("%q, want %q", got[0], want)
 		}
 		e.want("once", e.rounds(30, other...))
@@ -969,6 +990,66 @@ func TestMachineLeft(t *testing.T) {
 	stop.Subject.Machine = &mcp.MachineRef{ID: "m_1"}
 	e.fleet = map[string]bool{"m_1": true}
 	e.want("Azure's answer is another matter", e.round(stop), "sound|ACT NOW")
+}
+
+// Every kind that is sent, with a machine that was removed before the first look:
+// only what is about the machine's state goes with it. A new kind has to be
+// decided here.
+func TestRemovedMachine(t *testing.T) {
+	const ends, sounds = false, true
+	decided := map[string]bool{
+		mcp.KindMachineOffline: ends, mcp.KindRunnerFailing: ends, mcp.KindAgentBehind: ends, mcp.KindDiskFull: ends, mcp.KindMemoryPressure: ends,
+
+		// It happened.
+		"job_lost": sounds, "no_effect": sounds, "listeners_short": sounds, "hands_off": sounds,
+		// It can still cost money, or cut off work.
+		"stop_slow": sounds, "start_unresolved": sounds, "guard_ends": sounds, "guard_silent": sounds, "guard_unread": sounds, "guard_missing": sounds,
+		"hands_off_wait": sounds, "start_slow": sounds, "stop_late": sounds, "stop_check_slow": sounds, lastOnBudget: sounds, "vm_gone": sounds, "cant_read": sounds, "runners_stale": sounds,
+		// It is about no machine.
+		mcp.KindQueueRising: sounds, mcp.KindLoadHigh: sounds, mcp.KindRepoExposed: sounds, mcp.KindGitHubTokenSource: sounds, mcp.KindCostLimit: sounds,
+		mcp.KindBurstUnknown: sounds, mcp.KindBurstPaused: sounds, mcp.KindBurstUnreachable: sounds, mcp.KindBurstCleanup: sounds,
+		azureSignIn: sounds, "certificate": sounds, "limit_reached": sounds, "jobs_stale": sounds, "queue_not_read": sounds, "starts_held": sounds,
+	}
+	for key, r := range alarmRules {
+		if r.level == alarmNotSent {
+			continue
+		}
+		t.Run(key.code+" "+key.severity, func(t *testing.T) {
+			sounds, known := decided[key.code]
+			if !known {
+				t.Fatal("what happens to this alarm when its machine is removed?")
+			}
+			e := newSoundEnv(t)
+			alert := onceItem(key.code, key.severity, "m_1", "")
+			if slices.Contains(mcp.AttentionKinds, key.code) {
+				alert = machineItem(key.code, key.severity, "m_1")
+			}
+			if r.once {
+				alert.Occurrence = "7"
+			}
+			e.fleet = map[string]bool{"m_2": false}
+			got := e.round(alert)
+			if !sounds {
+				e.want("it goes with its machine", got)
+				return
+			}
+			how := map[bool]string{true: "sound|ACT NOW", false: "silent|FOR INFORMATION"}[r.level == alarmAct]
+			e.want("it outlives its machine", got, how)
+			if !strings.Contains(got[0], "removed machine") && !r.fleet && ruleOf(key.code, key.severity).event != azureSignIn {
+				t.Errorf("%q", got)
+			}
+			if r.once || r.level != alarmAct {
+				return
+			}
+			e.unsure = []mcp.Unjudged{{Code: key.code}}
+			e.want("no proof", e.rounds(5))
+			e.unsure = nil
+			e.want("its own proof", e.round(), "sound|ALARM ENDED")
+			if strings.Contains(e.got[0], alarmNoteLeft) {
+				t.Errorf("%q", e.got)
+			}
+		})
+	}
 }
 
 // A second problem of a kind that is open already sounds at once, with the

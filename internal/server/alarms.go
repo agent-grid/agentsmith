@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -256,15 +257,17 @@ type alarmJudge struct {
 	learning bool // the server has just started
 }
 
-// machineKinds are judged from what the machine itself reports. One that was
-// shut down on purpose has none of these problems.
+// machineKinds are about the state of a machine, by what it reports itself. One
+// that was removed or shut down on purpose has none of these problems, and one
+// that is silent for a day is told no more. Every other alert outlives its
+// machine: it says what happened, or what can still cost money or cut off work.
 var machineKinds = []string{mcp.KindMachineOffline, mcp.KindRunnerFailing, mcp.KindAgentBehind, mcp.KindDiskFull, mcp.KindMemoryPressure}
 
 // alarmLeft: the machine was removed or shut down on purpose, which ends what an
-// alert with this code says of it.
+// alert with this code says of its state.
 func alarmLeft(look mcp.Attention, code, machine string) bool {
 	stopped, there := look.Machines[machine]
-	return machine != "" && look.Machines != nil && (!there || stopped && slices.Contains(machineKinds, code))
+	return machine != "" && look.Machines != nil && (!there || stopped) && slices.Contains(machineKinds, code)
 }
 
 // absent is about one thing that an open alarm is about. Only what the look
@@ -279,6 +282,9 @@ func (j alarmJudge) absent(event string, it store.AlarmItem) alarmAbsence {
 	for _, u := range j.look.Unjudged {
 		if (u.Code == it.Code || u.Code == event || u.Code == mcp.KindScaler && !slices.Contains(mcp.AttentionKinds, it.Code)) &&
 			(u.Subject == "" || u.Subject == it.Machine || u.Subject == it.ID) {
+			if u.Still {
+				return absentStill
+			}
 			return absentUnknown
 		}
 	}
@@ -430,6 +436,7 @@ const (
 	absentGone    alarmAbsence = iota
 	absentHeld                 // too soon to say
 	absentUnknown              // nobody could tell: it goes on as before
+	absentStill                // the newest reading still shows it: so does it
 )
 
 // stepAlarms brings the open rows up to what is seen now, says in Pending what
@@ -484,9 +491,11 @@ func stepAlarm(a *store.Alarm, x *alarmSeen, judge alarmJudge, signIn bool, now 
 		why := judge.absent(a.Event, *it)
 		it.Gone = it.Gone || why == absentGone
 		blind = blind || why != absentGone
-		unknown = unknown || why == absentUnknown && !it.Gone
+		unknown = unknown || why >= absentUnknown && !it.Gone
 		open = open || !it.Gone
 	}
+	// Back with another due time: that must be told, however often it takes.
+	moved := act && told && a.Gone && !x.due.IsZero() && !x.due.Equal(a.DueAt)
 	news := false // something that was not told
 	if x != nil && (act || !a.Act) {
 		for _, it := range x.items {
@@ -495,13 +504,13 @@ func stepAlarm(a *store.Alarm, x *alarmSeen, judge alarmJudge, signIn bool, now 
 				i, a.Items = len(a.Items), append(a.Items, it)
 			}
 			a.Items[i].Code, open = it.Code, true
+			a.Items[i].Told = a.Items[i].Told && !moved
 			news = news || !a.Items[i].Told
 		}
 	}
 	if open { // else the message that waits still has to name them
 		a.Items = slices.DeleteFunc(a.Items, func(it store.AlarmItem) bool { return it.Gone && !it.Told })
 	}
-	back := open && a.Gone
 	switch {
 	case open == a.Gone:
 		a.Gone, a.Changed = !a.Gone, now
@@ -513,7 +522,7 @@ func stepAlarm(a *store.Alarm, x *alarmSeen, judge alarmJudge, signIn bool, now 
 		a.Flapping = false
 	}
 
-	worse := act && told && (x.rule.rank > a.Rank || news || back && !x.due.IsZero() && !x.due.Equal(a.DueAt))
+	worse := act && told && (x.rule.rank > a.Rank || news)
 	if act {
 		a.DueAt = x.due
 	}
@@ -535,6 +544,7 @@ func stepAlarm(a *store.Alarm, x *alarmSeen, judge alarmJudge, signIn bool, now 
 	case near:
 		next = store.AlarmDue
 	case !a.Act || now.Sub(a.LastSent) < alarmRepeat && !a.LastSent.After(now):
+	case judge.look.Silent[a.MachineID] && slices.Contains(machineKinds, a.Event):
 	case signIn && a.Event == alarmGuard && toldAs(cmp.Or(codeOf(x, act), a.Code), true).azure:
 	case act, a.Gone, unknown: // not while only an unsent warning is left of it
 		next = store.AlarmRepeat
@@ -573,11 +583,12 @@ func (s *Server) sendAlarms(ctx context.Context, ch alarmChannel, set *alarmSett
 		return open
 	}
 	note := func(a *store.Alarm) string {
-		_, there := names[a.MachineID]
 		switch x := seen[keyOf(a)]; {
-		case a.Pending == store.AlarmOver && a.MachineID != "" && (!there || alarmLeft(judge.look, a.Code, a.MachineID)):
+		case a.Pending == store.AlarmOver && alarmLeft(judge.look, a.Code, a.MachineID):
 			return alarmNoteLeft
-		case a.Pending == store.AlarmRepeat && !a.Gone && !slices.ContainsFunc(about(a), func(it store.AlarmItem) bool { return x.says(it.ID) }):
+		case a.Pending == store.AlarmRepeat && !a.Gone && !slices.ContainsFunc(about(a), func(it store.AlarmItem) bool {
+			return x.says(it.ID) || judge.absent(a.Event, it) == absentStill
+		}):
 			return alarmNoteUnseen
 		}
 		return ""
@@ -593,7 +604,7 @@ func (s *Server) sendAlarms(ctx context.Context, ch alarmChannel, set *alarmSett
 		short := func(items []store.AlarmItem) (out []string) {
 			for _, it := range items {
 				if it.Machine != "" {
-					out = append(out, cmp.Or(names[it.Machine].Short, alarmName(it.Machine, ""))) // it may be removed meanwhile
+					out = append(out, cmp.Or(names[it.Machine].Short, alarmRemoved))
 				}
 			}
 			return out
@@ -625,7 +636,17 @@ func (s *Server) sendAlarms(ctx context.Context, ch alarmChannel, set *alarmSett
 			}
 			b, items := *a, about(a)
 			b.Act = x.rule.level == alarmAct
-			texts[i] = alarmText(&b, x.code, slices.Compact(slices.Sorted(slices.Values(short(items)))), len(items), note(a))
+			removed := map[string]bool{}
+			for _, it := range items {
+				if _, there := names[it.Machine]; it.Machine != "" && !there {
+					removed[it.Machine] = true
+				}
+			}
+			machines := slices.Compact(slices.Sorted(slices.Values(short(items))))
+			if n := len(removed); n > 1 {
+				machines[slices.Index(machines, alarmRemoved)] = fmt.Sprintf("%d removed machines", n)
+			}
+			texts[i] = alarmText(&b, x.code, machines, len(items), note(a))
 		}
 		// What doesn't fit stays due, for the next round.
 		text, fit := alarmSummary(texts)

@@ -532,16 +532,21 @@ type Attention struct {
 	Truncated       bool            `json:"truncated,omitempty"` // cut to fit 64 KiB: lower limit or narrow the filters
 
 	// For the alarms (SPEC.md §3.11), not part of the answer: what this look could
-	// not judge, and the machines that there are, true for one that was shut down
-	// on purpose.
+	// not judge, the machines that there are, true for one that was shut down on
+	// purpose, and those that nothing was heard of for a day.
 	Unjudged []Unjudged      `json:"-"`
 	Machines map[string]bool `json:"-"`
+	Silent   map[string]bool `json:"-"`
 }
 
 // Unjudged says that the absence of an alert proves nothing this time: nobody
 // could tell whether it holds. Code is the alert's kind, or the scaler's code.
 // Subject is the machine or the alert's id, "" for every one of that code.
-type Unjudged struct{ Code, Subject string }
+// Still: what was read shows the problem, but not yet for long enough for an alert.
+type Unjudged struct {
+	Code, Subject string
+	Still         bool
+}
 
 // Cut implements Pager.
 func (r *Attention) Cut() bool { return cutTail(&r.Items, &r.Truncated) }

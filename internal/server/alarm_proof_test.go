@@ -138,6 +138,145 @@ func TestMemoryAlarmEnds(t *testing.T) {
 	x.want("calm", x.hear(memory), "sound|ALARM ENDED")
 }
 
+// After a day of silence the first fresh reading still shows the problem, and no
+// alert can say so yet, or it says so at once.
+func TestStillSoIsNotOver(t *testing.T) {
+	const memory, disk, runner = "short of memory", "A disk is almost full", "A runner keeps failing"
+	short := api.Sample{MemUsed: 16*gib - 1<<20, SwapUsed: 35 * gib, DiskTotal: 100 * gib, DiskUsed: 97 * gib}
+	t.Run("memory and disk", func(t *testing.T) {
+		e := newTestEnv(t)
+		e.freeze()
+		x, er := listen(e), e.mustEnroll()
+		x.machineBeat(er, slices.Repeat([]api.Sample{short}, 75)...)
+		x.want("full and short", x.hear(memory, disk), "sound|ACT NOW", "sound|ACT NOW")
+		e.advance(25 * time.Hour)
+		for i := range 3 {
+			x.machineBeat(er, short)
+			got := x.hear(memory, disk)
+			e.advance(time.Minute)
+			if i > 0 {
+				x.want("nothing new", got)
+				continue
+			}
+			x.want("back, and as before", got, "sound|STILL OPEN", "sound|STILL OPEN")
+			if all := strings.Join(got, ""); strings.Contains(all, unseen) {
+				t.Errorf("it was read: %q", all)
+			}
+		}
+		x.machineBeat(er, api.Sample{MemUsed: gib})
+		x.want("well", x.hear(memory, disk), "sound|ALARM ENDED", "sound|ALARM ENDED")
+	})
+	t.Run("a runner after its agent started anew", func(t *testing.T) {
+		e := newTestEnv(t)
+		e.freeze()
+		x, er := listen(e), e.mustEnroll()
+		beat := func(failing, listener bool) {
+			r := api.RunnerState{RootHash: "0123456789ab", Name: "build-1-a", Scope: "acme/web", Managed: true, Failing: failing, Listener: listener}
+			if code, out := e.heartbeat(er.AgentToken, api.Heartbeat{SentAt: e.now(), Host: testHost("build-1"), RunnersOK: true, Runners: []api.RunnerState{r}}); code != http.StatusOK {
+				t.Fatalf("%d %s", code, out)
+			}
+		}
+		beat(true, false)
+		x.want("fails", x.hear(runner), "sound|ACT NOW")
+		beat(false, false)
+		x.want("it isn't running", x.hear(runner))
+		beat(false, true)
+		x.want("it runs", x.hear(runner), "sound|ALARM ENDED")
+	})
+}
+
+// A machine that is silent for a day is told no more, whatever was wrong with it.
+func TestSilentMachineGoesQuiet(t *testing.T) {
+	e := newTestEnv(t)
+	e.freeze()
+	x, er := listen(e), e.mustEnroll()
+	bad := api.Sample{MemUsed: 16*gib - 1<<20, SwapUsed: 35 * gib, DiskTotal: 100 * gib, DiskUsed: 97 * gib}
+	x.machineBeat(er, slices.Repeat([]api.Sample{bad}, 75)...)
+	x.want("bad", x.hear("ACT NOW"), "sound|", "sound|")
+	told := 0
+	for hour := 1; hour <= 72; hour++ {
+		e.advance(time.Hour)
+		got := x.hear("disk", "memory")
+		if hour < 24 {
+			told += len(got)
+		} else if len(got) > 0 {
+			t.Fatalf("hour %d: %q", hour, got)
+		}
+	}
+	if told != 2*23 {
+		t.Errorf("%d messages in the first day", told)
+	}
+	x.machineBeat(er, bad)
+	x.want("it is back", x.hear("disk", "memory"), "sound|STILL OPEN", "sound|STILL OPEN")
+	x.ok(e.st.RevokeMachine(t.Context(), er.MachineID, e.now()))
+	x.want("removed", x.hear("disk", "memory"), "sound|"+alarmNoteLeft, "sound|"+alarmNoteLeft)
+}
+
+// What happened, or can still cost money or cut off work, is told also when its
+// machine was removed before the first look, and ends by its own proof.
+func TestAlarmsOutliveTheirMachine(t *testing.T) {
+	for name, c := range map[string]struct{ set, want, end string }{
+		"job_lost":         {"action = 'stop', ended = 'off', ended_at = :now, lost_job = 'acme/web#1'", "sound|A removed machine: At least one job was lost", ""},
+		"no_effect":        {"ended = 'failed', ended_at = :now", "silent|A removed machine: Its start or stop had no effect", ""},
+		"listeners_short":  {"ended = 'on', error = 'listeners_short', ended_at = :now", "silent|A removed machine: It started, but not all", ""},
+		"stop_slow":        {"action = 'stop', stage = 'stopping', confirmed_at = 0, sent_at = :now - 7200", "sound|A removed machine: It was asked to turn off", "ended = 'off', ended_at = :now"},
+		"start_unresolved": {"start_power = 'stopped', start_power_since = :now", "sound|A removed machine: It isn't known how its start ended", "ended = 'on', ended_at = :now"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := waiting(t)
+			l.minute()
+			l.wantSent("start 1")
+			row := func(set string) {
+				l.exec(strings.ReplaceAll(`UPDATE scaler_actions SET `+set+` WHERE action IN ('start', 'stop') AND kind = 'auto'`, ":now", fmt.Sprint(l.e.now().Unix())))
+			}
+			row(c.set)
+			x := listen(l.e)
+			x.ok(l.e.st.RevokeMachine(t.Context(), l.id[0], l.e.now()))
+			x.want("told", x.hear("removed machine"), c.want)
+			l.e.advance(time.Minute)
+			x.want("once", x.hear("removed machine"))
+			if c.end != "" {
+				row(c.end)
+				x.want("Azure answered", x.hear("removed machine"), "sound|ALARM ENDED")
+				if strings.Contains(x.got[0], alarmNoteLeft) {
+					t.Errorf("%q", x.got)
+				}
+			}
+		})
+	}
+	t.Run("emergency release", func(t *testing.T) {
+		l := waiting(t)
+		p := l.inventory()
+		p.Machines[1].HandsOff, p.Machines[1].Reason = true, "maintenance"
+		l.publish(&p)
+		l.releaseExample(&p, 1)
+		l.exec(`UPDATE scaler_exclusions SET ending = 'emergency'`)
+		x := listen(l.e)
+		x.ok(l.e.st.RevokeMachine(t.Context(), l.id[1], l.e.now()))
+		x.want("told", x.hear("removed machine: It is or was set aside"), "silent|FOR INFORMATION")
+	})
+	t.Run("guard_ends", func(t *testing.T) {
+		w := newWatch(t, "live", 180, 3600)
+		w.run(30)
+		w.skip[0] = true
+		for range 40 {
+			if w.run(5); w.says() == "guard_ends! 1" {
+				break
+			}
+		}
+		w.want("not renewed", "guard_ends! 1")
+		x := listen(w.e)
+		x.ok(w.e.st.RevokeMachine(t.Context(), w.id[0], w.e.now()))
+		x.want("told", x.hear("hutdown times"), "sound|ACT NOW")
+		if !strings.Contains(x.got[0], "Affected: a removed machine.") {
+			t.Errorf("%q", x.got)
+		}
+		w.move(0, 180)
+		w.look()
+		x.want("renewed", x.hear("hutdown times"), "sound|"+guardEnded)
+	})
+}
+
 func TestQueueAlarmEnds(t *testing.T) {
 	const waits = "waited over 30 minutes"
 	e := newTestEnv(t)

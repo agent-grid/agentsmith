@@ -30,7 +30,8 @@ import (
 const (
 	attnOfflineAfter     = 2 * time.Minute
 	attnRunnerOffline    = 5 * time.Minute
-	attnQueueP95         = 120.0 // seconds
+	attnSilent           = 24 * time.Hour // the alarms about the machine aren't repeated any more
+	attnQueueP95         = 120.0          // seconds
 	attnQueueFactor      = 2.0
 	attnQueueMinJobs     = 10
 	attnQueueWaitWarn    = 10 * time.Minute // a wait above it is an item: warning
@@ -97,12 +98,20 @@ func unjudged(ctx context.Context, code, subject string) {
 	}
 }
 
+// stillShows notes that the newest reading shows the problem, though the alert
+// needs more of them. It is no proof that the problem is over.
+func stillShows(ctx context.Context, code, subject string) {
+	if out, ok := ctx.Value(unjudgedKey{}).(*[]mcp.Unjudged); ok {
+		*out = append(*out, mcp.Unjudged{Code: code, Subject: subject, Still: true})
+	}
+}
+
 // attentionAll evaluates every kind.
 func (s *Server) attentionAll(ctx context.Context) (mcp.Attention, error) {
 	// Its per-machine samples and machineAlerts' are one read (issue #189).
 	ctx = withRequestMemo(ctx)
 	now := s.requestNow(ctx)
-	out := mcp.Attention{AsOf: mcp.Time(now.Truncate(time.Second)), Items: []mcp.AttentionItem{}, Checked: []mcp.Checked{}, Machines: map[string]bool{}}
+	out := mcp.Attention{AsOf: mcp.Time(now.Truncate(time.Second)), Items: []mcp.AttentionItem{}, Checked: []mcp.Checked{}, Machines: map[string]bool{}, Silent: map[string]bool{}}
 	var unknown []mcp.Unjudged
 	ctx = context.WithValue(ctx, unjudgedKey{}, &unknown)
 	machines, err := s.mcpMachines(ctx)
@@ -128,6 +137,12 @@ func (s *Server) attentionAll(ctx context.Context) (mcp.Attention, error) {
 	for _, mm := range machines {
 		m := mm.m
 		out.Machines[m.ID] = m.Stopped != nil
+		if heard := m.LastSeenAt; heard != nil {
+			if r := m.Agent.Rejected; r != nil && r.LastAt.After(*heard) {
+				heard = &r.LastAt // it calls, and is refused
+			}
+			out.Silent[m.ID] = now.Sub(*heard) >= attnSilent
+		}
 		ref := &mcp.MachineRef{ID: m.ID, Name: mcp.Clean(m.DisplayName)}
 		for _, k := range []string{mcp.KindMachineOffline, mcp.KindRunnerFailing, mcp.KindAgentBehind, mcp.KindDiskFull} {
 			fresh(k, m.LastSeenAt)
@@ -175,6 +190,11 @@ func (s *Server) attentionAll(ctx context.Context) (mcp.Attention, error) {
 			case online && !r.Listener && down && now.Sub(since) >= attnRunnerOffline:
 				sev, summary, at = mcp.SeverityWarning, fmt.Sprintf("A managed runner on machine %s has been offline for %s.", m.ID, humanDur(now.Sub(since))), &since
 			default:
+				// An agent that started anew doesn't know yet that the runner fails.
+				// While the machine is drained nobody starts it.
+				if !r.Listener && !drainHolds(m.Drain) {
+					unjudged(ctx, mcp.KindRunnerFailing, mcp.KindRunnerFailing+":"+m.ID+":"+r.RootHash)
+				}
 				continue
 			}
 			add(mcp.AttentionItem{ID: mcp.KindRunnerFailing + ":" + m.ID + ":" + r.RootHash, Kind: mcp.KindRunnerFailing, Severity: sev,

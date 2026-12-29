@@ -246,6 +246,8 @@ func (s *Server) computeMachineAlerts(ctx context.Context, now time.Time) (alert
 				a.Severity = "critical"
 			}
 			alerts = append(alerts, a)
+		} else if memShort(m.Host.MemTotal, samples, now) { // after a day of silence the run begins anew
+			stillShows(ctx, api.AlertMemoryPressure, m.ID)
 		}
 		// jobs_slow: GitHub job durations on this machine.
 		if p50, b, n, nb, ok := slowJobs(byMachine[m.ID], now); ok && *b > 0 && *p50 > slowFactor**b {

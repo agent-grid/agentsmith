@@ -270,6 +270,7 @@ for (const [what, x] of Object.entries({ "no test": { missing: "test" }, ready: 
 console.log(text(el).includes("1 open, 1 not confirmed yet: tried again every minute."));
 st = { ...base, missing: "enable" };
 await open();
+console.log(text(el).includes("open already come as one message, but those about shutdown times come separately."));
 id("alarms-name-m_1").value = "typed";
 fire(id("alarms-on"), "click"); await tick(5);
 box("switched on");
@@ -288,6 +289,7 @@ console.log(calls.join(" "));
 ready: Alarms are off. | true false
 on, no group: Alarms are on, but can't be sent now. | false true
 on, last failed: Alarms are on. | false true
+true
 true
 switched on: Alarms are on. | false true
 focus on alarms-off, first look true
