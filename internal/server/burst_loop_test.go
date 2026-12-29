@@ -298,9 +298,9 @@ func TestBurstOneWayOut(t *testing.T) {
 			"CodeCredential", "CodeForbidden", "CodeNotFound", "CodeInvalid", "CodeUnavailable", "CodeRateLimited", "CodeLocked",
 			"StopAnswer", "OperationState", "OperationSucceeded", "OperationFailed", "OperationOpen", // what became of one stop
 			"Schedule"}, // the answer of a read: when Azure itself turns a VM off
-		// The keeper (SPEC.md §3.12). It can't start or stop a machine.
-		"azurepower internal/keeper/azure.go": {"ValidVMID", "Running", "Deallocated"},
-		// A program apart from the server: nothing else gets at its right to set labels.
+		// The keeper (SPEC.md §3.12) reads and signs in. It can't start or stop a machine.
+		"azurepower internal/keeper/azure.go": {"VM", "Config", "New", "ValidVMID", "Running", "Deallocated"},
+		// A program apart from the server: nothing else reaches its right to set labels.
 		"keeper cmd/agentsmith/main.go": {"Main"},
 	}
 	// The scaler reads every runner right before it acts, and changes none.
@@ -310,7 +310,8 @@ func TestBurstOneWayOut(t *testing.T) {
 	// Who may name an organization's path, and how often. The poller's reads of
 	// runner groups are older than burst and have their own functions.
 	const orgFile, groupFile = "internal/github/orgrunners.go", "internal/github/runnergroups.go"
-	orgPaths := map[string]int{orgFile: 1, groupFile: 1, "internal/server/runnergroups_poll.go": 1}
+	orgPaths := map[string]int{orgFile: 1, groupFile: 1, "internal/server/runnergroups_poll.go": 1,
+		"internal/keeper/github.go": 3} // the four requests of its TestCalls
 	groupFuncs := []string{"runnerGroupEndpoint", "RunnerGroups", "RunnerGroupMembers"}
 	root, files := filepath.Join("..", ".."), 0
 	var orgCalls []string // every function of that file, under whatever name

@@ -1059,7 +1059,7 @@ func TestRemovedMachine(t *testing.T) {
 		mcp.KindMachineOffline: ends, mcp.KindRunnerFailing: ends, mcp.KindAgentBehind: ends, mcp.KindDiskFull: ends, mcp.KindMemoryPressure: ends,
 
 		// It happened.
-		"job_lost": sounds, "no_effect": sounds, "listeners_short": sounds, "hands_off": sounds,
+		"job_lost": sounds, jobNotTaken: sounds, "no_effect": sounds, "listeners_short": sounds, "hands_off": sounds,
 		// It can still cost money, or cut off work.
 		"stop_slow": sounds, "start_unresolved": sounds, "guard_ends": sounds, "guard_silent": sounds, "guard_unread": sounds, "guard_missing": sounds,
 		"hands_off_wait": sounds, "start_slow": sounds, "stop_late": sounds, "stop_check_slow": sounds, lastOnBudget: sounds, "vm_gone": sounds, "cant_read": sounds, "runners_stale": sounds,

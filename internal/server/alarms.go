@@ -409,7 +409,7 @@ func alarmsSeen(look mcp.Attention, fleet alarmFleet) map[alarmKey]*alarmSeen {
 		if m := it.Subject.Machine; m != nil {
 			machine = m.ID
 		}
-		if it.Ended || fleet.left(x.code, machine) {
+		if it.Ended || it.Silent || fleet.left(x.code, machine) {
 			continue
 		}
 		x.rule = ruleOf(x.code, it.Severity)

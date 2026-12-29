@@ -65,6 +65,59 @@ process.exit(0);`)
 	}
 }
 
+// Each job that GitHub gave up on has a row of its own, with its repository and
+// a link to the job, though it is about no machine.
+func TestJobNotTakenWarning(t *testing.T) {
+	got := runJS(t, cardHarness+`
+const local = new Map();
+globalThis.localStorage = { getItem: k => local.get(k), setItem: (k, v) => local.set(k, v), removeItem: k => local.delete(k) };
+const ctx = { query: new URLSearchParams("window=24h"), params: {}, reload() {}, repaint() {}, setQuery() {} };
+const d = await ov.load(ctx);
+const a = id => ({ code: "job_not_taken", severity: "critical", event_id: String(id), job_id: id, repo: "acme/web", since: new Date(Date.now() - 300000).toISOString(), text: "test" });
+const key = "warnings:dismiss:scaler:job_not_taken::";
+function show() {
+  ctx.main = new Node("main");
+  d.ov.scaler_alerts = [a(41), a(42)];
+  ov.view(ctx, d);
+  const buttons = [], links = [];
+  walk(ctx.main, n => {
+    if (n.attrs?.["data-key"]?.startsWith(key)) buttons.push(n);
+    if (/^#\/jobs\/\d+$/.test(n.attrs?.href || "")) links.push(n.attrs.href + " " + n.textContent.trim());
+  });
+  const text = ctx.main.textContent.replace(/\s+/g, " ");
+  console.log(buttons.map(b => b.attrs["data-key"].slice(key.length)).join(","), links.filter(l => /View job$/.test(l)).join(","),
+    text.includes("GitHub gave up on a job: no runner took it"), /acme\/web · 5m \d\ds ago/.test(text));
+  return buttons;
+}
+show()[0].listeners.click[0]();
+show();
+process.exit(0);`)
+	if got != "41,42 #/jobs/41 View job,#/jobs/42 View job true true\n42 #/jobs/42 View job true true" {
+		t.Errorf("rows, links, words, repository and time: %q", got)
+	}
+}
+
+// Without the permission the Overview says that it can't tell, instead of
+// looking as if there was no such job.
+func TestJobNotTakenRefusedWarning(t *testing.T) {
+	got := runJS(t, cardHarness+`
+const ctx = { query: new URLSearchParams("window=24h"), params: {}, reload() {}, repaint() {}, setQuery() {} };
+const d = await ov.load(ctx);
+for (const g of [{}, { checks_refused: true, source: "app", checks_unread: 1 }, { checks_refused: true, source: "app_token" }, { checks_refused: true, source: "poll_token" }]) {
+  const old = d.ov.github;
+  d.ov.github = { ...old, configured: true, ...g };
+  ctx.main = new Node("main");
+  ov.view(ctx, d);
+  d.ov.github = old;
+  console.log(ctx.main.textContent.match(/Can't tell when GitHub gives up on a job: (the GitHub App needs Checks: read|GitHub doesn't let the stored token read checks)/)?.[0] || "none", ctx.main.textContent.includes("1 job not checked"));
+}
+process.exit(0);`)
+	const text = "Can't tell when GitHub gives up on a job: "
+	if got != "none false\n"+text+"the GitHub App needs Checks: read true\n"+text+"the GitHub App needs Checks: read false\n"+text+"GitHub doesn't let the stored token read checks false" {
+		t.Errorf("%q", got)
+	}
+}
+
 // A dismissed alert about several machines shows again when another joins.
 func TestGuardAlertDismissal(t *testing.T) {
 	got := runJS(t, cardHarness+`

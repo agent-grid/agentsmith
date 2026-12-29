@@ -34,7 +34,7 @@ Usage:
   agentsmith server api-token create --name NAME [--scope read|operate] [--tools TOOL,...] [--expires DAYS] | list | revoke ID
   agentsmith server mcp-operate on|off
   agentsmith server drain <machine> --until reboot|undrain [--wait] [--timeout 30m] | undrain <machine>
-  agentsmith keeper check [--json]              # the machines whose runners may be held before a stop
+  agentsmith keeper run [--watch-only] | check [--online] [--json]   # holds the runners of listed machines before a stop
   agentsmith join <server-url> [-] [--token-file F] [--json] [--re-enroll]   # token: stdin, file or AGENTSMITH_JOIN_TOKEN
   agentsmith join --check <server-url> [--allow-http]
   agentsmith mcp <dashboard-url> [--token-file F] [--allow-http]   # stdio bridge for an AI agent (read only)

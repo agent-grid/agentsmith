@@ -44,20 +44,35 @@ type token struct {
 // bearer returns the cached token, or a new one when it is about to expire
 // or is the one Azure just refused.
 func (c *Client) bearer(ctx context.Context, refused string) (string, *Error) {
+	return c.bearerFor(ctx, managementURL, &c.cached, refused)
+}
+
+// VaultToken is a token for Azure Key Vault, for the caller's own request: this
+// package sends none to a vault. refused is a token the vault answered 401, or "".
+func (c *Client) VaultToken(ctx context.Context, refused string) (string, error) {
+	if now := c.now(); now.Before(c.cert.notBefore) || !now.Before(c.cert.notAfter) {
+		return "", &Error{Code: CodeCredential, Definite: true}
+	}
+	value, err := c.bearerFor(ctx, vaultURL, &c.vault, refused)
+	return value, orNil(err)
+}
+
+// bearerFor is the token for one resource, kept in cached.
+func (c *Client) bearerFor(ctx context.Context, resource string, cached *token, refused string) (string, *Error) {
 	select {
 	case c.tokenLock <- struct{}{}:
 		defer func() { <-c.tokenLock }()
 	case <-ctx.Done():
 		return "", &Error{Code: CodeUnavailable, Definite: true}
 	}
-	if t := c.cached.value.reveal(); t != "" && t != refused && c.now().Before(c.cached.renewAt) {
+	if t := cached.value.reveal(); t != "" && t != refused && c.now().Before(cached.renewAt) {
 		return t, nil
 	}
-	value, lifetime, err := c.requestToken(ctx)
+	value, lifetime, err := c.requestToken(ctx, resource)
 	if err != nil {
 		return "", err
 	}
-	c.cached = token{newSecret(value), c.now().Add(lifetime - min(tokenMargin, lifetime/2))}
+	*cached = token{newSecret(value), c.now().Add(lifetime - min(tokenMargin, lifetime/2))}
 	return value, nil
 }
 
@@ -100,7 +115,7 @@ func (c *Client) assertion() (string, bool) {
 // requestToken is the client credentials grant with a certificate. Its
 // failures are definite: no request to the management host was made.
 // https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-client-creds-grant-flow#second-case-access-token-request-with-a-certificate
-func (c *Client) requestToken(ctx context.Context) (string, time.Duration, *Error) {
+func (c *Client) requestToken(ctx context.Context, resource string) (string, time.Duration, *Error) {
 	failed := func(code string) (string, time.Duration, *Error) {
 		return "", 0, &Error{Code: code, Definite: true}
 	}
@@ -113,7 +128,7 @@ func (c *Client) requestToken(ctx context.Context) (string, time.Duration, *Erro
 		"client_id":             {c.clientID},
 		"client_assertion_type": {"urn:ietf:params:oauth:client-assertion-type:jwt-bearer"},
 		"client_assertion":      {signed},
-		"scope":                 {managementURL + "/.default"},
+		"scope":                 {resource + "/.default"},
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.tokenEndpoint(), strings.NewReader(form.Encode()))
 	if err != nil {
