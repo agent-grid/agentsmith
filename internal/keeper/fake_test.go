@@ -254,6 +254,10 @@ func (w *world) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		return
 	case strings.HasPrefix(r.URL.Path, "/keys/"):
 		want(fakeVault)
+		if status := w.fail["POST /keys"]; status != 0 {
+			http.Error(rw, "the body says "+fakeVault, status)
+			return
+		}
 		w.sign(what, r, body, reply)
 		return
 	}

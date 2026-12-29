@@ -441,7 +441,7 @@ func TestOnlineCheck(t *testing.T) {
 // Failing answers quote the token, and nothing of it reaches a log or an error.
 func TestNoSecretInTheLog(t *testing.T) {
 	t.Parallel()
-	for _, fail := range []string{"GET /orgs/acme/actions/runners", "GET /orgs/acme/actions/runners/11", "PUT /orgs/acme/actions/runners/11/labels", "POST /app/installations/456/access_tokens",
+	for _, fail := range []string{"GET /orgs/acme/actions/runners", "GET /orgs/acme/actions/runners/11", "PUT /orgs/acme/actions/runners/11/labels", "POST /app/installations/456/access_tokens", "POST /keys",
 		"GET " + schedulePath(testFile(t).Machines[0]), "PUT " + schedulePath(testFile(t).Machines[0])} {
 		w := newWorld(t, true)
 		w.setClock(w.f.Machines[0], "0400")
@@ -965,7 +965,7 @@ func TestServerWordsAreNotRepeated(t *testing.T) {
 	for _, id := range []string{fakeDashboard, "http://" + fakeDashboard} {
 		w := newWorld(t, false)
 		h := holdOf(w.f.Machines[0], 1, PhaseHold)
-		h.MachineID, h.Runners = id, nil
+		h.MachineID, h.Runners = id, []Runner{{GitHubID: 99, Name: "x", Scope: "acme", Labels: []string{"linux"}}}
 		w.setHolds(h)
 		w.round()
 		_, problems, err := w.k.online(t.Context())
@@ -1058,6 +1058,8 @@ func TestNothingIsWrittenOnAHalfAnswer(t *testing.T) {
 		"no github_id":         answer("", stop("["+strings.Replace(foreign, `"github_id":11,`, "", 1)+"]")),
 		"a null runner":        answer("", stop("[null]")),
 		"runners are null":     answer("", stop("null")),
+		"no runners":           answer("", stop("[]")),
+		"no runners, release":  answer("", release+","+stop("[]")),
 		"the same and release": answer("", release+","+stop("["+strings.Replace(foreign, `"scope":"acme",`, "", 1)+"]")),
 		"error with a stop":    answer(`"isError":true,`, stop("["+foreign+"]")),
 		"release, null error":  strings.Replace(answer("", release), `"id":1,`, `"id":1,"error":null,`, 1),
@@ -1073,6 +1075,9 @@ func TestNothingIsWrittenOnAHalfAnswer(t *testing.T) {
 	// The check of the check: whole answers do let it go.
 	for name, raw := range map[string]string{"release": answer("", release), "none": answer("", "")} {
 		w := matured(t)
+		if name == "release" { // by the server's word, not by the wait
+			w.k.alone = nil
+		}
 		w.raw = raw
 		w.round()
 		if len(w.puts()) != 2 {
@@ -1087,12 +1092,11 @@ func TestSlowAnswerAgesTheHold(t *testing.T) {
 	const s = time.Second
 	for name, c := range map[string]struct {
 		age, way time.Duration // of the hold when the server looked; of its answer
-		set      time.Duration // our clock is set back meanwhile
 		writes   bool
 	}{
-		"in time":            {890 * s, 4 * s, 0, true},
-		"over on the way":    {898 * s, 4 * s, 0, false},
-		"a very slow answer": {60 * s, 61 * s, 0, false},
+		"in time":            {890 * s, 4 * s, true},
+		"over on the way":    {898 * s, 4 * s, false},
+		"a very slow answer": {60 * s, 61 * s, false},
 	} {
 		w := newWorld(t, true)
 		h := holdOf(w.f.Machines[0], 1, PhaseHold)
@@ -1130,6 +1134,7 @@ func TestListChangesBeforeAWrite(t *testing.T) {
 		"another sign-in": {func(w *world) { w.f.GitHub.InstallationID++ }, Report{"", RestartNeeded}, false},
 		"another VM":      {func(w *world) { w.f.Machines[0].AzureID += "9" }, Report{"m1", WriteFailed}, false},
 		"another label":   {func(w *world) { w.f.Machines[0].Runners[1].Labels = []string{"x"} }, Report{"m1", WriteFailed}, false},
+		"in other case":   {func(w *world) { w.f.Machines[0].Runners[0].Scope = "Acme" }, Report{"m1", WriteFailed}, true},
 		"taken out":       {func(w *world) { w.f.Machines = w.f.Machines[1:] }, Report{"m1", WriteFailed}, false},
 		"another limit":   {func(w *world) { w.f.MaxHeld++ }, Report{"m1", WriteFailed}, true},
 	} {

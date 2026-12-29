@@ -350,6 +350,9 @@ func TestSlowMachineKeepsNoShutdownTimeWaiting(t *testing.T) {
 			if name != "time for the other" && slices.Contains(w.k.said, Report{"m2", ShutdownFailed}) {
 				t.Errorf("%s: failed without a try", name)
 			}
+			if name == "time for the other" && w.clockOf(other) == "0400" {
+				t.Errorf("slow %s: the other had time in the same round", method)
+			}
 			w.advance(15 * time.Second)
 			w.round()
 			if w.clockOf(other) == "0400" || !slices.Contains(w.k.said, Report{"m1", ShutdownFailed}) {
