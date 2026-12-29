@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -338,8 +339,8 @@ func readPages[T, B any](ctx context.Context, c *Client, u *url.URL, cached bool
 	var expected *int
 	ids := make(map[int64]bool)
 	for seen := map[string]bool{}; u != nil; {
-		if seen[u.String()] || (strict && (len(seen) == 100 || u.Path != first.Path ||
-			u.Query().Get("status") != first.Query().Get("status") || u.Query().Get("filter") != first.Query().Get("filter") ||
+		if seen[u.String()] || (strict && (len(seen) == 100 || !c.sameList(first.Path, u.Path) ||
+			u.Query().Get("status") != first.Query().Get("status") || u.Query().Get("filter") != first.Query().Get("filter") || u.Query().Get("created") != first.Query().Get("created") ||
 			u.Query().Get("visible_to_repository") != first.Query().Get("visible_to_repository"))) {
 			return nil, ErrPagination
 		}
@@ -373,6 +374,26 @@ func readPages[T, B any](ctx context.Context, c *Client, u *url.URL, cached bool
 		return nil, ErrPagination
 	}
 	return out, nil
+}
+
+// sameList: next is a page of the list at first. GitHub's links to the next page
+// name the repository or the organization by its number.
+func (c *Client) sameList(first, next string) bool {
+	if first == next {
+		return true
+	}
+	parts := func(p string) []string {
+		return strings.Split(strings.TrimPrefix(p, strings.TrimRight(c.base.Path, "/")+"/"), "/")
+	}
+	a, b, by, name := parts(first), parts(next), "organizations", 2 // orgs/acme
+	if a[0] == "repos" {
+		by, name = "repositories", 3 // repos/acme/web
+	}
+	if len(a) <= name || len(b) < 3 || b[0] != by {
+		return false
+	}
+	_, err := strconv.ParseUint(b[1], 10, 64)
+	return err == nil && slices.Equal(a[name:], b[2:])
 }
 
 func (c *Client) endpoint(repo, suffix string) *url.URL {

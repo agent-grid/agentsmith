@@ -1,0 +1,370 @@
+//go:build !windows
+
+package server
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/github"
+	"github.com/agent-grid/agentsmith/internal/scaler"
+	"github.com/agent-grid/agentsmith/internal/store"
+)
+
+// due is a machine whose wait is over: the next minute looks once more, and stops
+// it. off is since when its labels are off.
+func (h *heldFixture) due() (off time.Time) {
+	h.t.Helper()
+	off = h.held()
+	id, _, _ := h.hold()
+	for range 8 {
+		h.turn()
+		if h.wantSent(); h.e.srv.scaler.holds.watch[id].over(h.e.now()) {
+			return off
+		}
+	}
+	why, _ := h.waits()
+	h.t.Fatalf("the wait is not over: %+v", why)
+	return off
+}
+
+// atLook does something once, right before the last look begins.
+func (h *heldFixture) atLook(change func()) {
+	h.az.set(func() {
+		h.az.during = func(string) {
+			h.az.set(func() { h.az.during = nil })
+			change()
+		}
+	})
+}
+
+// GitHub is read once more right before the stop, whatever the reads before it
+// showed. What speaks against the stop only there counts like in any other read.
+func TestHoldLastLook(t *testing.T) {
+	const web = "acme/web"
+	for name, c := range map[string]struct {
+		change      func(h *heldFixture)
+		undo        func(h *heldFixture)
+		ends, again holdWhy
+	}{
+		"a label is back": {
+			change: func(h *heldFixture) { h.relabels(customS) }, undo: func(h *heldFixture) { h.relabels(stopHeld) },
+			again: holdWhy{holdLabelsOn, "build-1-a"}},
+		"the runs can't be read": {
+			change: func(h *heldFixture) {
+				h.q.edit(func() { h.q.fail = func(p string) bool { return strings.HasSuffix(p, "/runs") } })
+			},
+			undo:  func(h *heldFixture) { h.q.edit(func() { h.q.fail = nil }) },
+			again: holdWhy{holdReadFailed, web}},
+		"the group lets one more in": {
+			change: func(h *heldFixture) { h.hub(func() { h.admits = []string{web, "acme/api"} }) }, undo: func(*heldFixture) {},
+			again: holdWhy{holdReposChanged, ""}},
+		"a job that fits": {
+			change: func(h *heldFixture) { h.q.add(web, 50, h.e.now(), "queued", customS, "queued") },
+			ends:   holdWhy{holdJobWaits, web}},
+		"a job that names only the group": {
+			change: func(h *heldFixture) { h.q.add(web, 50, h.e.now(), "queued", nil, "queued") },
+			ends:   holdWhy{holdJobWaits, web}},
+		"the group is open": {
+			change: func(h *heldFixture) { h.hub(func() { h.visibility = "all" }) },
+			ends:   holdWhy{holdGroupOpen, "ci"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHeldFixture(t)
+			h.admit(web, "acme/api")
+			h.hub(func() { h.admits = []string{web} })
+			off := h.due()
+			h.atLook(func() { c.change(h) })
+			h.minute()
+			h.wantSent()
+			if c.undo == nil {
+				h.wantHold(store.HoldRelease, c.ends) // at once, without another read
+				return
+			}
+			id, phase, _ := h.hold()
+			if w := h.e.srv.scaler.holds.watch[id]; phase != store.HoldWanted || !w.off.IsZero() || w.again != c.again {
+				t.Fatalf("the hold is %s, off since %v, began again for %+v", phase, w.off, w.again)
+			}
+			c.undo(h)
+			h.turn()
+			_, now := h.waits()
+			if !now.After(off) {
+				t.Fatalf("then the labels are off since %v", now)
+			}
+			if after := h.stops(8).Sub(now); after < scaler.StopHoldWait {
+				t.Errorf("sent %v after the labels were off again", after)
+			}
+		})
+	}
+}
+
+// The runner lists are read last. What changes while the jobs are read is seen,
+// although the look began with a list of its own.
+func TestHoldLastLookEndsWithTheRunners(t *testing.T) {
+	h := newHeldFixture(t)
+	h.due()
+	h.atLook(func() {
+		h.q.edit(func() {
+			h.q.tick = func(string) { // the lock of what GitHub answers is held
+				h.e.advance(time.Millisecond)
+				h.labels[0] = customS
+			}
+		})
+	})
+	h.minute()
+	h.wantSent()
+	id, _, _ := h.hold()
+	if w := h.e.srv.scaler.holds.watch[id]; w.again != (holdWhy{holdLabelsOn, "build-1-a"}) {
+		t.Errorf("the wait began again for %+v", w.again)
+	}
+}
+
+// The stop leaves at most 20 s after the last read of the jobs began. After a
+// slower one the jobs are read again.
+func TestHoldLastLookIsRecent(t *testing.T) {
+	const lists = 7 // of one repository
+	for name, c := range map[string]struct {
+		took  time.Duration
+		slow  int // so many looks
+		looks int
+		sent  bool
+	}{
+		"in time":             {20 * time.Second, 1, 1, true},
+		"too late, once":      {21 * time.Second, 1, 2, true},
+		"too late, and again": {21 * time.Second, 2, 2, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHeldFixture(t)
+			h.due()
+			asked := 0
+			h.q.edit(func() {
+				h.q.tick = func(string) {
+					if asked++; asked%lists == 1 && asked/lists < c.slow {
+						h.e.advance(c.took)
+					}
+				}
+			})
+			h.minute()
+			if c.sent {
+				h.wantSent("deallocate 1")
+			} else {
+				h.wantSent()
+			}
+			if asked != c.looks*lists {
+				t.Errorf("%d lists of runs read, want %d looks of %d", asked, c.looks, lists)
+			}
+		})
+	}
+}
+
+// What only holds the stop back does that in the last look too. The wait goes on,
+// so the stop follows as soon as it is gone.
+func TestHoldLastLookHoldsBack(t *testing.T) {
+	const web = "acme/web"
+	for name, c := range map[string]struct {
+		jobs []github.Job
+		want holdWhy
+	}{
+		"a run that has no jobs yet":          {[]github.Job{}, holdWhy{holdRunNoJobs, web}},
+		"a job that runs, nobody knows where": {[]github.Job{{ID: 500, Attempt: 1, Status: "in_progress", Labels: []string{"docs"}}}, holdWhy{holdJobUnclear, web}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHeldFixture(t)
+			off := h.due()
+			var hr *hubRun
+			h.atLook(func() {
+				hr = h.q.add(web, 50, h.e.now(), "queued", []string{"docs"}, "queued")
+				h.q.edit(func() { hr.jobs = c.jobs })
+			})
+			h.minute()
+			h.wantSent()
+			if why, now := h.waits(); why != c.want || !now.Equal(off) {
+				t.Fatalf("it waits for %+v, off since %v; want %+v, %v", why, now, c.want, off)
+			}
+			h.follow()
+			h.q.edit(func() { hr.run.Status, hr.jobs = "completed", []github.Job{} })
+			h.stops(2)
+		})
+	}
+}
+
+// When the look is over the machine's agent is asked again too: that can be 20 s
+// later, and it may have reported meanwhile without a list of its runners.
+func TestHoldLastLookAsksTheAgent(t *testing.T) {
+	h := newHeldFixture(t)
+	off := h.due()
+	h.atLook(func() { h.exec(`UPDATE machines SET runner_snapshot_current = 0 WHERE id = ?`, h.id[0]) })
+	h.minute()
+	h.wantSent()
+	if why, now := h.waits(); why != (holdWhy{holdAgentUnclear, ""}) || !now.Equal(off) {
+		t.Fatalf("it waits for %+v, off since %v; want its agent, %v", why, now, off)
+	}
+	h.follow()
+	h.stops(2)
+}
+
+// A stop is for the wait that was over when it began. When that one began again
+// right before the last look there is none, nor when it did while the look was read,
+// even if it is over again.
+func TestHoldLastLookIsOfThisWait(t *testing.T) {
+	for name, c := range map[string]struct {
+		off    time.Duration // the new wait began so long ago, 0: it has not
+		during bool
+	}{
+		"before the look": {},
+		"during the look": {off: scaler.StopHoldWait, during: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHeldFixture(t)
+			h.due()
+			id, _, _ := h.hold()
+			again := func() {
+				holds := &h.e.srv.scaler.holds
+				holds.mu.Lock()
+				defer holds.mu.Unlock()
+				if holds.watch[id].off = (time.Time{}); c.off > 0 {
+					holds.watch[id].off = h.e.now().Add(-c.off)
+				}
+			}
+			h.atLook(func() {
+				if !c.during {
+					again()
+					return
+				}
+				h.q.edit(func() { h.q.tick = func(string) { again() } })
+			})
+			h.minute()
+			h.wantSent()
+			h.wantHold(store.HoldWanted, holdWhy{})
+		})
+	}
+}
+
+// Nothing of the last look comes from the cache that the reads before it use.
+func TestHoldLastLookReadsAnew(t *testing.T) {
+	h := newHeldFixture(t)
+	h.due()
+	count := func(tags []string) (known int) {
+		return len(tags) - len(slices.DeleteFunc(slices.Clone(tags), func(t string) bool { return t != "" }))
+	}
+	if count(h.q.etags) == 0 || count(h.tags) == 0 {
+		t.Fatal("the reads of the wait use no cache")
+	}
+	h.q.etags, h.tags = nil, nil
+	h.minute()
+	h.wantSent("deallocate 1")
+	if len(h.q.etags) != 7 || len(h.tags) != 2 || count(h.q.etags) != 0 || count(h.tags) != 0 {
+		t.Errorf("asked with %q and %q", h.q.etags, h.tags)
+	}
+}
+
+// Stops that are due within 8 s share a look, if the wait of each was over when it
+// began. One from before the clock was set back is shared by none. While a wait is
+// not over there is no look for it.
+func TestHoldsShareALook(t *testing.T) {
+	h := newHeldFixtureN(t, 3)
+	holds := &h.e.srv.scaler.holds
+	one, other := h.ask(0), h.ask(1)
+	h.proven(one, h.e.now())
+	h.proven(other, h.e.now())
+	look := func(name string, id int64, anew bool) {
+		t.Helper()
+		before := holds.look
+		if _, read, err := h.e.srv.lookAtHolds(t.Context(), h.client(), id); err != nil || read == nil {
+			t.Fatalf("%s: %v, %v", name, read, err)
+		}
+		if got := holds.look != before; got != anew {
+			t.Errorf("%s: read anew %v", name, got)
+		}
+	}
+	look("the first", one, true)
+	look("another stop", other, false)
+	h.e.advance(holdLookShare)
+	look("8 s later", other, false)
+	h.e.advance(time.Second)
+	look("9 s later", other, true)
+	h.e.advance(-time.Second)
+	look("with the clock set back", other, true)
+
+	h.e.advance(holdLookShare + time.Second)
+	holds.watch[other].off = h.e.now().Add(time.Second - scaler.StopHoldWait)
+	look("while the other one waits", one, true)
+	h.e.advance(time.Second)
+	look("the other one, a second later", other, true)
+
+	h.e.advance(store.QueueStaleAfter) // since GitHub was read in the wait
+	before := holds.look
+	if _, read, err := h.e.srv.lookAtHolds(t.Context(), h.client(), one); err != nil || read != nil || holds.look != before {
+		t.Errorf("the wait is not over any more: %v, %v, read anew %v", read, err, holds.look != before)
+	}
+}
+
+// One read serves all holds: when they are asked for, each minute and right before
+// the stops. Five of them in the same organization and repositories cost what one
+// does. To let the machines go only their runners are read.
+func TestHoldsShareTheirReads(t *testing.T) {
+	// The runners, the groups and who may use this one, seven lists of the runs of
+	// each repository, and the jobs of the one open run.
+	const whole = 1 + 2 + 2*7 + 1
+	for _, n := range []int{1, 5} {
+		h := newHeldFixtureN(t, n+1)
+		h.admit("acme/web", "acme/api")
+		h.q.tick = func(string) { h.e.advance(time.Millisecond) }
+		h.q.add("acme/api", 60, h.e.now(), "queued", []string{"docs"}, "queued") // fits nobody
+		open := func() int {
+			holds, err := h.e.st.ScalerHolds(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			return len(holds)
+		}
+		for range 4 {
+			if open() == n {
+				break
+			}
+			h.minute()
+			if sent, _ := h.cost(h.follow); sent > whole {
+				t.Errorf("%d holds are asked for with %d requests", n, sent)
+			}
+		}
+		if open() != n {
+			t.Fatalf("%d holds, want %d: %q, %+v", open(), n, h.refusal(0, "stop"), h.e.srv.scaler.holds.refused)
+		}
+		h.hub(func() {
+			for i := range n {
+				h.labels[i] = stopHeld
+			}
+		})
+		h.turn()
+		h.quiet(holdEvery)
+		// While nothing changes only the runners count.
+		if sent, counted := h.cost(h.follow); sent != whole || counted != 1 {
+			t.Errorf("%d holds: %d requests a minute, %d counted", n, sent, counted)
+		}
+		h.e.advance(holdTick) // the holds are looked at more often than GitHub is read
+		if sent, _ := h.cost(h.follow); sent != 0 {
+			t.Errorf("%d holds: %d requests more in the same minute", n, sent)
+		}
+		var sent, counted int
+		for range 8 {
+			if sent, counted = h.cost(h.minute); len(h.az.calls()) > 0 {
+				break
+			}
+			h.follow()
+		}
+		if got := len(h.az.calls()); got != n {
+			t.Fatalf("%d stops were sent, want %d", got, n)
+		}
+		// The same once more, all of it anew, and the runners again after it.
+		if sent != whole+1 || counted != sent {
+			t.Errorf("%d stops: %d requests right before them, %d counted", n, sent, counted)
+		}
+		h.turn()
+		h.quiet(holdEvery)
+		if sent, counted := h.cost(h.follow); sent != 1 || counted != 1 || open() != n {
+			t.Errorf("%d of %d holds are not closed: %d requests a minute, %d counted", open(), n, sent, counted)
+		}
+	}
+}

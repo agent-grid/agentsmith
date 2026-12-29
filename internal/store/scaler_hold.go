@@ -5,18 +5,25 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
+	"strings"
 	"time"
 
+	"github.com/agent-grid/agentsmith/internal/routing"
 	"github.com/agent-grid/agentsmith/internal/scaler"
 )
 
 // The holds asked for before a stop (SPEC.md §3.10). The owner of a machine
 // puts them on and takes them off; here is what was asked for.
 
-// ScalerHold.Phase.
+// ScalerHold.Phase, as programs outside see it too. HoldSent is never stored:
+// it is a hold with a stop that may still turn the machine off, or that is over
+// and has not been answered with a release yet.
 const (
-	HoldWanted  = "hold"
-	HoldRelease = "release"
+	HoldWanted  = scaler.HoldWanted
+	HoldSent    = scaler.HoldSent
+	HoldRelease = scaler.HoldRelease
 	HoldClosed  = "closed"
 )
 
@@ -37,11 +44,11 @@ type ScalerHold struct {
 	ID        int64
 	MachineID string
 	Phase     string
+	PhaseAt   time.Time // when the phase began
 	Roster    []scaler.Listener
-	Since     time.Time
-	ActionID  int64 // the stop sent under it, 0 before
-	ReleaseAt time.Time
-	Reason    string
+	Since     time.Time // when it was asked for
+	ActionID  int64     // the stop sent under it, 0 before
+	Reason    string    // of its release
 }
 
 // AskHold writes down that the machine's runners are to be held, and which.
@@ -69,7 +76,7 @@ func (s *Store) AskHold(ctx context.Context, machine string, roster []scaler.Lis
 	if open > 0 {
 		return h, ErrHoldOpen
 	}
-	h = ScalerHold{MachineID: machine, Phase: HoldWanted, Roster: roster, Since: Time(Unix(now))}
+	h = ScalerHold{MachineID: machine, Phase: HoldWanted, PhaseAt: Time(Unix(now)), Roster: roster, Since: Time(Unix(now))}
 	res, err := tx.ExecContext(ctx, `INSERT INTO scaler_holds (machine_id, phase, roster, since) VALUES (?, ?, ?, ?)`, machine, h.Phase, raw, Unix(now))
 	if err != nil {
 		return h, err
@@ -80,9 +87,17 @@ func (s *Store) AskHold(ctx context.Context, machine string, roster []scaler.Lis
 	return h, tx.Commit()
 }
 
-// ScalerHolds are those not closed, oldest first.
+// ScalerHolds are all that are not closed, oldest first, as of one moment: one
+// statement is one transaction. One that can't be read is an error, never a
+// shorter list.
 func (s *Store) ScalerHolds(ctx context.Context) ([]ScalerHold, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT id, machine_id, phase, roster, since, action_id, release_at, reason FROM scaler_holds WHERE phase <> 'closed' ORDER BY id`)
+	rows, err := s.DB.QueryContext(ctx, `SELECT h.id, h.machine_id, h.roster, h.since, h.action_id, h.reason,
+		CASE WHEN r.id IS NOT NULL OR h.phase = 'hold' AND h.action_id <> 0 THEN 'stop_sent' ELSE h.phase END AS shown,
+		CASE WHEN r.id IS NOT NULL OR h.phase = 'hold' AND h.action_id <> 0 THEN COALESCE(r.sent_at, a.sent_at, h.since) WHEN h.phase = 'hold' THEN h.since ELSE h.release_at END
+		FROM scaler_holds h
+		LEFT JOIN scaler_stops r ON r.hold_id = h.id AND r.state = 'possibly_sent'
+		LEFT JOIN scaler_actions a ON a.id = h.action_id
+		WHERE h.phase <> 'closed' ORDER BY h.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -91,20 +106,20 @@ func (s *Store) ScalerHolds(ctx context.Context) ([]ScalerHold, error) {
 	for rows.Next() {
 		var h ScalerHold
 		var roster string
-		var since, release int64
-		if err := rows.Scan(&h.ID, &h.MachineID, &h.Phase, &roster, &since, &h.ActionID, &release, &h.Reason); err != nil {
+		var since, phaseAt int64
+		if err := rows.Scan(&h.ID, &h.MachineID, &roster, &since, &h.ActionID, &h.Reason, &h.Phase, &phaseAt); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(roster), &h.Roster); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("the runners of hold %d: %w", h.ID, err)
 		}
-		h.Since = Time(since)
-		if release != 0 {
-			h.ReleaseAt = Time(release)
-		}
+		h.Since, h.PhaseAt = Time(since), Time(phaseAt)
 		out = append(out, h)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // ReleaseHold asks for the runners back. Never while a stop sent under the hold
@@ -129,23 +144,117 @@ func (s *Store) ReleaseHold(ctx context.Context, id int64, now time.Time, reason
 	return nil // released already
 }
 
-// CloseHold: the runners take jobs again.
-func (s *Store) CloseHold(ctx context.Context, id int64, now time.Time) error {
-	return oneRow(s.DB.ExecContext(ctx, `UPDATE scaler_holds SET phase = 'closed', closed_at = ? WHERE id = ? AND phase = 'release'`, Unix(now), id))
+// CloseHold: the runners take jobs again, or are gone. reason replaces that of
+// the release, unless it is "".
+func (s *Store) CloseHold(ctx context.Context, id int64, now time.Time, reason string) error {
+	return oneRow(s.DB.ExecContext(ctx, `UPDATE scaler_holds SET phase = 'closed', closed_at = ?1, reason = COALESCE(NULLIF(?2, ''), reason) WHERE id = ?3 AND phase = 'release'`, Unix(now), reason, id))
+}
+
+// EndedHolds has, by machine, the last hold that was let go at since or later,
+// also when it is not closed yet. PhaseAt is when that was.
+func (s *Store) EndedHolds(ctx context.Context, since time.Time) (map[string]ScalerHold, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, machine_id, phase, since, release_at, action_id, reason FROM scaler_holds
+		WHERE phase IN ('release', 'closed') AND release_at >= ? ORDER BY id`, Unix(since))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]ScalerHold{}
+	for rows.Next() {
+		var h ScalerHold
+		var asked, let int64
+		if err := rows.Scan(&h.ID, &h.MachineID, &h.Phase, &asked, &let, &h.ActionID, &h.Reason); err != nil {
+			return nil, err
+		}
+		h.Since, h.PhaseAt = Time(asked), Time(let)
+		out[h.MachineID] = h
+	}
+	return out, rows.Err()
+}
+
+// HeldWork is a job for which a held machine must not be stopped.
+type HeldWork struct {
+	Repo  string
+	Given bool // to a held runner
+	Ended bool
+}
+
+// HeldWork looks through the stored jobs since h was asked for, for one that a
+// runner of h may still get, has or had, or that ended without any runner, as
+// one that GitHub gave up. Repo is "" when there is none. access is, by runner
+// id, which repositories may use an organization's runner: one that it leaves
+// out may serve every repository of its owner.
+func (s *Store) HeldWork(ctx context.Context, h ScalerHold, access []StopListener) (HeldWork, error) {
+	return heldWork(ctx, s.DB, h, access)
+}
+
+func heldWork(ctx context.Context, q queryer, h ScalerHold, access []StopListener) (w HeldWork, err error) {
+	// The first condition only lets SQLite use an index: no job is older.
+	rows, err := q.QueryContext(ctx, `SELECT repo, COALESCE(runner_id, 0), runner_name, labels_json, status = 'completed' FROM jobs
+		WHERE (created_at >= ?1 OR released_at >= ?1)
+		AND (status <> 'completed' AND synced_at >= ?2 OR status = 'completed' AND conclusion <> 'skipped' AND COALESCE(completed_at, synced_at) >= ?2)`,
+		Unix(h.Since.Add(-runnerWorkMax)), Unix(h.Since))
+	if err != nil {
+		return w, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name, raw string
+		var id int64
+		var labels []string
+		if err := rows.Scan(&w.Repo, &id, &name, &raw, &w.Ended); err != nil {
+			return w, err
+		}
+		if err := json.Unmarshal([]byte(raw), &labels); err != nil {
+			return w, err
+		}
+		for _, l := range h.Roster {
+			serves, org := routing.Scope(l.Scope, w.Repo)
+			known := false
+			for _, a := range access {
+				if org && a.ID == l.ID {
+					known = true
+					serves = serves || slices.ContainsFunc(a.Repos, func(r string) bool { return strings.EqualFold(r, w.Repo) })
+				}
+			}
+			c := ScalerCheck{Listeners: []StopListener{{ID: l.ID, Name: l.Name, Repos: []string{w.Repo}, Labels: append(slices.Clone(l.Labels), scaler.StopHoldLabel)}}}
+			if (serves || org && !known) && c.HoldsStop(w.Repo, id, name, labels) {
+				w.Given = id != 0 || name != ""
+				return w, nil
+			}
+		}
+	}
+	return HeldWork{}, rows.Err()
 }
 
 // holdForStop ties the stop to the hold it is sent under, in the transaction
-// that writes the stop. Without a hold of this machine that is still wanted and
-// was asked for in the last HoldSendFor, there is no stop, and never a second one.
-func holdForStop(ctx context.Context, tx *sql.Tx, hold int64, machine string, action int64, now time.Time) error {
-	res, err := tx.ExecContext(ctx, `UPDATE scaler_holds SET action_id = ?1 WHERE id = ?2 AND machine_id = ?3 AND phase = 'hold' AND since BETWEEN ?4 AND ?5 AND action_id = 0`,
-		action, hold, machine, Unix(now.Add(-HoldSendFor)), Unix(now))
+// that writes the stop. Without a hold of this machine that is still wanted, was
+// asked for in the last HoldSendFor and knows what every runner was there for,
+// there is no stop, and never a second one. Nor with work since (heldWork).
+func (c ScalerCheck) holdForStop(ctx context.Context, tx *sql.Tx, machine string, action int64, now time.Time) error {
+	var h ScalerHold
+	var roster string
+	var since int64
+	err := tx.QueryRowContext(ctx, `UPDATE scaler_holds SET action_id = ?1 WHERE id = ?2 AND machine_id = ?3 AND phase = 'hold' AND since BETWEEN ?4 AND ?5 AND action_id = 0 RETURNING roster, since`,
+		action, c.Hold, machine, Unix(now.Add(-HoldSendFor)), Unix(now)).Scan(&roster, &since)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNoHold
+	}
 	if err != nil {
 		return err
 	}
-	n, err := res.RowsAffected()
-	if err == nil && n != 1 {
-		err = ErrNoHold
+	if err := json.Unmarshal([]byte(roster), &h.Roster); err != nil {
+		return err
+	}
+	for _, l := range h.Roster {
+		if l.CantHold() != "" {
+			return ErrNoHold
+		}
+	}
+	h.Since = Time(since)
+	work, err := heldWork(ctx, tx, h, c.Listeners)
+	if err == nil && work.Repo != "" {
+		err = ErrScalerWork
 	}
 	return err
 }

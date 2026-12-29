@@ -93,6 +93,7 @@ type notDone struct {
 // is made on that. Otherwise nothing is read.
 func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, settings api.Settings, last scalerLast) (in scaler.Input, d scaler.Decision, not []notDone, detail string, err error) {
 	failed := map[string]bool{} // jobs GitHub could not say anything about
+	unasked := false            // nor was one asked for that had to be
 	again := func(p waitPicture) error {
 		if in, err = s.scalerInput(ctx, now, p, settings, last); err != nil {
 			return err
@@ -200,6 +201,7 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 				return true
 			}
 			if !s.mayAsk(ctx) {
+				unasked = true
 				return false
 			}
 			n++
@@ -286,6 +288,8 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 	if client == nil {
 		detail = notCheckedAgain
 	}
+	in.Incomplete = in.Incomplete || client == nil || unasked || len(failed) > 0 ||
+		slices.ContainsFunc(settings.Scaler.Machines, func(m api.ScalerMachine) bool { return oldLists(p, m.MachineID) })
 	return
 }
 

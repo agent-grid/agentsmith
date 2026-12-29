@@ -115,9 +115,12 @@ func waiting(t *testing.T) *liveFixture {
 
 // idling is a fixture whose machines are both idle for almost long enough:
 // 1 may be stopped in the next minute, 2 is held.
-func idling(t *testing.T) *liveFixture {
-	l := newLiveFixture(t)
-	l.hub(func() { l.labels[1] = append(slices.Clone(sizeS), "keep-off") })
+func idling(t *testing.T) *liveFixture { return idlingN(t, 2) }
+
+// idlingN has n machines. All but the last may be stopped.
+func idlingN(t *testing.T, n int) *liveFixture {
+	l := newLiveFixtureN(t, n)
+	l.hub(func() { l.labels[n-1] = append(slices.Clone(sizeS), "keep-off") })
 	l.live(false, false)
 	for range 9 {
 		l.minute()

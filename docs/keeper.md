@@ -121,7 +121,7 @@ A machine must not be left held, and labels must not come back while a stop is u
 5. `sudo agentsmith service uninstall keeper`. This removes the service only. The list, the secrets and the logs stay.
 6. See that something else moves the shutdown times on, or Azure turns the machines off at the time they have. Then pause the outside alarm.
 
-If a runner has only the hold label after that, don't set its labels by hand yet: first see at the dashboard that no hold is open for its machine, and in Azure that the machine is running or deallocated and has been for some minutes. A job that starts on a machine that is being stopped is lost.
+If a runner has only the hold label after that, don't set its labels by hand yet: first see at the dashboard that no hold is open for its machine, and in Azure that the machine is running or deallocated and has been for some minutes. A job that starts on a machine that is being stopped is lost. A hold of which the dashboard says "Waits until its job labels are back" is over and doesn't count: it closes only once they are back.
 
 ## Taking a machine out of the list
 
@@ -163,7 +163,7 @@ One line when something begins, one when it is over.
 | `no_decision` | the dashboard has decided nothing for 15 minutes | look at the dashboard: Azure will turn the machines off at the time they have. Until it decides again, move the time on by hand for those that must stay on ("Before you begin") |
 | `github_failed`, `not_read` | GitHub gave no complete list of runners | look at the App's rights and GitHub's status |
 | `roster_differs` | the runners of a machine are not those of the list | correct the list |
-| `labels_changed` | a runner has labels that are neither normal nor the hold label alone | set the normal ones by hand, but only when the dashboard has no hold open for the machine and Azure has said for some minutes that it is running or deallocated, as at the end of section 6. After the dashboard was restored from a backup its list of holds can be empty while a stop is still under way |
+| `labels_changed` | a runner has labels that are neither normal nor the hold label alone | set the normal ones by hand, but only when the dashboard has no hold open for the machine, or says "Waits until its job labels are back" about it, and Azure has said for some minutes that it is running or deallocated, as at the end of section 6. After the dashboard was restored from a backup its list of holds can be empty while a stop is still under way |
 | `default_label` | a runner has a label that can't be taken off | register it again without default labels |
 | `not_listed`, `still_held` | something is held that is not in the list | `agentsmith keeper check --online` names the hold or the runner; put its machine back into the list |
 | `held_alone` | a machine is held and no hold explains it | nothing at first: it is released after 20 minutes, when Azure said for at least a minute that it is running or deallocated. One that is stopped but not deallocated waits for ever: start or deallocate it. After 25 minutes the outside alarm hears nothing more, whatever changed in the list meanwhile |

@@ -321,7 +321,7 @@ func TestScalerRoomTransaction(t *testing.T) {
 			}
 			l.exec("DELETE FROM scaler_actions")
 			l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.MaxOn = 1 })
-			hold, err := l.held(ctx, l.id[0])
+			hold, err := l.heldID(ctx, l.id[0])
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
@@ -40,12 +41,12 @@ type scalerState struct {
 	base      context.Context // of the server's life, for actions
 	acting    map[string]bool // machines that a goroutine works on
 	refused   map[refusedKey]refusedTry
-	missing   map[int64]missingVM                          // by row: Azure says that it has no such VM
-	checking  func(locked bool)                            // for tests: before sendMu is taken, and right before the row is written
-	written   func()                                       // for tests: the row is written, and Azure is asked next
-	confirmed func()                                       // for tests: the password for a change of the costs was right
-	holdOf    func(context.Context, string) (int64, error) // openHold, but for tests
-	sendMu    sync.Mutex                                   // from the last check to the row, one at a time
+	missing   map[int64]missingVM                             // by row: Azure says that it has no such VM
+	checking  func(locked bool)                               // for tests: before sendMu is taken, and right before the row is written
+	written   func()                                          // for tests: the row is written, and Azure is asked next
+	confirmed func()                                          // for tests: the password for a change of the costs was right
+	holdOf    func(context.Context, string) (stopHold, error) // openHold, but for tests
+	sendMu    sync.Mutex                                      // from the last check to the row, one at a time
 	listsMu   sync.Mutex
 	lists     map[string]*sharedList // the last fresh read, by scope
 	listMax   time.Duration          // scalerSendAge, but for tests
@@ -59,6 +60,8 @@ type scalerState struct {
 	wake      chan struct{}          // the queue was read
 	guard     guardState
 	watch     guardWatch
+	decided   atomic.Int64 // when the last decision was made that had read all it needs, 0 for none
+	holds     holdState
 }
 
 func (s *Server) initScaler() {
@@ -69,6 +72,7 @@ func (s *Server) initScaler() {
 	s.scaler.jobReads = make(chan struct{}, 4)
 	s.scaler.listMax, s.scaler.every, s.scaler.readTime = scalerSendAge, scalerEvery, scalerReadTime
 	s.scaler.said, s.scaler.wake = map[int64]jobSaid{}, make(chan struct{}, 1)
+	s.scaler.holds.watch, s.scaler.holds.want, s.scaler.holds.refused = map[int64]*holdWatch{}, map[string]time.Time{}, map[string]holdRefused{}
 	s.mux.HandleFunc("GET /api/ui/scaler", s.requireSession(s.handleScaler))
 }
 
@@ -281,6 +285,12 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 		}
 		return err
 	}
+	if in.StopsHeld == "" && !in.Incomplete { // stops are held while the jobs are stale too
+		s.scaler.decided.Store(now.Unix())
+		if err := s.dropHolds(ctx, now, d); err != nil {
+			s.Log.Warn("holds that no stop needs could not be ended", "err", err)
+		}
+	}
 	if d.Stale != last.Stale {
 		s.Log.Info("scaler", "stale", d.Stale)
 	}
@@ -413,6 +423,10 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 		in.Returned = map[int64]bool{}
 	}
 	maps.Copy(in.Returned, last.Returned)
+	held, err := s.heldLabels(ctx, p)
+	if err != nil {
+		return in, err
+	}
 	needs := map[string]need{}
 	ambiguous := map[string]bool{}
 	add := func(n need) string {
@@ -477,7 +491,7 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 			return in, err
 		}
 		s.Log.Warn("could not read what jobs asked for: no machine is stopped", "err", err)
-		in.HistoryUnknown = true
+		in.HistoryUnknown, in.Incomplete = true, true
 	}
 	for _, a := range history {
 		if !routing.Hosted(a.Labels) {
@@ -495,7 +509,7 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 	if readErr != nil && !errors.Is(readErr, store.ErrHandsOffRead) {
 		return in, readErr
 	}
-	in.HandsOffVersion = owner.Version
+	in.HandsOffVersion, in.Incomplete = owner.Version, in.Incomplete || readErr != nil
 	longest := in.Settings.Idle
 	for _, rule := range owner.Machines {
 		longest = max(longest, second(rule.IdleS))
@@ -548,7 +562,7 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 	runners := map[string][]routing.Runner{} // machine id → runners, as its Slots
 	for _, rm := range p.machines {
 		m, pending := f.machine(rm, listed[rm.row.ID]).After(in.Known[rm.row.ID])
-		m.WakeLabels = wake[m.ID]
+		m.WakeLabels, m.Leaving = wake[m.ID], held[m.ID]
 		if m.Listed && in.Settings.Starts && len(in.Demand) > 0 {
 			m.RoomUnknown = roomUncertain || !roomRoutes(now, rm, in.Demand, needs, ambiguous)
 			m.RoomServes = roomServes(now, rm, in.Demand, needs, ambiguous)
@@ -639,7 +653,7 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 		for j := range m.Slots {
 			m.Slots[j].Kind = newNeed("", runners[m.ID][j].Labels).String()
 			m.Slots[j].Serves, m.Slots[j].Near = map[string]bool{}, map[string]bool{}
-			if m.Slots[j].Disabled {
+			if m.Slots[j].Disabled || onlyStopHold(runners[m.ID][j].Labels) {
 				continue // still in the roster and every stop check, but cannot take work
 			}
 			for k, n := range needs {
@@ -666,6 +680,7 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 			return in, err
 		}
 		s.Log.Warn("could not read what the machines cost today: none is started", "err", err)
+		in.Incomplete = true
 	}
 	// Never invent an on event from a failed request. While its power is
 	// uncertain use the existing full-day bound for missing charge data.
@@ -1044,6 +1059,10 @@ func (s *Server) scalerStatus(ctx context.Context) (api.ScalerStatus, error) {
 	if err != nil {
 		return out, err
 	}
+	holds, err := s.holdStatus(ctx, now)
+	if err != nil {
+		return out, err
+	}
 	for _, m := range last.Machines {
 		if (ownerErr != nil || last.HandsOffVersion != owner.Version) && (m.State == scaler.StateWouldStop || m.State == scaler.StateWouldStart) {
 			m.State = scaler.StatePowerOdd
@@ -1053,6 +1072,7 @@ func (s *Server) scalerStatus(ctx context.Context) (api.ScalerStatus, error) {
 			continue // left the list since
 		}
 		m.Name, m.Region, m.OS = names[m.MachineID], set.Machines[i].Region, set.Machines[i].OS
+		m.Hold = holds[m.MachineID]
 		m.USDPerHour = nil // show the current price, even if removed since the decision
 		if usd, ok := prices.ComputeUSDPerHour(m.Name); ok {
 			m.USDPerHour = &usd

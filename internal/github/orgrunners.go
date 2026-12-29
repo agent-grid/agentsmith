@@ -10,19 +10,26 @@ import (
 
 // The organization calls of on-demand runners (SPEC.md §3.8 "Runner
 // registration"). A field whose absence must not read as a safe value is a
-// pointer: nil is "GitHub did not say". None of these reads uses the ETag
-// cache.
+// pointer: nil is "GitHub did not say". Of these reads only those of the runner
+// groups use the ETag cache, with a client that has one. That of on-demand
+// runners has none.
 
 // OrgRunner is a runner as the organization's endpoints report it.
 type OrgRunner struct {
-	ID     int64   `json:"id"`
-	Name   string  `json:"name"`
-	Status *string `json:"status"`
-	Busy   *bool   `json:"busy"`
-	Labels []struct {
+	ID      int64   `json:"id"`
+	Name    string  `json:"name"`
+	Status  *string `json:"status"`
+	Busy    *bool   `json:"busy"`
+	GroupID int64   `json:"runner_group_id"` // 0: GitHub did not say
+	Labels  []struct {
 		Name string `json:"name"`
+		Type string `json:"type"` // OwnLabel, custom, or "" when GitHub did not say
 	} `json:"labels"`
 }
+
+// OwnLabel is the type of a label that GitHub gave the runner itself: nobody can
+// take it off.
+const OwnLabel = "read-only"
 
 // OrgRunnerGroup is a runner group with the fields that say who can use it.
 type OrgRunnerGroup struct {
@@ -103,7 +110,7 @@ func (c *Client) OrgRunnerGroups(ctx context.Context, org string) ([]OrgRunnerGr
 	if u == nil {
 		return nil, ErrDecode
 	}
-	return readPages(ctx, c, u, false, func(body struct {
+	return readPages(ctx, c, u, true, func(body struct {
 		Items []OrgRunnerGroup `json:"runner_groups"`
 		Total *int             `json:"total_count"`
 	}) ([]OrgRunnerGroup, *int) {
@@ -118,7 +125,7 @@ func (c *Client) RunnerGroupRepos(ctx context.Context, org string, id int64) ([]
 	if u == nil || id <= 0 {
 		return nil, ErrDecode
 	}
-	repos, err := readPages(ctx, c, u, false, func(body struct {
+	repos, err := readPages(ctx, c, u, true, func(body struct {
 		Items []Repo `json:"repositories"`
 		Total *int   `json:"total_count"`
 	}) ([]Repo, *int) {

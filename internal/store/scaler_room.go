@@ -34,7 +34,7 @@ func roomVersion(ctx context.Context, q queryer) (v RoomVersion, err error) {
 }
 
 func (c ScalerCheck) beforeStop(ctx context.Context, tx queryer, a *api.ScalerAction, now time.Time, idle int) error {
-	if len(a.Demand) == 0 && c.WakeLabels == nil && c.Room == (RoomVersion{}) {
+	if len(a.Demand) == 0 && c.WakeLabels == nil && c.Room == (RoomVersion{}) && len(c.Listeners) == 0 {
 		return nil
 	}
 	if err := c.recheckStop(ctx, tx, a.MachineID, now, idle); err != nil {

@@ -28,6 +28,7 @@ flowchart LR
 | `job_demand` | CPU, memory and disk that jobs use per label set and per job name, to size runners (Linux runners with their own systemd unit) |
 | `recent_failures`, `flaky_jobs` | What failed, whether a re-run passed, which jobs flip on the same commit, and on which machines |
 | `burst_status` | On-demand cloud VMs: which exist, whether new ones are paused, why none can start, and what the last 24 hours cost by estimate |
+| `scaler_holds` | Machines whose runners take no new jobs because the scaler wants to stop them, with the labels each runner gets back. For the program that changes those labels: the list is complete, or the call fails |
 | `version_drift` | Which agents are behind the dashboard |
 
 **To stop idle machines,** use `idle` of `list_machines`: `since` and `reported_at`, or `unknown` with a reason. Never stop a machine whose `idle` is missing or unknown, also for a reason you don't know, or whose `reported_at` is over 30 seconds before `as_of`. Check for work again right before you stop it: a job that takes only a few seconds can go unseen. After you update the dashboard to the first version with `idle`, check once that every machine has all its runners: one that went missing before that is not known to it.

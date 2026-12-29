@@ -117,7 +117,7 @@ const REASON = {
   last_on: 'the last one on for its jobs',
   // The server's last check before it sends (internal/server/scaler_act.go).
   switched_off: 'switched off',
-  no_hold: 'nobody holds new jobs back from it',
+  no_hold: 'waits until its runners can get no new jobs',
   azure_unreadable: 'Azure can\'t be read',
   tag_missing: 'the machine lacks the tag in Azure',
   power_changed: 'its power state changed meanwhile',
@@ -140,6 +140,66 @@ export const reasonWords = code => REASON[code] || code;
 // That of guard_unreadable is Azure's code.
 const DETAIL = { queue_not_read: detail => detail, guard_unreadable: detail => ERROR[detail] || detail };
 const reasonWith = (code, detail) => reasonWords(code) + (DETAIL[code] && detail ? `: ${DETAIL[code](detail)}` : '');
+
+// HOLD is what keeps a machine from its stop, or why it was let go, for the end
+// of a sentence (internal/server/stop_hold_judge.go). d: the runner or the
+// repository it is about, '' when that is not known.
+const runner = d => (d ? `runner ${d}` : 'a runner'), where = d => (d ? ` in ${d}` : '');
+const HOLD = {
+  labels_on: d => `labels other than stop-hold on ${runner(d)}`,
+  no_label: d => `no label at all on ${runner(d)}, which GitHub refuses; it needs stop-hold`,
+  labels_unknown: d => `GitHub does not say which labels ${runner(d)} has`,
+  read_failed: d => `GitHub could not be read whole${d ? ` for ${d.replace(/:\d+$/, '')}` : ''}`, // an organization's runner group has its number
+  too_much_to_read: () => 'there is too much to read at GitHub at once',
+  read_gap: () => 'GitHub was not read for over 90 seconds',
+  clock_back: () => 'the server\'s clock was set back',
+  server_restarted: () => 'the server was restarted',
+  repos_changed: () => 'other repositories may use its runners now',
+  job_unclear: d => `GitHub does not say what became of a job${where(d)}`,
+  run_without_jobs: d => `a run${where(d)} just began and shows no jobs yet`,
+  agent_unclear: () => 'its agent does not show every runner idle',
+  job_waits: d => `a job${where(d)} needs this machine`,
+  approval_waits: d => `a job${where(d)} that this machine could run waits for approval; approve or reject it`,
+  job_ended: d => `a job${where(d)} that this machine could have run ended without a runner`,
+  run_deleted: d => `a run${where(d)} was deleted, so nobody can say which jobs it had`,
+  runner_busy: d => (d.includes('/') ? `one of its runners has or had a job${where(d)}` : `${runner(d)} has or had a job`),
+  runner_changed: d => `${runner(d)} is gone, new or registered again`,
+  runner_unknown: d => (d ? `runner ${d} was not found at GitHub` : 'its agent reports no runner'),
+  own_labels: d => `${runner(d)} has GitHub's own labels, which can't be taken off; register it again without them`,
+  group_open: d => `its runner group${d ? ` ${d}` : ''} is not limited to selected repositories, so a job can come from any`,
+  group_unknown: d => `it is not known in which runner group ${runner(d)} is`,
+  repo_not_watched: d => `its runners may get jobs from ${d || 'a repository'}, which AgentSmith does not watch`,
+  no_job_labels: d => `${runner(d)} has no job labels, so nobody can tell which jobs need it`,
+  held_already: d => `${runner(d)} already has the label stop-hold, so its job labels are not known`,
+  queue_interval: () => 'waiting jobs are read less often than every 90 seconds',
+  too_long: d => `15 minutes passed${d ? `; last reason: ${holdReason(d)}` : ''}`,
+  switched_off: () => 'stops were switched off, or it left the list',
+  not_wanted: d => `it is not due any more${d ? ` (${reasonWords(d)})` : ''}`,
+  stopped: () => 'the stop is over',
+};
+export const holdReason = (code, d = '') => (HOLD[code] ? HOLD[code](d) : reasonWords(code));
+
+// holdWords is what a machine waits for before its stop, or why it was not
+// stopped; '' when there is nothing to say. x: ScalerHold.
+export function holdWords(x) {
+  const why = x.why ? holdReason(x.why, x.detail) : '', again = x.again ? holdReason(x.again, x.again_detail) : '';
+  const say = (...parts) => parts.filter(Boolean).map(p => `${p[0].toUpperCase()}${p.slice(1)}.`).join(' ');
+  if (x.phase === 'hold' && x.off_at) {
+    const all = x.wait_s / 60, gone = Math.min(Math.floor((x.off_s || 0) / 60), all);
+    return say(`labels off since ${clockOrStamp(x.off_at)}, ${gone} of ${all} minutes`, why && `no stop yet: ${why}`, again && `the wait began again: ${again}`);
+  }
+  if (x.phase === 'hold') {
+    const why1 = x.why === 'labels_on' && !x.detail ? '' : why; // just asked for: of course they are on
+    return say(`waits until its job labels are off${again && again === why ? ' again' : ''}${why1 && `: ${why1}`}`, again !== why && again && `the wait began again: ${again}`);
+  }
+  if (x.phase === 'stop_sent') return say(`the stop was sent at ${clockOrStamp(x.since)}`);
+  const gone = x.gone || [], over = x.why === 'stopped';
+  if (x.phase === 'closed' && over && !gone.length) return '';
+  return say(over ? why : `not stopped: ${why || 'no reason recorded'}`,
+    x.phase === 'release' && 'waits until its job labels are back',
+    x.phase === 'closed' && !over && `left alone until ${clockOrStamp(x.until)}`,
+    gone.length && `${gone.length > 1 ? 'runners' : 'runner'} ${gone.join(', ')} ${gone.length > 1 ? 'are' : 'is'} no longer registered at GitHub`);
+}
 
 // How a row ended, when that says it all.
 const ENDED = { on: 'Came on', done: 'Done', off: 'Went off', gone: 'The VM no longer exists' };
@@ -209,7 +269,7 @@ function details(set, st, limit, names, since, age) {
   ].filter(Boolean);
   const machines = known && st.machines.length ? ui.table([
     { label: 'Machine', cell: m => m.name },
-    { label: 'State', cell: m => MACHINE_STATE[m.state] || m.state },
+    { label: 'State', cell: m => (m.hold && m.hold.phase === 'hold' ? 'Waiting to stop' : MACHINE_STATE[m.state] || m.state) },
     { label: 'Idle', num: true, cell: m => (m.idle_s ? fmtDur(m.idle_s) : na()) },
     { label: '$ an hour', num: true, cell: m => (typeof m.usd_per_hour === 'number' ? usd(m.usd_per_hour) : na()) },
   ], st.machines, { rowKey: m => `scaler-machine:${m.machine_id}`, cls: 'burst-vms' })
@@ -224,12 +284,17 @@ function details(set, st, limit, names, since, age) {
     { label: 'Confirmed', num: true, cell: a => time(a.confirmed_at) },
     { label: 'Result', cell: actionResult },
   ], st.actions.slice(0, 10), { rowKey: a => `scaler-action:${a.id}`, cls: 'burst-vms scaler-actions' }) : h('p', { class: 'small muted' }, st ? 'None yet.' : 'Not known.');
-  const held = known && Array.isArray(st.refusals) ? st.refusals.slice(0, 10) : [];
+  const holds = known ? st.machines.filter(m => m.hold).map(m => ({ id: m.machine_id, name: m.name, words: holdWords(m.hold) })).filter(x => x.words) : [];
+  // What a machine waits for says more than that it has no hold.
+  const held = known && Array.isArray(st.refusals) ? st.refusals.filter(r => r.reason !== 'no_hold' || !holds.some(x => x.id === r.machine_id)).slice(0, 10) : [];
   const hold = set.hold_labels.length ? h('span', { class: 'cap-labels' }, set.hold_labels.map(l => h('span', { class: 'chip' }, l))) : h('span', { class: 'small muted' }, 'None.');
   // stat-sub lays the figures out in a row; ca-list is what lets a table stack
   // in a narrow card (settings.css).
   const stack = t => (t.classList.contains('table-wrap') ? h('div', { class: 'ca-list' }, t) : t);
   return [age ? h('p', { class: 'small', 'data-scope': 'scaler-age' }, age) : null, numbers ? h('div', { class: 'stat-sub' }, numbers) : null, notes.length ? h('ul', { class: 'small', 'data-scope': 'scaler-notes' }, notes.map(t => h('li', null, t))) : null, h('h3', null, 'Machines'), stack(machines),
+    holds.length ? h('h3', null, 'Before a stop') : null,
+    holds.length ? h('p', { class: 'small muted' }, 'A machine is stopped only after its runners could get no new job for some minutes. The program that manages the runners takes their job labels off at GitHub for that, and puts them back afterwards. AgentSmith only checks.') : null,
+    holds.length ? h('ul', { class: 'small', 'data-scope': 'scaler-holds' }, holds.map(x => h('li', null, `${x.name}: ${x.words}`))) : null,
     h('h3', null, 'Hold labels'), h('p', { class: 'small' }, hold, ' ', h('span', { class: 'muted' }, 'A machine whose runner has one of these labels is left alone.')),
     held.length ? h('h3', null, 'Not done now') : null,
     held.length ? h('ul', { class: 'small', 'data-scope': 'scaler-refusals' }, held.map(r => h('li', null, `${r.action === 'stop' ? 'Stop' : 'Start'}${names[r.machine_id] ? ` of ${names[r.machine_id]}` : ''}: ${reasonWith(r.reason, r.detail)}`))) : null,

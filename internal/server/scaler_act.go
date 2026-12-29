@@ -62,7 +62,7 @@ const refusedTurnedOff = "turned_off"
 
 // refusedOnce are not about the machine or can be over at once: the next
 // decision tries again.
-var refusedOnce = []string{refusedJobGone, refusedGitHub, refusedInternal, scaler.Stale, scaler.QueueNotRead, scaler.NotIdle, scaler.WorkWaits, scaler.HandsOff}
+var refusedOnce = []string{refusedJobGone, refusedGitHub, refusedInternal, refusedNoHold, scaler.Stale, scaler.QueueNotRead, scaler.NotIdle, scaler.WorkWaits, scaler.HandsOff}
 
 func (s *Server) startScaler(ctx context.Context) {
 	s.scaler.actMu.Lock()
@@ -81,6 +81,7 @@ func (s *Server) startScaler(ctx context.Context) {
 	}
 	s.goBackground(func() { s.decideLoop(ctx) })
 	s.goBackground(func() { s.guardLoop(ctx) })
+	s.goBackground(func() { s.holdLoop(ctx) })
 	s.goBackground(func() {
 		tick := time.NewTicker(scalerTick)
 		defer tick.Stop()
@@ -426,11 +427,11 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 	}
 	row.AzureID = vmID
 
-	hold := int64(0)
+	var hold stopHold
 	if stop {
 		if hold, err = s.scaler.holdOf(ctx, row.MachineID); err != nil {
 			return broken(err)
-		} else if hold == 0 {
+		} else if hold.id == 0 && !hold.ask {
 			return no(refusedNoHold, "")
 		}
 	}
@@ -469,6 +470,9 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 		return no(refusedLogin, "")
 	case !ok:
 		return no(refusedGitHub, "")
+	case stop && hold.id == 0: // nothing else speaks against the stop
+		s.wantHold(row.MachineID)
+		return no(refusedNoHold, "")
 	}
 	keep := 0
 	if restricted {
@@ -506,7 +510,7 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 	}
 	for range 3 {
 		if stop {
-			why, again, err := s.sendStop(ctx, power, row, hold, vm.Size, look)
+			why, again, err := s.sendStop(ctx, power, row, hold.id, vm.Size, look)
 			switch {
 			case err != nil:
 				return broken(err)
@@ -596,12 +600,19 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 // sendChecked reads GitHub's runners now, checks with them, and writes the row.
 // The row is the promise that Azure is asked next, so that after a restart it
 // is looked up and never sent blindly.
-func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *api.ScalerAction, requires string, jobID, hold int64, decided time.Time, original api.ScalerSettings, restrictedStop bool) (sent bool, readAt time.Time, why scaler.Refusal, err error) {
+func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *api.ScalerAction, requires string, jobID int64, hold stopHold, decided time.Time, original api.ScalerSettings, restrictedStop bool) (sent bool, readAt time.Time, why scaler.Refusal, err error) {
 	room := roomStop(row)
-	check := store.ScalerCheck{Hold: hold, GuardLeadS: original.GuardLeadS}
+	check := store.ScalerCheck{Hold: hold.id, GuardLeadS: original.GuardLeadS}
 	var jobs stopJobs
 	var fresh map[string][]runnerNow
-	var listAt time.Time
+	var listAt, heldAt time.Time
+	var held *holdRead
+	if row.Action == "stop" {
+		// The longest read comes first, and the runner lists strictly last.
+		if heldAt, held, err = hold.look(ctx, client); err != nil {
+			return false, heldAt, why, err
+		}
+	}
 	if restrictedStop || room {
 		// Start the clock before the first job read. Even a shared runner
 		// listing must be newer than the last jobs response.
@@ -634,9 +645,12 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 			fresh, listAt, err = s.runnersNow(bounded, client, row.MachineID, s.Now(), true)
 		}
 	} else {
-		checked := slices.ContainsFunc(original.Machines, func(m api.ScalerMachine) bool {
+		checked := row.Action == "stop" || slices.ContainsFunc(original.Machines, func(m api.ScalerMachine) bool {
 			return m.MachineID == row.MachineID && m.LinuxWakeLabels != nil
 		})
+		if held != nil { // not the list that the look itself began with
+			decided = held.ended
+		}
 		fresh, readAt, err = s.runnersNow(ctx, client, row.MachineID, decided, checked)
 		listAt = readAt
 	}
@@ -654,6 +668,10 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 		if check.Room, err = s.Store.RoomVersion(ctx); err != nil {
 			return false, readAt, why, err
 		}
+	}
+	// The jobs are allowed holdLastRead, all that comes after them scalerSendAge.
+	if at := heldAt.Add(holdLastRead - scalerSendAge); row.Action == "stop" && at.Before(readAt) {
+		readAt = at
 	}
 	lock := func() {
 		if s.scaler.checking != nil {
@@ -730,6 +748,9 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 		if reason := jobs.check(row.MachineID, p, fresh, &check, room); reason != "" {
 			return false, readAt, scaler.Refusal{Reason: reason}, nil
 		}
+	}
+	if row.Action == "stop" && !hold.check(ctx, held, p, fresh, &check) {
+		return false, readAt, scaler.Refusal{Reason: refusedNoHold}, nil
 	}
 	now := s.Now()
 	if age := now.Sub(readAt); age < 0 || age > scalerSendAge {
@@ -824,6 +845,8 @@ type runnerNow struct {
 	name         string
 	online, busy bool
 	labels       []string
+	own          bool  // GitHub gave it labels itself, which nobody can take off
+	group        int64 // its runner group, 0 when the list does not say
 }
 
 // sharedList is one read of GitHub's runners of a scope, for every machine that
@@ -941,9 +964,13 @@ func listRunners(ctx context.Context, client *github.Client, scope string) ([]ru
 		if r.Status == nil || r.Busy == nil || *r.Status != "online" && *r.Status != "offline" {
 			return nil, errors.New("GitHub did not say whether a runner is online or busy")
 		}
-		n := runnerNow{id: r.ID, name: r.Name, online: *r.Status == "online", busy: *r.Busy}
+		n := runnerNow{id: r.ID, name: r.Name, online: *r.Status == "online", busy: *r.Busy, group: r.GroupID}
+		if r.Labels != nil { // GitHub gave them, none included
+			n.labels = []string{}
+		}
 		for _, l := range r.Labels {
 			n.labels = append(n.labels, l.Name)
+			n.own = n.own || l.Type == github.OwnLabel
 		}
 		list = append(list, n)
 	}

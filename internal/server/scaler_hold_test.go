@@ -4,7 +4,6 @@ package server
 
 import (
 	"context"
-	"slices"
 	"testing"
 	"time"
 
@@ -13,62 +12,87 @@ import (
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
-// Without a hold on new jobs of that machine Azure is not asked to stop it. A
-// hold of another machine, a released one and one from too long ago are none.
-func TestScalerStopNeedsHold(t *testing.T) {
-	l := idling(t)
-	st := l.e.st
-	l.e.srv.scaler.holdOf = l.e.srv.openHold
-	roster := []scaler.Listener{{Scope: "acme", ID: 101, Name: "build"}}
-	refused := func(when string) {
-		t.Helper()
-		l.minute()
-		if calls := l.az.calls(); len(calls) != 0 {
-			t.Fatalf("%s: %q was sent", when, calls)
-		}
-		if !slices.ContainsFunc(l.read().Refusals, func(r api.ScalerRefusal) bool {
-			return r.MachineID == l.id[0] && r.Action == "stop" && r.Reason == refusedNoHold
-		}) {
-			t.Fatalf("%s: refusals %+v", when, l.read().Refusals)
-		}
+// Only the machine's own hold whose wait is over lets it be stopped. Without any,
+// one may be asked for, but not again shortly after one ended or was refused.
+func TestOpenHold(t *testing.T) {
+	const none, ask, open = "no stop", "ask for one", "stop"
+	for name, c := range map[string]struct {
+		with func(l *liveFixture, now time.Time)
+		want string
+	}{
+		"no hold":            {func(*liveFixture, time.Time) {}, ask},
+		"of another machine": {func(l *liveFixture, now time.Time) { l.proven(l.ask(1), now) }, ask},
+		"proven":             {func(l *liveFixture, now time.Time) { l.proven(l.ask(0), now) }, open},
+		"nobody watched it":  {func(l *liveFixture, _ time.Time) { l.ask(0) }, none},
+		"the wait is not over": {func(l *liveFixture, now time.Time) {
+			l.proven(l.ask(0), now).off = now.Add(time.Second - scaler.StopHoldWait)
+		}, none},
+		"the labels are on": {func(l *liveFixture, now time.Time) { l.proven(l.ask(0), now).off = time.Time{} }, none},
+		"the last read is old": {func(l *liveFixture, now time.Time) {
+			l.proven(l.ask(0), now).last = now.Add(-time.Second - store.QueueStaleAfter)
+		}, none},
+		"and just not old": {func(l *liveFixture, now time.Time) { l.proven(l.ask(0), now).last = now.Add(-store.QueueStaleAfter) }, open},
+		"a run has no jobs yet": {func(l *liveFixture, now time.Time) {
+			l.proven(l.ask(0), now).block = holdWhy{holdRunNoJobs, "acme/web"}
+		}, none},
+		"let go": {func(l *liveFixture, now time.Time) {
+			id := l.ask(0)
+			l.proven(id, now)
+			l.letGo(id, now)
+		}, none},
+		"over for 14 minutes": {func(l *liveFixture, now time.Time) { l.over(l.ask(0), now.Add(time.Second-holdPause)) }, none},
+		"over for 15 minutes": {func(l *liveFixture, now time.Time) { l.over(l.ask(0), now.Add(-time.Second-holdPause)) }, ask},
+		"refused just now": {func(l *liveFixture, now time.Time) {
+			l.e.srv.scaler.holds.refused[l.id[0]] = holdRefused{at: now.Add(time.Second - refusedPause)}
+		}, none},
+		"refused a while ago": {func(l *liveFixture, now time.Time) {
+			l.e.srv.scaler.holds.refused[l.id[0]] = holdRefused{at: now.Add(-refusedPause)}
+		}, ask},
+		"the agent is silent": {func(l *liveFixture, now time.Time) {
+			l.proven(l.ask(0), now)
+			l.exec(`UPDATE machines SET last_seen_at = last_seen_at - 120`)
+		}, none},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := idling(t)
+			now := l.e.now()
+			c.with(l, now)
+			got, err := l.e.srv.openHold(t.Context(), l.id[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			is := none
+			if got.id != 0 {
+				is = open
+			} else if got.ask {
+				is = ask
+			}
+			if is != c.want {
+				t.Errorf("%s, want %s", is, c.want)
+			}
+		})
 	}
-	ask := func(i int, at time.Time) store.ScalerHold {
-		t.Helper()
-		h, err := st.AskHold(t.Context(), l.id[i], roster, at)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return h
+}
+
+// proven makes the wait of the hold just over at now.
+func (l *liveFixture) proven(id int64, now time.Time) *holdWatch {
+	w := &holdWatch{off: now.Add(-scaler.StopHoldWait - holdScanLag - time.Minute), last: now, gone: map[string]time.Time{}}
+	l.e.srv.scaler.holds.watch[id] = w
+	return w
+}
+
+func (l *liveFixture) letGo(id int64, at time.Time) {
+	l.t.Helper()
+	if err := l.e.st.ReleaseHold(l.t.Context(), id, at, "test"); err != nil {
+		l.t.Fatal(err)
 	}
-	for range 4 { // the first stop is decided, refused, and tried again after a pause
-		l.minute()
-	}
-	refused("no hold")
-	ask(1, l.e.srv.Now())
-	for range 3 {
-		refused("another machine's hold")
-	}
-	old := ask(0, l.e.srv.Now().Add(-store.HoldSendFor))
-	for range 3 {
-		refused("an old hold")
-	}
-	if err := st.ReleaseHold(t.Context(), old.ID, l.e.srv.Now(), "old"); err != nil {
-		t.Fatal(err)
-	}
-	for range 3 {
-		refused("a released hold")
-	}
-	if err := st.CloseHold(t.Context(), old.ID, l.e.srv.Now()); err != nil {
-		t.Fatal(err)
-	}
-	h := ask(0, l.e.srv.Now())
-	l.untilSent("deallocate 1")
-	holds, err := st.ScalerHolds(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if i := slices.IndexFunc(holds, func(x store.ScalerHold) bool { return x.ID == h.ID }); i < 0 || holds[i].ActionID == 0 {
-		t.Fatalf("the stop is not tied to its hold: %+v", holds)
+}
+
+func (l *liveFixture) over(id int64, at time.Time) {
+	l.t.Helper()
+	l.letGo(id, at)
+	if err := l.e.st.CloseHold(l.t.Context(), id, at, ""); err != nil {
+		l.t.Fatal(err)
 	}
 }
 
@@ -78,7 +102,7 @@ func TestScalerStopFollowedWithoutHold(t *testing.T) {
 	l := idling(t)
 	l.az.quiet = true
 	l.untilSent("deallocate 1")
-	l.e.srv.scaler.holdOf = func(context.Context, string) (int64, error) { return 0, nil }
+	l.e.srv.scaler.holdOf = func(context.Context, string) (stopHold, error) { return stopHold{}, nil }
 	for range 3 {
 		l.minute()
 		l.wantSent("deallocate 1")

@@ -126,8 +126,12 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 			rows = append(rows, a)
 		}
 	}
+	holds, err := s.Store.ScalerHolds(ctx)
+	if err != nil {
+		return nil, err
+	}
 	live := scalerLive(set)
-	if !live && set.GuardLeadS == 0 && len(set.Machines) == 0 && !slices.ContainsFunc(rows, func(a api.ScalerAction) bool { return a.Kind == api.ScalerAuto }) {
+	if !live && set.GuardLeadS == 0 && len(set.Machines) == 0 && len(holds) == 0 && !slices.ContainsFunc(rows, func(a api.ScalerAction) bool { return a.Kind == api.ScalerAuto }) {
 		return nil, nil
 	}
 	machines, err := s.Store.ListMachines(ctx)
@@ -144,6 +148,9 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 	}
 	for _, m := range set.Machines {
 		ids = append(ids, m.MachineID)
+	}
+	for _, h := range holds {
+		ids = append(ids, h.MachineID)
 	}
 	removed, err := s.removedMachines(ctx, names, ids)
 	if err != nil {
@@ -284,6 +291,11 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 		}
 	}
 	action = 0
+	for _, h := range holds {
+		if late := now.Sub(h.PhaseAt); h.Phase == store.HoldRelease && late >= holdBackLate {
+			add("labels_not_back", mcp.SeverityWarning, h.MachineID, &h.PhaseAt, "The hold on %s ended %s ago, but GitHub still doesn't show its runners' job labels. It takes no jobs without them. Check the program that changes the labels, or set them at GitHub.", name(h.MachineID), humanDur(late))
+		}
+	}
 	guard, err := s.guardAlerts(ctx, set, now, name)
 	if err != nil {
 		return nil, err

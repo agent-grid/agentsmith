@@ -14,19 +14,44 @@ import (
 // last, for a run in progress that is queued again because its next job waits.
 var ListsBeforeStop = []string{"queued", "in_progress", "queued"}
 
-// RunsBeforeStop reads active runs without the polling cache. Of a run in more
-// than one list the newest state counts (Run.Replaces).
-// A partial listing is never evidence that the runner can be switched off.
+// RunsBeforeStop reads active runs without the polling cache.
 func (c *Client) RunsBeforeStop(ctx context.Context, repo string) ([]Run, error) {
+	return c.runLists(ctx, repo, ListsBeforeStop, "", false)
+}
+
+// ListsForHold are the lists by status of one RunsForHold: every state in which
+// a run can still give a job to a runner, and the queue first and last as in
+// ListsBeforeStop. A run that moves backwards meanwhile, as to its next
+// approval, can be in none of them.
+var ListsForHold = append([]string{"waiting", "pending", "requested"}, ListsBeforeStop...)
+
+// RunsForHold reads the runs that are open, and those created between from and
+// to whatever became of them. What did not change since the last read costs
+// nothing (Client.ETags).
+func (c *Client) RunsForHold(ctx context.Context, repo string, from, to time.Time) ([]Run, error) {
+	return c.runLists(ctx, repo, ListsForHold, from.UTC().Format(time.RFC3339)+".."+to.UTC().Format(time.RFC3339), true)
+}
+
+// runLists reads repo's runs by status, and then by when they were created. Of a
+// run in more than one list the newest state counts (Run.Replaces). A partial
+// listing is never evidence that the runner can be switched off.
+func (c *Client) runLists(ctx context.Context, repo string, status []string, created string, cached bool) ([]Run, error) {
+	var lists []string
+	for _, s := range status {
+		lists = append(lists, "per_page=100&status="+s)
+	}
+	if created != "" {
+		lists = append(lists, "per_page=100&created="+url.QueryEscape(created))
+	}
 	var runs []Run
 	at := map[int64]int{}
-	for _, status := range ListsBeforeStop {
+	for _, list := range lists {
 		u := c.endpoint(repo, "/actions/runs")
 		if u == nil {
 			return nil, ErrPagination
 		}
-		u.RawQuery = "per_page=100&status=" + status
-		rs, err := readPages(ctx, c, u, false, func(b struct {
+		u.RawQuery = list
+		rs, err := readPages(ctx, c, u, cached, func(b struct {
 			Runs  []Run `json:"workflow_runs"`
 			Total *int  `json:"total_count"`
 		}) ([]Run, *int) {
@@ -52,12 +77,21 @@ func (c *Client) RunsBeforeStop(ctx context.Context, repo string) ([]Run, error)
 // JobsBeforeStop accepts an empty listing only with an explicit zero
 // count and an empty array. A missing field fails the whole read.
 func (c *Client) JobsBeforeStop(ctx context.Context, repo string, id int64) ([]Job, error) {
+	return c.runJobs(ctx, repo, id, "latest", false)
+}
+
+// EveryJob is JobsBeforeStop with the jobs of the run's attempts before.
+func (c *Client) EveryJob(ctx context.Context, repo string, id int64) ([]Job, error) {
+	return c.runJobs(ctx, repo, id, "all", true)
+}
+
+func (c *Client) runJobs(ctx context.Context, repo string, id int64, filter string, cached bool) ([]Job, error) {
 	u := c.endpoint(repo, fmt.Sprintf("/actions/runs/%d/jobs", id))
 	if u == nil || id <= 0 {
 		return nil, ErrPagination
 	}
-	u.RawQuery = "filter=latest&per_page=100"
-	return readPages(ctx, c, u, false, func(b struct {
+	u.RawQuery = "filter=" + filter + "&per_page=100"
+	return readPages(ctx, c, u, cached, func(b struct {
 		Jobs  []Job `json:"jobs"`
 		Total *int  `json:"total_count"`
 	}) ([]Job, *int) {

@@ -124,7 +124,7 @@ func TestScalerActionRecordedOnce(t *testing.T) {
 	if rows, err := s.ScalerActions(ctx, 10); err != nil || len(rows) != 0 {
 		t.Fatalf("a stop that was not sent left a row: %+v, %v", rows, err)
 	}
-	h, err := s.AskHold(ctx, "m1", []scaler.Listener{{Scope: "acme", ID: 1, Name: "build-1-a"}}, now)
+	h, err := s.AskHold(ctx, "m1", []scaler.Listener{{Scope: "acme", ID: 1, Name: "build-1-a", Labels: []string{"docs"}}}, now)
 	if err != nil {
 		t.Fatal(err)
 	}

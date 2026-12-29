@@ -126,6 +126,7 @@ var alarmRules = func() map[alarmCode]alarmRule {
 			text: "It is or was set aside, and somebody should look at that. The dashboard shows the reason."},
 		{"start_slow", warn}:      info("Its start takes longer than usual. It already costs money. Look at it if this goes on."),
 		{"stop_late", warn}:       info("It should be off, and no stop was sent. It costs money meanwhile. Look at it on the dashboard."),
+		{"labels_not_back", warn}: info("It was held before a stop, and its runners didn't get their job labels back. It takes no jobs. Check the program that changes the labels."),
 		{"stop_check_slow", warn}: info("It stays on because its jobs couldn't be checked in time. It costs money meanwhile."),
 		{"last_on_budget", warn}:  info("It stays on without a job, because starting it again would pass the daily cost limit. Raise the limit to change that."),
 		{"cant_read", warn}:       info("Its state can't be read, so it isn't started or stopped by itself. The dashboard shows the cause."),

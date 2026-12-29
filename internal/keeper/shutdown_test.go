@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 	"unsafe"
+
+	"github.com/agent-grid/agentsmith/internal/scaler"
 )
 
 func TestNextAt(t *testing.T) {
@@ -623,6 +625,9 @@ func TestLabelsEndWithTheirAnswer(t *testing.T) {
 	t.Parallel()
 	if usual.writes > maxAnswerAge-maxSkew || usual.write > usual.writes || usual.holds+usual.renew > maxAnswerAge || usual.renew > maxAnswerAge-maxSkew {
 		t.Fatalf("%+v: an answer can get too old in the normal course", usual)
+	}
+	if last := maxAnswerAge + usual.write; last+30*time.Second > scaler.StopHoldSettle {
+		t.Fatalf("a hold label can come %s after the server was asked, too late for one that closes a hold after %s", last, scaler.StopHoldSettle)
 	}
 	w := newWorld(t, true)
 	w.k.limits.writes = 100 * time.Millisecond
