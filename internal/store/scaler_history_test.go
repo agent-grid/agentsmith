@@ -3,7 +3,9 @@ package store
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -286,8 +288,11 @@ func TestExclusionHistoryRetention(t *testing.T) {
 // Exercise the two sides of the rename without a timing race. Split the
 // same publish and Commit used by checkpointWrite.commit at that boundary.
 func TestExclusionCancellation(t *testing.T) {
-	for _, at := range []string{"before begin", "before publish", "after publish"} {
+	for _, at := range []string{"before begin", "before publish", "after publish", "open", "sync"} {
 		t.Run(at, func(t *testing.T) {
+			if runtime.GOOS == "windows" && (at == "open" || at == "sync") {
+				t.Skip("no directory sync on Windows")
+			}
 			_, p, set, now := handsoffFixture(t)
 			path := filepath.Join(t.TempDir(), "store.db")
 			s := fileInventory(t, path)
@@ -314,12 +319,29 @@ func TestExclusionCancellation(t *testing.T) {
 					if err := w.voidHistory(ctx, ActorDashboard, "m1", "", now); err != nil {
 						t.Fatal(err)
 					}
-					if at == "before publish" {
+					switch at {
+					case "open", "sync":
+						w.openDir = func(dir string) (*os.File, error) {
+							if at == "open" {
+								return nil, os.ErrPermission
+							}
+							d, err := os.Open(dir)
+							if err != nil {
+								t.Fatal(err)
+							}
+							// Force Sync on the acquired handle to fail.
+							return d, d.Close()
+						}
+						err := w.commit(ctx)
+						if err == nil || errors.Is(err, ErrUncertain) != (at == "sync") {
+							t.Fatalf("wrong outcome on %s failure: %v", at, err)
+						}
+					case "before publish":
 						cancel()
 						if err := w.commit(ctx); !errors.Is(err, context.Canceled) {
 							t.Fatal("committed after cancellation", err)
 						}
-					} else {
+					case "after publish":
 						if err := w.publish(ctx); err != nil {
 							t.Fatal(err)
 						}
@@ -337,6 +359,12 @@ func TestExclusionCancellation(t *testing.T) {
 				t.Fatal(err)
 			}
 			restored, err := fileInventory(t, path).ReadHandsOff(t.Context())
+			if at == "sync" {
+				if !errors.Is(err, ErrRollback) {
+					t.Fatal("published checkpoint did not block admission", err)
+				}
+				return
+			}
 			if err != nil || restored.Status[0].ExclusionID != first.Status[0].ExclusionID {
 				t.Fatal("lost exclusion across cancellation", err)
 			}
