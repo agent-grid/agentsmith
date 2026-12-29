@@ -165,7 +165,7 @@ done
 if ! "$YQ" -e '
 	((.jobs | keys | sort | join(" ")) == "policy race-server-eighth race-server-fifth race-server-first race-server-fourth race-server-rest race-server-seventh race-server-sixth race-server-third test ui")
 	and (.jobs."race-server-first".steps | any_c(.name == "build all targets"))
-	and (.jobs."race-server-first".steps | any_c(.name == "windows build and vet"))
+	and (.jobs."race-server-sixth".steps | any_c(.name == "windows build and vet"))
 	and (.jobs."race-server-rest".steps | any_c(.name == "goreleaser snapshot"))
 	and (.jobs."race-server-rest".steps | any_c(.name == "release layout and install"))
 ' "$ci" >/dev/null; then
