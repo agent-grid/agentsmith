@@ -265,6 +265,28 @@ func (h *heldFixture) lets(two bool) {
 	h.exec(`DELETE FROM jobs`)
 }
 
+// The labels are back when each one from before is there again, and stop-hold is
+// not. Others may have come.
+func TestHoldLabelsAreBack(t *testing.T) {
+	before := []string{"linux", "Size-S"}
+	for _, c := range []struct {
+		now  []string
+		want bool
+	}{
+		{[]string{"linux", "Size-S"}, true},
+		{[]string{"size-s", "LINUX", "new"}, true},
+		{[]string{"linux"}, false},
+		{[]string{}, false},
+		{nil, false},
+		{[]string{"stop-hold"}, false},
+		{[]string{"linux", "Size-S", "Stop-Hold"}, false},
+	} {
+		if got := hasBack(c.now, before); got != c.want {
+			t.Errorf("%q: %v", c.now, got)
+		}
+	}
+}
+
 // A runner that GitHub no longer has can't get its labels back. After two whole
 // reads in a row without it that is certain: a single one can miss a runner. The
 // hold is closed without it, and the machine counts only with the runners that
@@ -317,6 +339,17 @@ func TestHoldClosesWithoutGoneRunners(t *testing.T) {
 		h.turn()
 		h.wantHold(store.HoldRelease, holdWhy{holdJobWaits, "acme/web"})
 	}
+	h.turn()
+	h.wantHold(store.HoldClosed, holdWhy{holdJobWaits, "acme/web"})
+
+	// So it does when the clock was set back.
+	h = newHeldFixture(t)
+	h.lets(false)
+	gone(h, true)
+	h.turn()
+	h.e.advance(-time.Minute)
+	h.follow()
+	h.wantHold(store.HoldRelease, holdWhy{holdJobWaits, "acme/web"})
 	h.turn()
 	h.wantHold(store.HoldClosed, holdWhy{holdJobWaits, "acme/web"})
 

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agent-grid/agentsmith/internal/github"
 	"github.com/agent-grid/agentsmith/internal/scaler"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
@@ -158,6 +159,74 @@ func TestHoldLastLookIsRecent(t *testing.T) {
 	}
 }
 
+// What only holds the stop back does that in the last look too. The wait goes on,
+// so the stop follows as soon as it is gone.
+func TestHoldLastLookHoldsBack(t *testing.T) {
+	const web = "acme/web"
+	for name, c := range map[string]struct {
+		jobs []github.Job
+		want holdWhy
+	}{
+		"a run that has no jobs yet":          {[]github.Job{}, holdWhy{holdRunNoJobs, web}},
+		"a job that runs, nobody knows where": {[]github.Job{{ID: 500, Attempt: 1, Status: "in_progress", Labels: []string{"docs"}}}, holdWhy{holdJobUnclear, web}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHeldFixture(t)
+			off := h.due()
+			var hr *hubRun
+			h.atLook(func() {
+				hr = h.q.add(web, 50, h.e.now(), "queued", []string{"docs"}, "queued")
+				h.q.edit(func() { hr.jobs = c.jobs })
+			})
+			h.minute()
+			h.wantSent()
+			if why, now := h.waits(); why != c.want || !now.Equal(off) {
+				t.Fatalf("it waits for %+v, off since %v; want %+v, %v", why, now, c.want, off)
+			}
+			h.follow()
+			h.q.edit(func() { hr.run.Status, hr.jobs = "completed", []github.Job{} })
+			h.stops(2)
+		})
+	}
+}
+
+// A stop is for the wait that was over when it began. When that one began again
+// right before the last look there is none, nor when it did while the look was read,
+// even if it is over again.
+func TestHoldLastLookIsOfThisWait(t *testing.T) {
+	for name, c := range map[string]struct {
+		off    time.Duration // the new wait began so long ago, 0: it has not
+		during bool
+	}{
+		"before the look": {},
+		"during the look": {off: scaler.StopHoldWait, during: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHeldFixture(t)
+			h.due()
+			id, _, _ := h.hold()
+			again := func() {
+				holds := &h.e.srv.scaler.holds
+				holds.mu.Lock()
+				defer holds.mu.Unlock()
+				if holds.watch[id].off = (time.Time{}); c.off > 0 {
+					holds.watch[id].off = h.e.now().Add(-c.off)
+				}
+			}
+			h.atLook(func() {
+				if !c.during {
+					again()
+					return
+				}
+				h.q.edit(func() { h.q.tick = func(string) { again() } })
+			})
+			h.minute()
+			h.wantSent()
+			h.wantHold(store.HoldWanted, holdWhy{})
+		})
+	}
+}
+
 // Nothing of the last look comes from the cache that the reads before it use.
 func TestHoldLastLookReadsAnew(t *testing.T) {
 	h := newHeldFixture(t)
@@ -210,9 +279,13 @@ func TestHoldsShareALook(t *testing.T) {
 	look("the other one, a second later", other, true)
 }
 
-// One read serves all holds, each minute and right before the stops. Five of them
-// in the same organization and repositories cost what one does.
+// One read serves all holds: when they are asked for, each minute and right before
+// the stops. Five of them in the same organization and repositories cost what one
+// does. To let the machines go only their runners are read.
 func TestHoldsShareTheirReads(t *testing.T) {
+	// The runners, the groups and who may use this one, seven lists of the runs of
+	// each repository, and the jobs of the one open run.
+	const whole = 1 + 2 + 2*7 + 1
 	for _, n := range []int{1, 5} {
 		h := newHeldFixtureN(t, n+1)
 		h.admit("acme/web", "acme/api")
@@ -226,8 +299,12 @@ func TestHoldsShareTheirReads(t *testing.T) {
 			return len(holds)
 		}
 		for range 4 {
-			if open() < n {
-				h.turn()
+			if open() == n {
+				break
+			}
+			h.minute()
+			if sent, _ := h.cost(h.follow); sent > whole {
+				t.Errorf("%d holds are asked for with %d requests", n, sent)
 			}
 		}
 		if open() != n {
@@ -240,10 +317,8 @@ func TestHoldsShareTheirReads(t *testing.T) {
 		})
 		h.turn()
 		h.quiet(holdEvery)
-		// The runners, the groups and who may use this one, seven lists of the runs
-		// of each repository, and the jobs of the one open run. While nothing changes
-		// only the runners count.
-		if sent, counted := h.cost(h.follow); sent != 1+2+2*7+1 || counted != 1 {
+		// While nothing changes only the runners count.
+		if sent, counted := h.cost(h.follow); sent != whole || counted != 1 {
 			t.Errorf("%d holds: %d requests a minute, %d counted", n, sent, counted)
 		}
 		var sent, counted int
@@ -257,8 +332,13 @@ func TestHoldsShareTheirReads(t *testing.T) {
 			t.Fatalf("%d stops were sent, want %d", got, n)
 		}
 		// The same once more, all of it anew, and the runners again after it.
-		if sent != 1+2+2*7+1+1 || counted != sent {
+		if sent != whole+1 || counted != sent {
 			t.Errorf("%d stops: %d requests right before them, %d counted", n, sent, counted)
+		}
+		h.turn()
+		h.quiet(holdEvery)
+		if sent, counted := h.cost(h.follow); sent != 1 || counted != 1 || open() != n {
+			t.Errorf("%d of %d holds are not closed: %d requests a minute, %d counted", open(), n, sent, counted)
 		}
 	}
 }

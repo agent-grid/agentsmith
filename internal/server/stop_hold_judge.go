@@ -117,8 +117,6 @@ func (m heldMachine) judge(r *holdRead, watched map[string]bool) (v holdVerdict)
 			switch {
 			case group == "" && read:
 				v.end.set(holdGroupUnknown, l.Name)
-			case group == "":
-				v.on.set(r.unread(scope))
 			case r.failed[group].Why == holdGroupOpen:
 				v.end.set(r.unread(group))
 			case !known:

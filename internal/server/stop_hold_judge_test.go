@@ -148,7 +148,8 @@ func TestHoldNotAskedFor(t *testing.T) {
 		"not listed":          {func(j *judged) { j.r.runners["acme"] = nil }, holdWhy{holdRunnerLost, "build-1-a"}},
 		"registered nobody knows where": {func(j *judged) { j.m.Roster[0].Scope, j.m.agent[0].scope = "", "" },
 			holdWhy{holdRunnerLost, "build-1-a"}},
-		"no runners": {func(j *judged) { j.m.Roster, j.m.agent = nil, nil }, holdWhy{holdRunnerLost, ""}},
+		"no runners":               {func(j *judged) { j.m.Roster, j.m.agent = nil, nil }, holdWhy{holdRunnerLost, ""}},
+		"a job asks for stop-hold": {func(j *judged) { j.job("acme/api", "queued", "stop-hold") }, holdWhy{holdJobWaits, "acme/api"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			j := newJudged()
@@ -197,6 +198,15 @@ func TestHoldJudgesWaitingJobs(t *testing.T) {
 					t.Errorf("%+v, want %+v", got, want)
 				}
 			})
+		}
+	}
+	// So does a label that somebody puts on during the hold.
+	for _, labels := range [][]string{{"gpu"}, {"gpu", "size-s"}, {"gpu", "stop-hold"}} {
+		j := newJudged()
+		j.r.runners["acme"][0].labels = []string{"stop-hold", "gpu"}
+		j.job("acme/api", "queued", labels...)
+		if got := j.verdict(); got != [3]holdWhy{{holdJobWaits, "acme/api"}, {holdLabelsOn, "build-1-a"}} {
+			t.Errorf("a job for %q: %+v", labels, got)
 		}
 	}
 	j := newJudged()
