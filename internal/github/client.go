@@ -161,6 +161,15 @@ type Run struct {
 	} `json:"head_repository"`
 }
 
+// Older: r shows an earlier state of the same run than o. GitHub can answer a
+// list from before the answer to another one.
+func (r Run) Older(o Run) bool {
+	if a, b := max(r.Attempt, 1), max(o.Attempt, 1); a != b {
+		return a < b
+	}
+	return r.Updated.Before(o.Updated)
+}
+
 // ForkPR reports whether the run is a pull request from a fork of repo:
 // its head repository is known and is another repository.
 func (r Run) ForkPR(repo string) bool {
