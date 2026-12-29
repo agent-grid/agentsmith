@@ -55,6 +55,7 @@ type world struct {
 	fail    map[string]int  // status for "METHOD path", instead of an answer
 	lose    map[string]bool // done, but the answer is lost
 	before  func(what string)
+	deaf    bool   // GitHub answers a label write with success and changes nothing
 	granted string // the right the token gets; "" is what was asked for
 	log     strings.Builder
 }
@@ -267,7 +268,9 @@ func (w *world) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			Labels []string `json:"labels"`
 		}
 		_ = json.Unmarshal(body, &set)
-		w.runners[i] = relabel(w.runners[i], set.Labels)
+		if !w.deaf {
+			w.runners[i] = relabel(w.runners[i], set.Labels)
+		}
 		if !lost() {
 			reply(map[string]any{"total_count": len(set.Labels), "labels": w.runners[i].Labels})
 		}

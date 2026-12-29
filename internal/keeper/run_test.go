@@ -206,6 +206,46 @@ func TestDefaultLabelsAreNotHeld(t *testing.T) {
 	}
 }
 
+// The label that can't be taken off turned up after the list was read.
+func TestDefaultLabelInTheLastRead(t *testing.T) {
+	w := newWorld(t, true)
+	w.setHolds(holdOf(w.f.Machines[0], 1, PhaseHold))
+	w.before = func(what string) {
+		if what == "GET /orgs/acme/actions/runners/11" {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			w.runners[0].Labels[0].Type = "read-only"
+		}
+	}
+	if w.round() || len(w.puts()) != 0 || !slices.Contains(w.k.said, Report{"m1", DefaultLabel}) {
+		t.Fatalf("%v %v", w.puts(), w.k.said)
+	}
+}
+
+// Success with other labels than those asked for is no success.
+func TestAnswerWithOtherLabels(t *testing.T) {
+	w := newWorld(t, true)
+	w.deaf = true
+	w.setHolds(holdOf(w.f.Machines[0], 1, PhaseHold))
+	if w.round() || len(w.puts()) != 1 || !slices.Contains(w.k.said, Report{"m1", WriteFailed}) {
+		t.Fatalf("%v %v", w.puts(), w.k.said)
+	}
+}
+
+// Our runners are on the second page.
+func TestEveryPageIsRead(t *testing.T) {
+	w := newWorld(t, true)
+	var more []ghRunner
+	for i := range int64(100) {
+		more = append(more, gh(Runner{GitHubID: 1000 + i, Name: "other", Labels: []string{"linux"}}))
+	}
+	w.runners = append(more, w.runners...)
+	w.setHolds(holdOf(w.f.Machines[0], 1, PhaseHold))
+	if !w.round() || len(w.puts()) != 2 {
+		t.Fatalf("%v %v", w.puts(), w.k.said)
+	}
+}
+
 func TestSilentServer(t *testing.T) {
 	w := newWorld(t, true)
 	m := w.f.Machines[0]
