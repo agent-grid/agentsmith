@@ -62,7 +62,7 @@ func TestHoldLastLook(t *testing.T) {
 			change: func(h *heldFixture) { h.hub(func() { h.admits = []string{web, "acme/api"} }) }, undo: func(*heldFixture) {},
 			again: holdWhy{holdReposChanged, ""}},
 		"the fast read can't spare a request": {
-			change: func(h *heldFixture) { h.spent(56, -1, time.Hour) }, undo: func(h *heldFixture) { h.spent(0, -1, time.Hour) },
+			change: func(h *heldFixture) { h.spent(106, -1, time.Hour) }, undo: func(h *heldFixture) { h.spent(0, -1, time.Hour) },
 			again: holdWhy{refusedTooMuch, ""}},
 		"a job that fits": {
 			change: func(h *heldFixture) { h.q.add(web, 50, h.e.now(), "queued", customS, "queued") },

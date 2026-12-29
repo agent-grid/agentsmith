@@ -18,9 +18,15 @@ import (
 // stop"): GitHub's runner lists, the repositories that may use the runners, and
 // every job there that could still reach one, or ended without a runner since.
 
-// holdSlack is how far GitHub's clock may be from ours: what happened so long
-// before a hold was asked for counts as since.
-const holdSlack = time.Minute
+const (
+	// holdReads is the most requests of one read, whatever they cost: an answer
+	// that did not change counts for nothing in the hour (fastSpare), so that alone
+	// would not end the read of a long queue.
+	holdReads = 300
+	// holdSlack is how far GitHub's clock may be from ours: what happened so long
+	// before a hold was asked for counts as since.
+	holdSlack = time.Minute
+)
 
 // holdWhy is why a machine is not held yet, or no longer. As an error it is why
 // a read is not whole.
@@ -141,6 +147,7 @@ func (s *Server) spareForHolds(ctx context.Context) func(context.Context) error 
 // requests that can be spared, but the runner lists that close a hold are read in
 // any case: its machine waits for them.
 func (s *Server) readHolds(ctx context.Context, client *github.Client, parallel int, machines []heldMachine, before map[string]map[int64]holdRun) *holdRead {
+	client = limitedClient(client, holdReads, holdWhy{refusedTooMuch, ""})
 	spare, careful := s.spareForHolds(ctx), *client
 	careful.BeforeRequest = func(ctx context.Context, path string) error {
 		if err := spare(ctx); err != nil {

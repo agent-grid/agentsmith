@@ -622,11 +622,11 @@ func (c pollCredential) queuePerRead(set api.Settings, limit int) int {
 // fastSpare is how many requests the reads of a hold may make now so that neither
 // the fast read nor a start has to wait for them: what stays of limit, the fast
 // read's own cap, and of what GitHub has left above floor, if from now on each
-// read, one every interval, makes perRead requests, and starts take two thirds of
-// what is reserved for the scaler.
+// read, one every interval, makes perRead requests, and starts take half of what is
+// reserved for the scaler.
 func (b githubBudget) fastSpare(now time.Time, limit, floor, perRead int, interval time.Duration) int {
 	need := func(until time.Time) int {
-		return perRead*(int(until.Sub(now)/interval)+1) + limit/scalerAskPart*2/3
+		return perRead*(int(until.Sub(now)/interval)+1) + limit/scalerAskPart/2
 	}
 	// A request counts for budgetWindow from its minute on. So the cap is nearest
 	// right before the requests of a minute expire, those of now or older ones.
