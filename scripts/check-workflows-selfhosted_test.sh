@@ -77,8 +77,9 @@ for target in pages.yml:build pages.yml:deploy release.yml:test release.yml:rele
 	for os in ubuntu-latest Ubuntu-Latest ubuntu-24.04 ubuntu-24.04-arm windows-latest \
 		windows-2025 macos-latest macos-15 other-latest; do
 		for form in "$os" "[$os]" "{labels: $os}" "{labels: [$os]}" \
-			"{group: agentsmith-ci, labels: $os}" "{group: agentsmith-ci, labels: [$os]}" \
-			"{group: agentsmith-ci, labels: [agentsmith-linux, $os]}"; do
+			"{group: self-hosted-ci, labels: $os}" "{group: self-hosted-ci, labels: [$os]}" \
+			"{group: self-hosted-ci, labels: [general-ci, $os]}" \
+			"{group: self-hosted-ci, labels: [general-ci, linux, $os]}"; do
 			expect fail "hosted-$file-$job-$form" "on: workflow_dispatch
 jobs: {$job: {runs-on: $form}}" "$file"
 		done
@@ -147,7 +148,7 @@ for lane in test policy release-snapshot; do
 done
 expect fail reusable-with-runs-on 'jobs:
   policy:
-    runs-on: {group: agentsmith-ci, labels: [agentsmith-light]}
+    runs-on: {group: self-hosted-ci, labels: [general-ci, linux]}
     uses: ./.github/workflows/other.yml' ci.yml
 
 # Valid YAML forms that a line-based check would miss (review of #155).
@@ -197,81 +198,77 @@ expect_pool() { # expect_pool EXPECTATION NAME LABELS [FILE]
 	expect_selector "$1" "$2" "{group: self-hosted-ci, labels: $3}" "${4:-w.yml}"
 }
 
-linux_selector='{group: agentsmith-ci, labels: [agentsmith-linux]}'
+linux_selector='{group: self-hosted-ci, labels: [general-ci, linux]}'
+# The labels of the retired runners of our own: a job that names one would never
+# run.
+old_selector='{group: agentsmith-ci, labels: [agentsmith-linux]}'
 light_selector='{group: agentsmith-ci, labels: [agentsmith-light]}'
-any_selector='{group: agentsmith-ci}'
-heavy_jobs='race-server-first race-server-rest race-server-third race-server-fourth race-server-fifth race-server-sixth'
-light_jobs='test policy ui'
-ci_jobs="$heavy_jobs $light_jobs"
+any_selector='{group: self-hosted-ci}'
+ci_jobs='race-server-first race-server-rest race-server-third race-server-fourth race-server-fifth race-server-sixth test policy ui'
 expect ok ci-jobs "jobs:
-$(for job in $heavy_jobs; do echo "  $job: {runs-on: $linux_selector}"; done)
-$(for job in $light_jobs; do echo "  $job: {runs-on: $light_selector}"; done)" ci.yml
-# expect_own_label LABEL OTHER JOB...: each job runs with LABEL and nothing else.
-expect_own_label() {
-	own=$1 other=$2
-	shift 2
-	for job in "$@"; do
-		expect ok "own-label-$job" "jobs: {$job: {runs-on: {group: agentsmith-ci, labels: [$own]}}}" ci.yml
-		expect fail "other-file-$job" "jobs: {$job: {runs-on: {group: agentsmith-ci, labels: [$own]}}}" ci.yaml
-		expect fail "other-label-$job" "jobs: {$job: {runs-on: {group: agentsmith-ci, labels: [$other]}}}" ci.yml
-		expect fail "group-only-$job" "jobs: {$job: {runs-on: $any_selector}}" ci.yml
-		expect fail "old-group-$job" "jobs: {$job: {runs-on: {group: self-hosted-ci, labels: [$own]}}}" ci.yml
-		# Exactly one label: no second one, also not of another platform.
-		for extra in linux posix macOS "$own" "$other" AGENTSMITH-LINUX; do
-			expect fail "extra-$extra-$job" "jobs: {$job: {runs-on: {group: agentsmith-ci, labels: [$own, $extra]}}}" ci.yml
-		done
+$(for job in $ci_jobs; do echo "  $job: {runs-on: $linux_selector}"; done)" ci.yml
+for job in $ci_jobs; do
+	expect ok "linux-$job" "jobs: {$job: {runs-on: $linux_selector}}" ci.yml
+	expect fail "other-file-$job" "jobs: {$job: {runs-on: $linux_selector}}" ci.yaml
+	expect fail "old-$job" "jobs: {$job: {runs-on: $old_selector}}" ci.yml
+	expect fail "light-$job" "jobs: {$job: {runs-on: $light_selector}}" ci.yml
+	# A group without labels, in each form.
+	expect fail "group-only-$job" "jobs: {$job: {runs-on: $any_selector}}" ci.yml
+	expect fail "old-group-only-$job" "jobs: {$job: {runs-on: {group: agentsmith-ci}}}" ci.yml
+	expect fail "no-labels-$job" "jobs: {$job: {runs-on: {group: self-hosted-ci, labels: []}}}" ci.yml
+	expect fail "null-labels-$job" "jobs: {$job: {runs-on: {group: self-hosted-ci, labels: null}}}" ci.yml
+	expect fail "own-group-$job" "jobs: {$job: {runs-on: {group: agentsmith-ci, labels: [general-ci, linux]}}}" ci.yml
+	# Exactly the two labels: one alone could be another platform, and a third
+	# would keep the job off most runners.
+	expect fail "general-only-$job" "jobs: {$job: {runs-on: {group: self-hosted-ci, labels: [general-ci]}}}" ci.yml
+	expect fail "linux-only-$job" "jobs: {$job: {runs-on: {group: self-hosted-ci, labels: [linux]}}}" ci.yml
+	expect fail "twice-$job" "jobs: {$job: {runs-on: {group: self-hosted-ci, labels: [general-ci, general-ci]}}}" ci.yml
+	for extra in posix macOS agentsmith-linux agentsmith-light agentsmith-release linux 7; do
+		expect fail "extra-$extra-$job" "jobs: {$job: {runs-on: {group: self-hosted-ci, labels: [general-ci, linux, $extra]}}}" ci.yml
 	done
-}
-# shellcheck disable=SC2086 # The job names are separate words.
-expect_own_label agentsmith-linux agentsmith-light $heavy_jobs
-# shellcheck disable=SC2086
-expect_own_label agentsmith-light agentsmith-linux $light_jobs
+	expect fail "macos-$job" "jobs: {$job: {runs-on: {group: self-hosted-ci, labels: [general-ci, macos]}}}" ci.yml
+done
 expect fail other-ci-job "jobs: {race-server-extra: {runs-on: $linux_selector}}" ci.yml
-expect fail other-light-ci-job "jobs: {lint: {runs-on: $light_selector}}" ci.yml
-expect fail pages-job-in-ci "jobs: {build: {runs-on: $light_selector}}" ci.yml
+expect fail pages-job-in-ci "jobs: {build: {runs-on: $linux_selector}}" ci.yml
 expect fail ci-job-in-release "jobs: {race-server-rest: {runs-on: $linux_selector}}" release.yml
 expect ok label-case 'jobs:
   policy:
-    runs-on: {group: agentsmith-ci, labels: [AGENTSMITH-LIGHT]}' ci.yml
+    runs-on: {group: self-hosted-ci, labels: [General-CI, LINUX]}' ci.yml
 expect fail platform-label-only 'jobs:
   policy:
-    runs-on: {group: agentsmith-ci, labels: [linux]}' ci.yml
+    runs-on: {group: self-hosted-ci, labels: linux}' ci.yml
 expect fail missing-group 'jobs:
   policy:
-    runs-on: [agentsmith-light]' ci.yml
+    runs-on: [general-ci]' ci.yml
 expect fail missing-group-two-labels 'jobs:
   race-server-first:
-    runs-on: [agentsmith-linux, linux]' ci.yml
+    runs-on: [general-ci, linux]' ci.yml
 expect fail wrong-group 'jobs:
   policy:
-    runs-on: {group: another-group, labels: [agentsmith-light]}' ci.yml
-expect ok benchmark "on: workflow_dispatch
-jobs: {benchmark: {runs-on: $linux_selector}}" bench-self-hosted.yml
-expect fail light-benchmark "on: workflow_dispatch
-jobs: {benchmark: {runs-on: $light_selector}}" bench-self-hosted.yml
+    runs-on: {group: another-group, labels: [general-ci, linux]}' ci.yml
 expect fail group-only-benchmark "on: workflow_dispatch
 jobs: {benchmark: {runs-on: $any_selector}}" bench-self-hosted.yml
 
-# Pages builds and deploys on the light runners.
+# Pages builds and deploys on the same runners.
 for job in build deploy; do
-	expect ok "pages-$job" "jobs: {$job: {runs-on: $light_selector}}" pages.yml
-	expect fail "pages-heavy-$job" "jobs: {$job: {runs-on: $linux_selector}}" pages.yml
+	expect ok "pages-$job" "jobs: {$job: {runs-on: $linux_selector}}" pages.yml
+	expect fail "pages-old-$job" "jobs: {$job: {runs-on: $old_selector}}" pages.yml
 	expect fail "pages-group-only-$job" "jobs: {$job: {runs-on: $any_selector}}" pages.yml
-	expect fail "pages-renamed-$job" "jobs: {$job: {runs-on: $light_selector}}" pages.yaml
+	expect fail "pages-renamed-$job" "jobs: {$job: {runs-on: $linux_selector}}" pages.yaml
 done
-expect fail pages-other-job "jobs: {test: {runs-on: $light_selector}}" pages.yml
+expect fail pages-other-job "jobs: {test: {runs-on: $linux_selector}}" pages.yml
 
 # The deploy build: one job, on pushes to main and nothing else.
 main_only='on: {push: {branches: [main]}}'
-deploy_job="jobs: {build: {runs-on: $light_selector}}"
+deploy_job="jobs: {build: {runs-on: $linux_selector}}"
 expect ok deploy-build "$main_only
 $deploy_job" deploy-build.yml
-expect fail deploy-build-heavy "$main_only
-jobs: {build: {runs-on: $linux_selector}}" deploy-build.yml
+expect fail deploy-build-old "$main_only
+jobs: {build: {runs-on: $old_selector}}" deploy-build.yml
 expect fail deploy-build-group-only "$main_only
 jobs: {build: {runs-on: $any_selector}}" deploy-build.yml
 expect fail deploy-build-other-job "$main_only
-jobs: {deploy: {runs-on: $light_selector}}" deploy-build.yml
+jobs: {deploy: {runs-on: $linux_selector}}" deploy-build.yml
 expect fail deploy-build-renamed "$main_only
 $deploy_job" deploy-build.yaml
 n=0
@@ -290,10 +287,11 @@ release_selector='{group: agentsmith-ci, labels: [agentsmith-release]}'
 for job in test release; do
 	expect ok "release-$job" "jobs: {$job: {runs-on: $release_selector}}" release.yml
 	expect fail "release-light-$job" "jobs: {$job: {runs-on: $light_selector}}" release.yml
-	expect fail "release-heavy-$job" "jobs: {$job: {runs-on: $linux_selector}}" release.yml
+	expect fail "release-shared-$job" "jobs: {$job: {runs-on: $linux_selector}}" release.yml
+	expect fail "release-in-shared-group-$job" "jobs: {$job: {runs-on: {group: self-hosted-ci, labels: [agentsmith-release]}}}" release.yml
 	expect fail "release-group-only-$job" "jobs: {$job: {runs-on: $any_selector}}" release.yml
 done
-expect fail release-two-labels 'jobs: {release: {runs-on: {group: agentsmith-ci, labels: [agentsmith-release, agentsmith-linux]}}}' release.yml
+expect fail release-two-labels 'jobs: {release: {runs-on: {group: agentsmith-ci, labels: [agentsmith-release, linux]}}}' release.yml
 expect fail release-wrong-group 'jobs: {release: {runs-on: {group: another-group, labels: [agentsmith-release]}}}' release.yml
 expect fail release-one-bad-job "jobs: {test: {runs-on: $light_selector}, release: {runs-on: $release_selector}}" release.yml
 for target in ci.yml:policy ci.yml:race-server-first pages.yml:deploy bench-self-hosted.yml:benchmark \
@@ -302,24 +300,23 @@ for target in ci.yml:policy ci.yml:race-server-first pages.yml:deploy bench-self
 jobs: {${target#*:}: {runs-on: $release_selector}}" "${target%:*}"
 done
 
-# The ordinary jobs cannot fall back to the shared or legacy pools.
+# The ordinary jobs cannot fall back to older pools.
 for job in $ci_jobs; do
-	expect fail "old-general-$job" "jobs: {$job: {runs-on: {group: agentsmith-ci, labels: [general-ci, linux]}}}" ci.yml
-	expect fail "old-posix-$job" "jobs: {$job: {runs-on: {group: agentsmith-ci, labels: [general-ci, posix, linux]}}}" ci.yml
+	expect fail "old-posix-$job" "jobs: {$job: {runs-on: {group: self-hosted-ci, labels: [general-ci, posix, linux]}}}" ci.yml
 	expect fail "legacy-$job" "jobs: {$job: {runs-on: [self-hosted, agentsmith-ci]}}" ci.yml
-	expect fail "shared-pool-$job" "jobs: {$job: {runs-on: {group: agentsmith-ci, labels: [self-hosted, linux, x64]}}}" ci.yml
+	expect fail "shared-pool-$job" "jobs: {$job: {runs-on: {group: self-hosted-ci, labels: [self-hosted, linux, x64]}}}" ci.yml
 done
 
 # The removed workflow files get no exemption: their old jobs and selectors
 # fail there like in any other file.
 for removed in ordinary-ci.yml policy.yml; do
-	expect fail "removed-$removed-policy" "jobs: {policy: {runs-on: $light_selector}}" "$removed"
-	expect fail "removed-$removed-test" "jobs: {test: {runs-on: $light_selector}}" "$removed"
+	expect fail "removed-$removed-policy" "jobs: {policy: {runs-on: $linux_selector}}" "$removed"
+	expect fail "removed-$removed-test" "jobs: {test: {runs-on: $linux_selector}}" "$removed"
 done
 expect fail removed-wake-check 'jobs: {wake-check: {runs-on: {group: agentsmith-ci, labels: ["wake-check-${{ inputs.runner }}"]}}}' wake-check.yml
 expect fail removed-wake-check-linux "jobs: {wake-check: {runs-on: $linux_selector}}" wake-check.yml
-expect fail removed-wake-check-light "jobs: {wake-check: {runs-on: $light_selector}}" wake-check.yml
 
+expect_pool fail unlisted-job '[general-ci, linux]'
 expect_pool fail pool '[self-hosted, linux, x64]'
 expect_selector fail old-group-name '{group: self-hosted-fleet, labels: [self-hosted, linux, x64]}'
 expect_pool fail pool-size-s '[SeLf-HoStEd, Linux, X64, SIZE-S]'

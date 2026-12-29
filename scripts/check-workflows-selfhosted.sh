@@ -9,18 +9,15 @@
 #
 # Each workflow is parsed as YAML (yq, pinned by scripts/ci-tool.sh), so
 # quoted or escaped keys and flow mappings are seen as GitHub sees them.
-# The dedicated agentsmith-ci group accepts only the jobs and the selector
-# below. Every job that names a runner group also names a label: a group alone
-# could land on any runner in it, so no runner could be drained. The race lanes
-# and the benchmark use agentsmith-linux. The light jobs use agentsmith-light, a
-# second runner on the same machines: a race lane there would slow down the one
-# beside it. On-demand machines are started for these labels, and a job with one
-# that no machine is started for would wait until GitHub gives up. Labels match
-# case-insensitively.
+# All ordinary jobs use the shared runners: group self-hosted-ci with exactly
+# the labels general-ci and linux. Only the jobs named below may. Every job names
+# its labels: a group alone could land on any runner in it, of another platform
+# or purpose. Labels match case-insensitively.
 # Reusable workflow calls (jobs with `uses:`) are refused because they route
 # through selectors in the called workflow.
 #
-# deploy-build.yml must run on pushes to main only: a deploy takes its
+# The manual Linux fleet benchmark and the deploy build share that
+# selector. deploy-build.yml must run on pushes to main only: a deploy takes its
 # files, so no other event may produce them.
 #
 # This is a cost and hygiene guard, not a security boundary: a PR can edit
@@ -80,19 +77,20 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 		| strenv(WORKFLOW_FILE) as $file
 		| (($file == "ci.yml" and (.key == "race-server-first"
 			or .key == "race-server-rest" or .key == "race-server-third"
-			or .key == "race-server-fourth" or .key == "race-server-fifth" or .key == "race-server-sixth"))
-			or ($file == "bench-self-hosted.yml" and .key == "benchmark")) as $linux
-		| (($file == "ci.yml" and (.key == "policy" or .key == "test" or .key == "ui"))
+			or .key == "race-server-fourth" or .key == "race-server-fifth" or .key == "race-server-sixth"
+			or .key == "policy"
+			or .key == "test" or .key == "ui"))
+			or ($file == "bench-self-hosted.yml" and .key == "benchmark")
 			or ($file == "deploy-build.yml" and .key == "build")
-			or ($file == "pages.yml" and (.key == "build" or .key == "deploy"))) as $light
+			or ($file == "pages.yml" and (.key == "build" or .key == "deploy"))) as $linux
 		| ($file == "release.yml") as $release
 		| (($selector | type) == "!!map" and ($selector | keys | length) == 2
-			and $selector.group == "agentsmith-ci" and ($list | type) == "!!seq"
-			and ($list | length) == 1 and $count == 1
-			and (($linux and $labels[0] == "agentsmith-linux")
-				or ($light and $labels[0] == "agentsmith-light")
-				or ($release and $labels[0] == "agentsmith-release"))) as $dedicated
-		| select(((.value | has("uses") | not) and $dedicated) | not)
+			and ($list | type) == "!!seq" and ($list | length) == $count
+			and (($linux and $selector.group == "self-hosted-ci"
+					and $count == 2 and $labels[0] == "general-ci" and $labels[1] == "linux")
+				or ($release and $selector.group == "agentsmith-ci"
+					and $count == 1 and $labels[0] == "agentsmith-release"))) as $approved
+		| select(((.value | has("uses") | not) and $approved) | not)
 		| .key' "$f" 2>&1); then
 		echo "$f: unable to check runs-on: $jobs" >&2
 		bad=1

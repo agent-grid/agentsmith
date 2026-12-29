@@ -12,13 +12,13 @@ Our CI runs on our own persistent, self-hosted machines, so it never runs code t
 
 ### For maintainers
 
-Our persistent CI runners are registered in the dedicated `agentsmith-ci` group, and a fork’s pull request brings its own workflow files. An approved fork run executes the fork's code on those runners, guard or no guard.
+Our persistent CI runners are shared with the organization's other projects through the `self-hosted-ci` group, so they also hold private code. A fork’s pull request brings its own workflow files. An approved fork run executes the fork's code on those runners, guard or no guard, and could read that private code or publish it in our public logs.
 
 - Never approve a workflow run for a fork's pull request.
 - To run CI on outside work, read every changed line first, then push its commits to a branch of this repository and open a pull request from that branch. Only the pull request runs CI, and it runs under the normal fork guard. Whatever you push runs on the runners: any Go file CI compiles (`init()` in any package, `TestMain` and every `_test.go`, cgo and assembly, the `testdata/` and embedded files a test reads).
 - Don't push outside work that adds or changes a binary file, a dependency version in `go.mod`/`go.sum`, a `uses:` action, or a tool checksum in `scripts/ci-tool.sh` until you have checked the code it brings in, which isn't in the diff. A change to `.github/`, the `Makefile`, `scripts/`, `go.mod` or `go.sum` needs a second maintainer's read as well.
-- If a fork run is ever approved by mistake, cancel it at once (the run's page in the Actions tab → **Cancel workflow**, or `gh run cancel <run-id>`) and tell the other maintainers. A job may have started before the cancel landed: treat any runner that took one as compromised. Drain it, rotate the credentials on that machine, and rebuild it.
-- Keep the settings in SPEC.md §11: approval for all external contributors, no repository-level runners, a read-only workflow token by default, and every runner group except the dedicated `agentsmith-ci` group refusing public repositories. The shared-pool examples in [the public repository guide](docs/public-repos.md) describe a general deployment. Use the runner access settings in SPEC.md §11 for AgentSmith.
+- If a fork run is ever approved by mistake, cancel it at once (the run's page in the Actions tab → **Cancel workflow**, or `gh run cancel <run-id>`) and tell the other maintainers. A job may have started before the cancel landed: treat any runner that took one as compromised. Drain it, rotate the credentials on that machine, rebuild it, and tell the maintainers of the other projects that use it.
+- Keep the settings in SPEC.md §11: approval for all external contributors, no repository-level runners, a read-only workflow token by default, and every runner group except `self-hosted-ci` (and `agentsmith-ci`, for the release runner) refusing public repositories. The shared-pool examples in [the public repository guide](docs/public-repos.md) describe a general deployment. Use the runner access settings in SPEC.md §11 for AgentSmith.
 
 CI detects documentation-only pull requests from the changed paths. Those PRs still run policy and the required `test` check. Main pushes, mixed changes, and changes to Go-embedded dashboard assets run the heavy lanes too.
 
