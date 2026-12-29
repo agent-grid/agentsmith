@@ -325,7 +325,7 @@ func (s *Server) toolListJobs(ctx context.Context, raw json.RawMessage) (any, in
 	q := store.JobQuery{Repo: a.Repo, Repos: repos, Workflow: a.Workflow, Name: a.Name, Branch: a.Branch, Status: a.Status,
 		Conclusion: a.Conclusion, RanOn: a.RanOn, To: now, LetGo: true}
 	at := s.mcpNow()
-	out := mcp.JobList{AsOf: mcp.Time(at), Items: []mcp.JobRow{}}
+	out := mcp.JobList{AsOf: mcp.Time(at), Items: []mcp.JobListRow{}}
 	if a.Since != "" {
 		since, err := parseISO("since", a.Since)
 		if err != nil {
@@ -384,11 +384,28 @@ func (s *Server) toolListJobs(ctx context.Context, raw json.RawMessage) (any, in
 		if i > 0 {
 			out.Resume = append(out.Resume, jobCursor(records[i-1]))
 		}
-		row := jobRow(r.Job, at)
+		row := mcp.JobListRow{JobRow: jobRow(r.Job, at)}
 		row.ForkPR = r.ForkPR
+		if store.JobNotStarted(r.Status) && !r.LabelsUnread {
+			row.Labels, row.MoreLabels = listedLabels(r.Labels)
+		}
 		out.Items = append(out.Items, row)
 	}
 	return &out, len(out.Items), nil
+}
+
+// listedLabels is a job's labels as get_job gives them, and how many
+// different ones that leaves out (over the cap, or with nothing to show).
+// Empty means that the job names none: when none of its labels can be shown,
+// labels is nil.
+func listedLabels(in []string) (labels []string, more int) {
+	labels = cleanLabels(in)
+	if len(in) == 0 {
+		labels = []string{}
+	}
+	in = slices.Clone(in)
+	slices.Sort(in)
+	return labels, len(slices.Compact(in)) - len(labels)
 }
 
 func (s *Server) toolGetJob(ctx context.Context, raw json.RawMessage) (any, int, error) {

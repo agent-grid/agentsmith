@@ -480,10 +480,9 @@ func firstText(values ...string) string {
 	return ""
 }
 
+// jobLabels is [] for an empty list and null for none at all (nil): GitHub's
+// answer had no labels, so what the job asks for is not known.
 func jobLabels(values []string) string {
-	if len(values) == 0 {
-		return "[]"
-	}
 	raw, _ := json.Marshal(values)
 	return string(raw)
 }
