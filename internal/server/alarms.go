@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,6 +32,7 @@ const (
 	alarmQuietStart = 3 * time.Minute  // the machines report first
 	alarmLearnStart = 10 * time.Minute // what is not seen so soon after a start is not gone
 	alarmMany       = 3                // more new alarms than this go out as one message
+	alarmOnceKept   = 48 * time.Hour   // what happened once is known for longer than its alert is listed, a day
 	alarmRoundMax   = 15               // messages; Telegram takes 20 a minute in a group
 	alarmSetupFor   = 10 * time.Minute
 	alarmSetupEvery = 3 * time.Second
@@ -179,7 +181,7 @@ func (s *Server) alarmRound(ctx context.Context) {
 	if !failed {
 		a.lookAt.Store(&now)
 	}
-	rows, err := s.Store.Alarms(ctx, now.Add(-alarmRepeat))
+	rows, err := s.Store.Alarms(ctx, now.Add(-alarmOnceKept))
 	if err != nil {
 		s.logAlarms(ctx, "read the open alarms", err)
 		return
@@ -215,7 +217,12 @@ func alarmLooked(look mcp.Attention, event string) bool {
 	return slices.ContainsFunc(look.Checked, func(c mcp.Checked) bool { return c.Kind == kind && c.DataAt != nil })
 }
 
-type alarmKey struct{ event, machine string }
+type alarmKey struct {
+	event, machine string
+	occurrence     string // of a rule with once
+}
+
+func keyOf(a *store.Alarm) alarmKey { return alarmKey{a.Event, a.MachineID, a.Occurrence} }
 
 // alarmSeen is one event as the alerts show it now, by the worst of its codes.
 type alarmSeen struct {
@@ -245,9 +252,21 @@ func alertDue(a api.ScalerAlert) (due time.Time) {
 	return due
 }
 
+// alertOccurrence tells one start, stop or emergency release from the next, ""
+// when the alert is about none.
+func alertOccurrence(a api.ScalerAlert) string {
+	switch {
+	case a.ActionID != 0:
+		return strconv.FormatInt(a.ActionID, 10)
+	case strings.HasPrefix(a.EventID, "active-"): // it lasts
+		return ""
+	}
+	return a.EventID
+}
+
 // signInFails: azure_sign_in is raised, not only the certificate of its event.
 func signInFails(seen map[alarmKey]*alarmSeen) bool {
-	x := seen[alarmKey{azureSignIn, ""}]
+	x := seen[alarmKey{event: azureSignIn}]
 	return x != nil && x.code == azureSignIn
 }
 
@@ -267,7 +286,10 @@ func alarmsSeen(items []mcp.AttentionItem) map[alarmKey]*alarmSeen {
 		if x.rule = ruleOf(x.code, it.Severity); x.rule.fleet {
 			machine = ""
 		}
-		key := alarmKey{x.rule.event, machine}
+		key := alarmKey{event: x.rule.event, machine: machine}
+		if x.rule.once {
+			key.occurrence = it.Occurrence
+		}
 		if y := out[key]; y != nil {
 			if y.rule.rank >= x.rule.rank {
 				x, y = y, x
@@ -307,7 +329,11 @@ func stepAlarms(rows []*store.Alarm, seen map[alarmKey]*alarmSeen, absent func(e
 	open, ended, last := map[alarmKey]bool{}, map[alarmKey]int{}, map[alarmKey]*store.Alarm{}
 	signIn := signInFails(seen)
 	for _, a := range rows {
-		key := alarmKey{a.Event, a.MachineID}
+		key := keyOf(a)
+		if a.Occurrence != "" { // told once, or still to be told
+			open[key] = true
+			continue
+		}
 		if !a.OverAt.IsZero() {
 			if last[key] = a; a.Act && now.Sub(a.OverAt) < alarmRepeat {
 				ended[key]++
@@ -325,7 +351,7 @@ func stepAlarms(rows []*store.Alarm, seen map[alarmKey]*alarmSeen, absent func(e
 		if x.rule.level == alarmNotSent || open[key] {
 			continue
 		}
-		a := &store.Alarm{Event: key.event, MachineID: key.machine, Code: x.code, Rank: x.rule.rank, Act: x.rule.level == alarmAct, Machines: x.machines,
+		a := &store.Alarm{Event: key.event, MachineID: key.machine, Occurrence: key.occurrence, Code: x.code, Rank: x.rule.rank, Act: x.rule.level == alarmAct, Machines: x.machines,
 			Pending: store.AlarmNew, FirstSeen: now, Changed: now, DueAt: x.due}
 		a.Flapping = a.Act && ended[key] >= alarmPairs
 		if l := last[key]; l != nil {
@@ -405,7 +431,7 @@ func (s *Server) sendAlarms(ctx context.Context, ch alarmChannel, set *alarmSett
 	}
 	// A message says what is so now, else what was told before.
 	current := func(a *store.Alarm) *alarmSeen {
-		if x := seen[alarmKey{a.Event, a.MachineID}]; x != nil && a.OverAt.IsZero() && (x.rule.level == alarmAct || x.rule.level == alarmInfo && !a.Act) {
+		if x := seen[keyOf(a)]; x != nil && a.OverAt.IsZero() && (x.rule.level == alarmAct || x.rule.level == alarmInfo && !a.Act) {
 			return x
 		}
 		return &alarmSeen{code: a.Code, machines: a.Machines, rule: alarmRule{rank: a.Rank, level: map[bool]int{true: alarmAct, false: alarmInfo}[a.Act]}}
@@ -419,16 +445,34 @@ func (s *Server) sendAlarms(ctx context.Context, ch alarmChannel, set *alarmSett
 			return false
 		}
 		var texts []string
+		together := map[string][]*store.Alarm{}
 		for _, a := range batch {
+			if x := current(a); a.Occurrence != "" && toldAs(x.code, a.Act).several != "" {
+				together[x.code] = append(together[x.code], a)
+			}
+		}
+		for _, a := range batch {
+			a.Tries++
 			x := current(a)
-			var short []string
-			for _, id := range x.machines {
-				short = append(short, cmp.Or(names[id].Short, alarmName(id, ""))) // it may be removed meanwhile
+			short := func(a *store.Alarm) (out []string) {
+				for _, id := range current(a).machines {
+					out = append(out, cmp.Or(names[id].Short, alarmName(id, ""))) // it may be removed meanwhile
+				}
+				return out
+			}
+			if same := together[x.code]; a.Occurrence != "" && len(same) > 1 {
+				if a == same[0] {
+					var machines []string
+					for _, b := range same {
+						machines = append(machines, short(b)...)
+					}
+					texts = append(texts, alarmSeveral(same, x.code, machines))
+				}
+				continue
 			}
 			b := *a
 			b.Act = x.rule.level == alarmAct
-			texts = append(texts, alarmText(&b, x.code, short))
-			a.Tries++
+			texts = append(texts, alarmText(&b, x.code, short(a)))
 		}
 		if err := s.Store.SaveAlarms(ctx, batch); err != nil {
 			s.logAlarms(ctx, "store the alarms", err)
@@ -449,6 +493,9 @@ func (s *Server) sendAlarms(ctx context.Context, ch alarmChannel, set *alarmSett
 			}
 			a.Code, a.Act = x.code, x.rule.level == alarmAct
 			a.Pending, a.Tries, a.LastSent = "", 0, s.Now()
+			if a.Occurrence != "" {
+				a.OverAt = a.LastSent // it happened, and that is all
+			}
 		}
 		// Confirmed: this must be kept also when the server is stopping.
 		err := s.Store.SaveAlarms(context.WithoutCancel(ctx), batch)
@@ -460,18 +507,22 @@ func (s *Server) sendAlarms(ctx context.Context, ch alarmChannel, set *alarmSett
 	again := map[alarmKey]bool{} // it is back before its end was told
 	for _, a := range rows {
 		if a.OverAt.IsZero() {
-			again[alarmKey{a.Event, a.MachineID}] = true
+			again[keyOf(a)] = true
 		}
 	}
-	var first, alone, loud, over, quiet []*store.Alarm
+	var first, alone, once, loud, over, quietOnce, quiet []*store.Alarm
 	for _, a := range rows {
 		x := current(a)
 		switch {
 		case a.Pending == "":
-		case a.Pending == store.AlarmOver && again[alarmKey{a.Event, a.MachineID}]:
+		case a.Pending == store.AlarmOver && again[keyOf(a)]:
 			first = append(first, a)
 		case a.Pending == store.AlarmOver:
 			over = append(over, a)
+		case a.Occurrence != "" && a.Act:
+			once = append(once, a)
+		case a.Occurrence != "":
+			quietOnce = append(quietOnce, a)
 		case x.rule.level != alarmAct:
 			quiet = append(quiet, a)
 		case toldAs(x.code, true).alone:
@@ -498,13 +549,13 @@ func (s *Server) sendAlarms(ctx context.Context, ch alarmChannel, set *alarmSett
 		return
 	}
 	if st.Summary {
-		if send(len(loud) == 0, append(loud, quiet...)...) {
+		if send(len(once)+len(loud) == 0, slices.Concat(once, loud, quietOnce, quiet)...) {
 			st.Summary = false
 			s.logAlarms(ctx, "store the state", s.Store.PutState(context.WithoutCancel(ctx), store.StateAlarms, st))
 		}
 		return
 	}
-	_ = many(false, loud) && one(false, over) && many(true, quiet)
+	_ = send(false, once...) && many(false, loud) && one(false, over) && send(true, quietOnce...) && many(true, quiet)
 }
 
 // sendAlarm sends one message and keeps how it ended. false: not confirmed.

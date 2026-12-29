@@ -24,26 +24,29 @@ type Alarm struct {
 	ID        int64
 	Event     string
 	MachineID string // "": one for the whole fleet
-	Code      string
-	Rank      int
-	Act       bool
-	Machines  []string
-	Pending   string // "": nothing is due
-	Tries     int    // of the pending message
-	FirstSeen time.Time
-	LastSent  time.Time // zero: nothing was confirmed yet
-	Gone      bool      // not raised at the last look
-	Changed   time.Time // since when Gone is as it is
-	Flapping  bool      // it came and went too often: its end waits for an hour of quiet
-	DueAt     time.Time // zero: none is known
-	DueTold   time.Time // the DueAt that was announced
-	OverAt    time.Time // zero: open
+	// Occurrence is of what happened once, such as a lost job: which one it is.
+	// Its row is over as soon as it is told. "": something that lasts.
+	Occurrence string
+	Code       string
+	Rank       int
+	Act        bool
+	Machines   []string
+	Pending    string // "": nothing is due
+	Tries      int    // of the pending message
+	FirstSeen  time.Time
+	LastSent   time.Time // zero: nothing was confirmed yet
+	Gone       bool      // not raised at the last look
+	Changed    time.Time // since when Gone is as it is
+	Flapping   bool      // it came and went too often: its end waits for an hour of quiet
+	DueAt      time.Time // zero: none is known
+	DueTold    time.Time // the DueAt that was announced
+	OverAt     time.Time // zero: open
 }
 
 // Alarms returns the alarms that are open, not told yet or over since the given
 // time, oldest first.
 func (s *Store) Alarms(ctx context.Context, since time.Time) ([]*Alarm, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT id, event, machine_id, code, rank, act, machines, pending, tries, first_seen, last_sent, gone, changed, flapping, due_at, due_told, over_at
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, event, machine_id, occurrence, code, rank, act, machines, pending, tries, first_seen, last_sent, gone, changed, flapping, due_at, due_told, over_at
 		FROM alarms WHERE over_at = 0 OR pending <> '' OR over_at > ? ORDER BY id`, since.Unix())
 	if err != nil {
 		return nil, err
@@ -54,7 +57,7 @@ func (s *Store) Alarms(ctx context.Context, since time.Time) ([]*Alarm, error) {
 		var a Alarm
 		var machines string
 		var first, sent, changed, due, told, over int64
-		if err := rows.Scan(&a.ID, &a.Event, &a.MachineID, &a.Code, &a.Rank, &a.Act, &machines, &a.Pending, &a.Tries, &first, &sent, &a.Gone, &changed, &a.Flapping, &due, &told, &over); err != nil {
+		if err := rows.Scan(&a.ID, &a.Event, &a.MachineID, &a.Occurrence, &a.Code, &a.Rank, &a.Act, &machines, &a.Pending, &a.Tries, &first, &sent, &a.Gone, &changed, &a.Flapping, &due, &told, &over); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(machines), &a.Machines); err != nil {
@@ -98,16 +101,16 @@ func (s *Store) SaveAlarms(ctx context.Context, rows []*Alarm) error {
 			if err != nil {
 				return err
 			}
-			v := []any{a.Event, a.MachineID, a.Code, a.Rank, a.Act, string(machines), a.Pending, a.Tries, a.FirstSeen.Unix(), alarmUnix(a.LastSent), a.Gone, a.Changed.Unix(),
+			v := []any{a.Event, a.MachineID, a.Occurrence, a.Code, a.Rank, a.Act, string(machines), a.Pending, a.Tries, a.FirstSeen.Unix(), alarmUnix(a.LastSent), a.Gone, a.Changed.Unix(),
 				a.Flapping, alarmUnix(a.DueAt), alarmUnix(a.DueTold), alarmUnix(a.OverAt)}
 			if a.ID == 0 {
 				var id int64
-				if err := tx.QueryRowContext(ctx, `INSERT INTO alarms (event, machine_id, code, rank, act, machines, pending, tries, first_seen, last_sent, gone, changed, flapping, due_at, due_told, over_at)
-					VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`, v...).Scan(&id); err != nil {
+				if err := tx.QueryRowContext(ctx, `INSERT INTO alarms (event, machine_id, occurrence, code, rank, act, machines, pending, tries, first_seen, last_sent, gone, changed, flapping, due_at, due_told, over_at)
+					VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`, v...).Scan(&id); err != nil {
 					return err
 				}
 				ids[a] = id
-			} else if _, err := tx.ExecContext(ctx, `UPDATE alarms SET event = ?, machine_id = ?, code = ?, rank = ?, act = ?, machines = ?, pending = ?, tries = ?, first_seen = ?,
+			} else if _, err := tx.ExecContext(ctx, `UPDATE alarms SET event = ?, machine_id = ?, occurrence = ?, code = ?, rank = ?, act = ?, machines = ?, pending = ?, tries = ?, first_seen = ?,
 					last_sent = ?, gone = ?, changed = ?, flapping = ?, due_at = ?, due_told = ?, over_at = ? WHERE id = ?`, append(v, a.ID)...); err != nil {
 				return err
 			}

@@ -821,12 +821,13 @@ CREATE TABLE scaler_history (
 );
 `,
 	// v46: the alarms that go to a person (§3.11), one open row for each event
-	// and machine. id is the number in the message.
+	// and machine, and one for each thing that happened once. id is the number in the message.
 	`
 CREATE TABLE alarms (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   event      TEXT NOT NULL,
   machine_id TEXT NOT NULL,              -- '': one for the whole fleet
+  occurrence TEXT NOT NULL,              -- of what happened once: which one; '' for what lasts
   code       TEXT NOT NULL,              -- this and the next three: as last told
   rank       INTEGER NOT NULL,
   act        INTEGER NOT NULL,           -- 1: act now, 0: for information
@@ -842,7 +843,7 @@ CREATE TABLE alarms (
   due_told   INTEGER NOT NULL DEFAULT 0, -- the due_at that was announced
   over_at    INTEGER NOT NULL DEFAULT 0
 );
-CREATE UNIQUE INDEX alarms_open ON alarms(event, machine_id) WHERE over_at = 0;
+CREATE UNIQUE INDEX alarms_open ON alarms(event, machine_id, occurrence) WHERE over_at = 0;
 CREATE INDEX alarms_over ON alarms(over_at);
 `,
 }

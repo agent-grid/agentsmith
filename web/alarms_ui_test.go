@@ -169,7 +169,7 @@ await show("days later", { setup: { expires_at: at, problem: "expired" } });
 	want := `fine: done,done,done,done | Alarms go to the group.
 token refused: open,open,open,open | The group isn't confirmed. The last check below says why. | Telegram doesn't accept the token of @fake_bot any more. Paste a new one.
 connected: false
-later test failed: done,done,open,done,done | The last message wasn't confirmed. | Last message, not confirmed: Telegram refused the message, though the bot is in the group and may write. Try again later, or choose another group.
+later test failed: done,done,open,done | The last message wasn't confirmed. | Last message, not confirmed: Telegram refused the message, though the bot is in the group and may write. Try again later, or choose another group.
 not checked: done,open,open,open | The group isn't confirmed yet.
 points to a check: false true
 link: done,open,open,open | Next: the group.

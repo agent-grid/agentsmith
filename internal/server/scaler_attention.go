@@ -122,8 +122,9 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 		names[m.ID] = m.DisplayName
 	}
 	var out []api.ScalerAlert
+	var action int64 // that the alerts are about now
 	add := func(code, severity, machine string, since *time.Time, format string, args ...any) {
-		out = append(out, api.ScalerAlert{Code: code, Severity: severity, MachineID: machine, Machine: names[machine], Since: since, Text: fmt.Sprintf(format, args...)})
+		out = append(out, api.ScalerAlert{ActionID: action, Code: code, Severity: severity, MachineID: machine, Machine: names[machine], Since: since, Text: fmt.Sprintf(format, args...)})
 	}
 	name := func(id string) string {
 		if n := names[id]; n != "" {
@@ -138,6 +139,7 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 		if a.Kind != api.ScalerAuto || a.Stage == "" {
 			continue
 		}
+		action = a.ID
 		ended := a.EndedAt != nil && now.Sub(*a.EndedAt) < scalerAlertKept
 		if ended && a.LostJob != "" {
 			add("job_lost", mcp.SeverityCritical, a.MachineID, a.EndedAt, "A job was lost at a stop: GitHub gave %s job %s as it was being stopped. Run it again.", name(a.MachineID), a.LostJob)
@@ -250,6 +252,7 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 			}
 		}
 	}
+	action = 0
 	guard, err := s.guardAlerts(ctx, set, now, name)
 	if err != nil {
 		return nil, err
@@ -558,7 +561,7 @@ func (s *Server) attentionScaler(ctx context.Context, now time.Time, fresh func(
 		}
 		it := mcp.AttentionItem{ID: strings.TrimSuffix(mcp.KindScaler+":"+a.Code+":"+a.MachineID, ":"), Kind: mcp.KindScaler, Severity: a.Severity, Since: mcp.TimePtr(a.Since),
 			Summary: mcp.Clean(a.Text), Evidence: mcp.Evidence{ScalerCode: a.Code}, Next: mcp.Next{Tool: "fleet_summary", Args: map[string]string{}},
-			Machines: alertMachines(a), DueAt: alertDue(a)}
+			Machines: alertMachines(a), DueAt: alertDue(a), Occurrence: alertOccurrence(a)}
 		if a.MachineID != "" {
 			it.Subject.Machine = &mcp.MachineRef{ID: a.MachineID, Name: mcp.Clean(a.Machine)}
 		}

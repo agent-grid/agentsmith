@@ -25,6 +25,11 @@ type alarmRule struct {
 	ended string // when it is no longer raised; "": made from text
 	due   string // the extra message before a due time, with {time} and {affected}
 	alone bool   // never in one message with others
+	// once: it happened, and doesn't last. Each is told one time, without repeats
+	// and without an end. several is for more than one in the same look, with {n}
+	// and {affected}.
+	once    bool
+	several string
 	// azure: while the sign-in to Azure fails, that alarm says more, and this one
 	// isn't repeated.
 	azure bool
@@ -82,7 +87,8 @@ var alarmRules = func() map[alarmCode]alarmRule {
 		{mcp.KindBurstUnreachable, crit}:  act("On-demand machines may cost money and can't be deleted from here. Check the access to Azure, or delete them there."),
 		{mcp.KindBurstCleanup, crit}:      act("On-demand machines that should be gone may still cost money. Check the access to Azure, or delete them there."),
 
-		{"job_lost", crit}:  act("A job was lost when the machine was stopped. Find it on the dashboard and run it again."),
+		{"job_lost", crit}: {level: alarmAct, once: true, text: "A job was lost when the machine was stopped. Find it on the dashboard and run it again.",
+			several: "{n} jobs were lost when machines were stopped: {affected}. Find them on the dashboard and run them again."},
 		{azureSignIn, crit}: {level: alarmAct, rank: 2, text: "The sign-in to Azure fails. Nothing can be read or done there: no start, no stop, no check of shutdown times. Check the certificate and the app in Azure."},
 		// azure_sign_in takes its place once Azure refuses it: worse, not over.
 		{"certificate", crit}:      {level: alarmAct, event: azureSignIn, rank: 1, text: "The certificate for Azure has ended. Without a new one nothing can be read or done there. Install a new one."},
@@ -91,12 +97,15 @@ var alarmRules = func() map[alarmCode]alarmRule {
 		{"start_unresolved", warn}: act("It isn't known how its start ended. It may cost money without taking jobs. Look at it in Azure."),
 		{"stop_slow", warn}:        act("It was asked to turn off and hasn't confirmed it. It may still cost money. Look at it in Azure."),
 
-		{"runners_stale", warn}:   {level: alarmInfo, fleet: true, text: "GitHub's list of runners is too old, so machines are left as they are. {affected}Check the access to GitHub."},
-		{"certificate", warn}:     info("The certificate for Azure ends in less than two weeks. Without a new one nothing can be read or done there then."),
-		{"no_effect", warn}:       info("Its start or stop had no effect. It is left alone for an hour. Look at it in Azure."),
-		{"listeners_short", warn}: info("It started, but not all of its runners came back. Some jobs may wait longer. Check its runners."),
-		{"vm_gone", warn}:         info("Azure no longer knows this machine. Take it off the list, or correct its Azure id."),
-		{"hands_off", warn}:       info("It isn't started or stopped by itself, and somebody should check why. The dashboard shows the reason."),
+		{"runners_stale", warn}: {level: alarmInfo, fleet: true, text: "GitHub's list of runners is too old, so machines are left as they are. {affected}Check the access to GitHub."},
+		{"certificate", warn}:   info("The certificate for Azure ends in less than two weeks. Without a new one nothing can be read or done there then."),
+		{"no_effect", warn}: {level: alarmInfo, once: true, text: "Its start or stop had no effect. It is left alone for an hour. Look at it in Azure.",
+			several: "{n} starts or stops had no effect: {affected}. Each machine is left alone for an hour. Look at them in Azure."},
+		{"listeners_short", warn}: {level: alarmInfo, once: true, text: "It started, but not all of its runners came back. Some jobs may wait longer. Check its runners.",
+			several: "{n} starts didn't bring all runners back: {affected}. Some jobs may wait longer. Check the runners."},
+		{"vm_gone", warn}: info("Azure no longer knows this machine. Take it off the list, or correct its Azure id."),
+		{"hands_off", warn}: {level: alarmInfo, once: true, // an emergency release; the others last
+			text: "It is or was set aside, and somebody should look at that. The dashboard shows the reason."},
 		{"start_slow", warn}:      info("Its start takes longer than usual. It already costs money. Look at it if this goes on."),
 		{"stop_late", warn}:       info("It should be off, and no stop was sent. It costs money meanwhile. Look at it on the dashboard."),
 		{"stop_check_slow", warn}: info("It stays on because its jobs couldn't be checked in time. It costs money meanwhile."),
@@ -132,8 +141,9 @@ func ruleOf(code, severity string) alarmRule {
 // toldAs is the rule of a code at the level it is told at.
 func toldAs(code string, act bool) alarmRule {
 	for _, sev := range []string{mcp.SeverityCritical, mcp.SeverityWarning} {
-		if r := ruleOf(code, sev); r.level == alarmAct == act && r.level != alarmNotSent {
-			return r
+		// Only what the table has: ruleOf makes a rule for any critical code.
+		if r, ok := alarmRules[alarmCode{code, sev}]; ok && r.level != alarmNotSent && r.level == alarmAct == act {
+			return ruleOf(code, sev)
 		}
 	}
 	return ruleOf("", mcp.SeverityCritical)
@@ -176,13 +186,7 @@ func isAlnum(c byte) bool {
 // alarmText is the message that waits about a, in words of the table alone.
 // machines are the affected ones, short.
 func alarmText(a *store.Alarm, code string, machines []string) string {
-	r, affected := toldAs(code, a.Act), "several machines"
-	if len(machines) > 0 {
-		affected = strings.Join(machines[:min(len(machines), alarmAffected)], ", ")
-		if n := len(machines) - alarmAffected; n > 0 {
-			affected += fmt.Sprintf(" and %d more", n)
-		}
-	}
+	r, affected := toldAs(code, a.Act), alarmNamesText(machines)
 	head, text, tail := "ACT NOW", r.text, ""
 	switch {
 	case a.Pending == store.AlarmOver:
@@ -212,6 +216,44 @@ func alarmText(a *store.Alarm, code string, machines []string) string {
 		text = affected + ": " + text
 	}
 	return fmt.Sprintf("%s · No. %d\n%s%s", head, a.ID, text, tail)
+}
+
+// alarmSeveral is one message about all of rows, which happened once each.
+// machines are theirs, short, one for each row.
+func alarmSeveral(rows []*store.Alarm, code string, machines []string) string {
+	r, head := toldAs(code, rows[0].Act), "FOR INFORMATION"
+	if rows[0].Act {
+		head = "ACT NOW"
+	}
+	var ids, names []string
+	for _, a := range rows {
+		ids = append(ids, fmt.Sprint(a.ID))
+	}
+	count := map[string]int{}
+	for _, m := range machines {
+		if count[m]++; count[m] == 1 {
+			names = append(names, m)
+		}
+	}
+	for i, m := range names {
+		if count[m] > 1 {
+			names[i] = fmt.Sprintf("%s (%d)", m, count[m])
+		}
+	}
+	text := strings.NewReplacer("{n}", fmt.Sprint(len(rows)), "{affected}", alarmNamesText(names)).Replace(r.several)
+	return fmt.Sprintf("%s · No. %s\n%s", head, strings.Join(ids, ", "), text)
+}
+
+// alarmNamesText lists names, as many as fit.
+func alarmNamesText(names []string) string {
+	if len(names) == 0 {
+		return "several machines"
+	}
+	out := strings.Join(names[:min(len(names), alarmAffected)], ", ")
+	if n := len(names) - alarmAffected; n > 0 {
+		out += fmt.Sprintf(" and %d more", n)
+	}
+	return out
 }
 
 func alarmTimeText(t time.Time) string { return t.UTC().Format("2 Jan 15:04") + " UTC" }

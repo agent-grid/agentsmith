@@ -504,9 +504,11 @@ type AttentionItem struct {
 	Evidence Evidence `json:"evidence"`
 	Next     Next     `json:"next"`
 	// For the alarms (SPEC.md §3.11), not part of the answer: the ids of all
-	// affected machines, and when the alert says that something will happen.
-	Machines []string  `json:"-"`
-	DueAt    time.Time `json:"-"`
+	// affected machines, when the alert says that something will happen, and which
+	// start, stop or release it is about.
+	Machines   []string  `json:"-"`
+	DueAt      time.Time `json:"-"`
+	Occurrence string    `json:"-"`
 }
 
 // Checked is one kind evaluated, with its data's freshness.

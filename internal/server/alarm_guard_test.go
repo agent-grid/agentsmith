@@ -22,7 +22,7 @@ func TestGuardAlertReachesAlarms(t *testing.T) {
 		if a.Code != "guard_ends" {
 			continue
 		}
-		x := alarmsSeen(look.Items)[alarmKey{alarmGuard, ""}]
+		x := alarmsSeen(look.Items)[alarmKey{event: alarmGuard}]
 		if x == nil || x.code != a.Code || x.rule.level != alarmAct || a.DueAt == nil || !x.due.Equal(*a.DueAt) || len(a.Machines) < 2 || !slices.Equal(x.machines, alertMachines(a)) {
 			t.Fatalf("seen %+v of %+v", x, a)
 		}

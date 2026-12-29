@@ -131,7 +131,7 @@ export function alarmsCard(ctx) {
       return step(4, 'Alarms', false, note('What needs you now comes with sound, again every hour, and once more when it is over. What is only good to know comes once, without sound. Alarms that are open already come as one message.'),
         h('div', { class: 'row' }, button('alarms-on', 'Switch alarms on', () => act(() => ['ok', 'Alarms are on. The first look comes within a minute.'], () => api.patchAlarms({ enabled: true })), true)));
     }
-    return step(4, 'Alarms', sent(), note(`${st.open || 'None'} open`, st.waiting ? `, ${st.waiting} not confirmed yet: tried again every minute` : '', '. ', st.last_look_at ? `Last look ${clockOrStamp(st.last_look_at)}.` : 'The first look comes a few minutes after the server\'s start.'),
+    return step(4, 'Alarms', sent(), note(`${st.open || 'None'} open${st.waiting ? `, ${st.waiting} not confirmed yet: tried again every minute` : ''}. ${st.last_look_at ? `Last look ${clockOrStamp(st.last_look_at)}.` : 'The first look comes a few minutes after the server\'s start.'}`),
       h('div', { class: 'row' }, button('alarms-off', 'Switch alarms off', e => act(() => ['', 'Alarms are off.'], async () => (await confirmPassword({ ctx, opener: e.currentTarget, danger: true, confirmLabel: 'Switch off',
         detail: 'Nobody is told of an alarm any more, nor that an open one is over.', why: 'Asked again so that nobody at a signed-in browser can silence the alarms.', action: password => api.patchAlarms({ enabled: false, password }) }))?.value, ''))));
   }
@@ -158,6 +158,7 @@ export function alarmsCard(ctx) {
       }
     });
     names.hidden = !st.available || !fields.length;
+    if (names.hidden) return;
     names.replaceChildren(h('summary', null, 'Machine names in messages'), form);
   }
 

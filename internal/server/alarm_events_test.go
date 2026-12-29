@@ -166,7 +166,7 @@ func TestAlarmEndIsPrompt(t *testing.T) {
 		"guard_silent": {scalerItem("guard_silent", crit, "m_1"), guardEnded},
 		"guard_ends":   {scalerItem("guard_ends", crit, "m_1"), guardEnded},
 		"disk_full":    {machineItem(mcp.KindDiskFull, crit, "m_1"), "no longer raised: “A disk is almost full, and jobs there will fail.”"},
-		"job_lost":     {scalerItem("job_lost", crit, "m_1"), "no longer raised: “A job was lost when the machine was stopped.”"},
+		"stop_slow":    {scalerItem("stop_slow", warn, "m_1"), "no longer raised: “It was asked to turn off and hasn't confirmed it.”"},
 	} {
 		alert, ended := c.alert, "sound|"+c.ended
 		raised := func(t *testing.T) *soundEnv {
@@ -347,7 +347,7 @@ func TestGuardWhileSignInFails(t *testing.T) {
 // information is told once, silently.
 func TestAlarmRepeats(t *testing.T) {
 	e := newSoundEnv(t)
-	alert, info := scalerItem("job_lost", crit, "m_1"), scalerItem("vm_gone", warn, "m_1")
+	alert, info := scalerItem("stop_slow", warn, "m_1"), scalerItem("vm_gone", warn, "m_1")
 	e.want("raised", e.round(alert, info), "sound|ACT NOW · No. 1", "silent|FOR INFORMATION · No. 2")
 	e.want("two hours", e.rounds(121, alert, info), "sound|STILL OPEN since", "sound|STILL OPEN since")
 	e.fault = errors.New("no store")
@@ -489,7 +489,7 @@ func TestAlarmBeforeDue(t *testing.T) {
 // An answer that confirms nothing: the same message goes again, with its number.
 func TestAlarmSentUntilConfirmed(t *testing.T) {
 	e := newSoundEnv(t)
-	alert := scalerItem("job_lost", crit, "m_1")
+	alert := scalerItem("stop_slow", warn, "m_1")
 	e.down = 3
 	e.want("fails", e.rounds(3, alert))
 	rows, err := e.st.Alarms(t.Context(), e.now())
@@ -618,6 +618,11 @@ func TestAlarmWords(t *testing.T) {
 		if r.level == alarmNotSent {
 			continue
 		}
+		// Each goes out in its own words, a warning to act on too.
+		words, _, _ := strings.Cut(r.text, ". ")
+		if text := alarmText(&store.Alarm{ID: 12, Act: r.level == alarmAct, Pending: store.AlarmNew}, key.code, nil); !strings.Contains(text, words) {
+			t.Errorf("%v goes out as %q", key, text)
+		}
 		var all []string
 		for i := range 20 {
 			all = append(all, strings.Repeat("x", 18)+fmt.Sprint(10+i))
@@ -628,6 +633,12 @@ func TestAlarmWords(t *testing.T) {
 				text := alarmText(a, key.code, machines)
 				if bad.MatchString(text) || strings.ContainsAny(text, "{}") || len(text) > 700 || !strings.Contains(text, "No. 12\n") {
 					t.Errorf("%v, %s: %q", key, pending, text)
+				}
+			}
+			if r.several != "" {
+				a := &store.Alarm{ID: 12, Act: r.level == alarmAct}
+				if text := alarmSeveral([]*store.Alarm{a, a}, key.code, machines); bad.MatchString(text) || strings.ContainsAny(text, "{}") || len(text) > 700 || !strings.Contains(text, "No. 12, 12\n2 ") {
+					t.Errorf("%v, several: %q", key, text)
 				}
 			}
 		}
@@ -756,4 +767,106 @@ func TestNewAlarmIsOneRow(t *testing.T) {
 	e.want("at once", e.round(alert), "sound|ACT NOW · No. 1\nmachine-")
 	e.want("every hour", e.rounds(120, alert), "sound|Something new is wrong. Look at it.", "sound|STILL OPEN")
 	e.want("over", e.round(), "sound|no longer raised: “Something new is wrong.”")
+}
+
+func onceItem(code, severity, machine, occurrence string) mcp.AttentionItem {
+	it := scalerItem(code, severity, machine)
+	it.Subject.Machine = &mcp.MachineRef{ID: machine, Name: "outside name"}
+	it.Occurrence = occurrence
+	return it
+}
+
+func lostJob(machine, stop string) mcp.AttentionItem {
+	return onceItem("job_lost", crit, machine, stop)
+}
+
+// A lost job happened, and doesn't last: each sounds once and never again,
+// however long the dashboard lists it.
+func TestLostJobSoundsOnce(t *testing.T) {
+	const lost = "sound|A job was lost when the machine was stopped."
+	first, second := lostJob("m_1", "1"), lostJob("m_1", "2")
+	t.Run("a second one on the same machine", func(t *testing.T) {
+		e := newSoundEnv(t)
+		e.want("first", e.round(first), lost)
+		e.want("two hours", e.rounds(125, first))
+		e.want("second, the first still listed", e.round(first, second), lost)
+		e.want("again two hours", e.rounds(125, first, second))
+		e.want("no end", e.rounds(70))
+		e.want("listed again", e.rounds(5, first, second))
+	})
+	t.Run("restart", func(t *testing.T) {
+		e := newSoundEnv(t)
+		e.want("first", e.round(first), lost)
+		e.advance(23 * time.Hour)
+		e.restart()
+		e.want("the same", e.rounds(70, first))
+		e.want("another", e.round(first, second), lost)
+	})
+	t.Run("another group or switched on again", func(t *testing.T) {
+		e := newSoundEnv(t)
+		e.want("first", e.round(first), lost)
+		set, st, token, _, err := e.srv.alarmConfig(t.Context())
+		e.ok(err)
+		st.Summary = true
+		e.ok(e.st.PutAlarmChannel(t.Context(), token, set, st, true))
+		e.want("the same", e.rounds(5, first))
+	})
+	t.Run("no limit", func(t *testing.T) {
+		e := newSoundEnv(t)
+		var listed []mcp.AttentionItem
+		for i := range 8 {
+			listed = append(listed, lostJob("m_1", fmt.Sprint(i)))
+			e.want(fmt.Sprint("job ", i), e.round(listed...), lost)
+			e.want("gone for a look", e.round())
+		}
+	})
+	t.Run("several in one look", func(t *testing.T) {
+		e := newSoundEnv(t)
+		other := []mcp.AttentionItem{first, second, lostJob("m_2", "3")}
+		for i := range 5 {
+			other = append(other, machineItem(mcp.KindDiskFull, crit, fmt.Sprint("m_", i)))
+		}
+		got := e.round(other...)
+		e.want("one message", got, "sound|ACT NOW · No. ", "sound|5 messages at once")
+		if want := fmt.Sprintf("\n3 jobs were lost when machines were stopped: %s (2), %s. Find them", alarmName("m_1", ""), alarmName("m_2", "")); !strings.Contains(got[0], want) {
+			t.Errorf("%q, want %q", got[0], want)
+		}
+		e.want("once", e.rounds(30, other...))
+	})
+	t.Run("not confirmed", func(t *testing.T) {
+		e := newSoundEnv(t)
+		e.down = 3
+		e.want("fails", e.rounds(2, first))
+		e.want("fails after it is no longer listed", e.round())
+		e.want("told all the same", e.round(), "sound|ACT NOW · No. 1\n")
+		e.want("once", e.rounds(70, first))
+	})
+	t.Run("switched on with one listed", func(t *testing.T) {
+		e := newSoundEnv(t)
+		e.ok(e.st.PutState(t.Context(), store.StateAlarms, alarmChannelState{Summary: true}))
+		e.want("in the summary", e.round(first, second, machineItem(mcp.KindDiskFull, crit, "m_1")), "sound|2 messages at once:\n\nACT NOW · No. ")
+		e.want("once", e.rounds(30, first, second, machineItem(mcp.KindDiskFull, crit, "m_1")))
+	})
+}
+
+// The informations that happen once: a new one is told, silently, though the
+// one before is listed. What lasts isn't told anew.
+func TestInformationOnce(t *testing.T) {
+	for code, once := range map[string]bool{"no_effect": true, "listeners_short": true, "hands_off": true, "vm_gone": false} {
+		t.Run(code, func(t *testing.T) {
+			e := newSoundEnv(t)
+			first, second := onceItem(code, warn, "m_1", "1"), onceItem(code, warn, "m_1", "2")
+			e.want("first", e.round(first), "silent|FOR INFORMATION")
+			if got := e.rounds(125, first, second); once {
+				e.want("second", got, "silent|FOR INFORMATION")
+			} else {
+				e.want("second", got)
+			}
+		})
+	}
+	for want, a := range map[string]api.ScalerAlert{"7": {ActionID: 7}, "abc": {EventID: "abc"}, "": {EventID: "active-abc"}} {
+		if got := alertOccurrence(a); got != want {
+			t.Errorf("%+v: %q", a, got)
+		}
+	}
 }

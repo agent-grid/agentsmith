@@ -2729,6 +2729,7 @@ Critical alerts reach a person who isn't looking at the dashboard (#857), throug
 
 - **Act now:** with sound, repeated every hour until it is over, and one message when it is.
 - **For information:** once, without sound. Its end isn't told.
+- **What happened once** and doesn't last: `job_lost` (act now), and of the informations `no_effect`, `listeners_short` and the emergency release under `hands_off`. Each is told one time, at once, also while an earlier one is still listed. It has no repeats, no end and no limit. The id of the start, stop or release tells one from the next, also after a restart. Several of one code in the same look are one message with their number and the machines; a stop names at most one lost job. A lost job that was told isn't told again to another group.
 - **Not sent:** it stays on the dashboard.
 
 A test reads the codes from the source and fails when one has no level. A critical code that the table lacks is sent all the same, in general words. A new kind is one alert and one row.
@@ -2739,7 +2740,7 @@ A test reads the codes from the source and fails when one has no level. A critic
 
 **What isn't known is not over.** When the list can't be read, or is cut at its 100 rows, open events stay open and are repeated. The same holds for the first 10 minutes after the server's start, except for the guard's event, which goes by what is stored. While `azure_sign_in` is up, a guard's alert that is gone isn't over, and the hourly repeats of `guard_unread` and `guard_silent` are left out. Everything else about the guard is sent.
 
-**Coming and going.** After three ends of an event within an hour its next alarm still goes out at once, but its end waits for an hour of quiet. Until then the hourly message says "keeps coming and going" and whether it is raised right now. What got worse, or comes back with another due time, still sounds at once. An event that stays up for an hour is as any other again. The limit counts for each event on its own.
+**Coming and going.** After three ends of an event within an hour its next alarm still goes out at once, but its end waits for an hour of quiet. Until then the hourly message says "keeps coming and going" and whether it is raised right now. What got worse, or comes back with another due time, still sounds at once. An event that stays up for an hour is as any other again. The limit counts for each event on its own, and never holds back what happened once.
 
 **Before a due time.** An alert that names when Azure turns machines off gets one more message 20 minutes before, for each such time. None without a time, once it has passed, or when the alarm is over.
 
