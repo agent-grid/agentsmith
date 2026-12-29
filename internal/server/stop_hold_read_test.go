@@ -257,6 +257,31 @@ func TestHoldReadRunsOutOfTime(t *testing.T) {
 	}
 }
 
+// The reads of each minute leave the last tenth of an hour's requests to the jobs
+// behind a start: 300 of our own cap of 3,000, and as many of what GitHub has left
+// above the floor. A read that doesn't fit is none, so the wait begins again.
+func TestHoldReadsLeaveTheLastTenth(t *testing.T) {
+	for _, c := range []struct {
+		used, left int // left -1: GitHub says nothing of it
+		why        string
+	}{
+		{2680, -1, ""}, {2700, -1, holdReadFailed},
+		{0, 320, ""}, {0, 300, holdReadFailed},
+	} {
+		t.Run(fmt.Sprintf("%d used, %d left", c.used, c.left), func(t *testing.T) {
+			h := newHeldFixture(t)
+			h.held()
+			h.minute()
+			h.spent(c.used, c.left, time.Hour)
+			sent, _ := h.cost(h.follow)
+			refused := c.why != ""
+			if why, off := h.waits(); why.Why != c.why || off.IsZero() != refused || (sent == 0) != refused {
+				t.Errorf("%d requests, waits for %+v, off since %v; want %q", sent, why, off, c.why)
+			}
+		})
+	}
+}
+
 // Who may use the runners must be a list that GitHub gives. A group that lets
 // others in later, or one of the enterprise, is none.
 func TestHoldNeedsAClosedGroup(t *testing.T) {
