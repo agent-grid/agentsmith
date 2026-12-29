@@ -102,7 +102,7 @@ One line when something begins, one when it is over.
 
 | Code | Meaning | What to do |
 |---|---|---|
-| `no_answer` | the dashboard gives no whole, recent list of holds | look at the dashboard. After 20 minutes held machines get their labels back |
+| `no_answer` | the dashboard gives no whole, recent list of holds, or its clock is over 30 seconds from ours | look at the dashboard, and at both clocks. After 20 minutes held machines get their labels back |
 | `bad_answer`, `hold_label` | the dashboard answers something this version doesn't know, or uses another hold label | use the same version on both sides |
 | `no_decision` | the dashboard has decided nothing for 15 minutes | look at the dashboard: Azure will turn the machines off |
 | `github_failed`, `not_read` | GitHub gave no complete list of runners | look at the App's rights and GitHub's status |
