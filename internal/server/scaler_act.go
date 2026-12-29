@@ -428,6 +428,11 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 	row.AzureID = vmID
 
 	var hold stopHold
+	defer func() { // the whole wait was for nothing
+		if hold.id != 0 && result.Reason != "" && !slices.Contains(refusedOnce, result.Reason) {
+			s.stopTried(row.MachineID, holdWhy{result.Reason, result.Detail}, true)
+		}
+	}()
 	if stop {
 		if hold, err = s.scaler.holdOf(ctx, row.MachineID); err != nil {
 			return broken(err)
