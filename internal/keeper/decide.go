@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Hold.Phase. A closed hold is not in the answer.
@@ -116,7 +117,7 @@ type Input struct {
 	File  File
 	Holds *Holds              // nil without an answer
 	Seen  map[string][]Runner // by machine: what GitHub shows. No entry, or nil: not read
-	// Strays is how many other runners have our hold label: their machine was
+	// Strays is how many other runners are marked: their machine was
 	// taken out of the file too early.
 	Strays int
 	Power  map[string]string // by machine: the cloud's word, read this round. "" is not known
@@ -186,15 +187,19 @@ type Decision struct {
 type view struct {
 	read    bool
 	differs bool // a runner is gone, has another name, or is one too many
-	taken   bool // a runner has our hold label, also one that is not in the file
+	taken   bool // a runner has our hold label, also with others or one that is not in the file
 	// Runners of the file by index, by their labels. One in neither is normal
 	// or gone.
 	held, other []int
 }
 
+// marked: the runner has our hold label, alone or with others. That makes its
+// machine count as held. Only a runner with that label alone is put back.
+func (f File) marked(r Runner) bool { return labelSet(r.Labels)[fold(f.HoldLabel)] }
+
 func (f File) view(m Machine, seen []Runner) view {
 	isHeld := func(r Runner) bool { return sameLabels(r.Labels, []string{f.HoldLabel}) }
-	v := view{read: seen != nil, differs: len(seen) != len(m.Runners), taken: slices.ContainsFunc(seen, isHeld)}
+	v := view{read: seen != nil, differs: len(seen) != len(m.Runners), taken: slices.ContainsFunc(seen, f.marked)}
 	for i, want := range m.Runners {
 		at := slices.IndexFunc(seen, func(r Runner) bool { return sameID(r, want) })
 		if at < 0 {
@@ -223,10 +228,22 @@ func sameLabels(a, b []string) bool {
 	return maps.Equal(labelSet(a), labelSet(b))
 }
 
+// fold gives two texts the same form exactly when strings.EqualFold, which the
+// server compares labels with, calls them equal.
+func fold(s string) string {
+	return strings.Map(func(r rune) rune {
+		least := r
+		for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
+			least = min(least, next)
+		}
+		return least
+	}, s)
+}
+
 func labelSet(labels []string) map[string]bool {
 	out := make(map[string]bool, len(labels))
 	for _, l := range labels {
-		out[strings.ToLower(l)] = true
+		out[fold(l)] = true
 	}
 	return out
 }

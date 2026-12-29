@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -371,6 +372,14 @@ func TestDecideHeldAlone(t *testing.T) {
 		}
 	}
 	held["m1"] = seen(m, "held", "held")
+	// Also when the very file changes that the wait came from.
+	own := in
+	own.File = testFile(t)
+	own.Alone = waited(own.File, own.File.Machines[0])
+	own.File.Machines[0].Runners[0].Labels[0] = "other"
+	if got := Decide(own); len(got.Writes) != 0 {
+		t.Fatalf("the file of the wait was changed: %+v", got)
+	}
 	// The same entry in another order goes on waiting.
 	same := in
 	same.File = testFile(t)
@@ -434,7 +443,7 @@ func TestDecideAfterEachWrite(t *testing.T) {
 			}
 			// Killed after the first write.
 			w := got.Writes[0]
-			i := slices.IndexFunc(now["m1"], func(r Runner) bool { return r.GitHubID == w.Runner.GitHubID })
+			i := slices.IndexFunc(now["m1"], func(r Runner) bool { return sameRunner(r, w.Runner) })
 			now["m1"][i].Labels = w.Labels
 		}
 		if !done {
@@ -471,6 +480,23 @@ func TestDecideHoldsAtMostMaxHeld(t *testing.T) {
 	if got := Decide(in); len(got.Writes) != 0 || !slices.Contains(got.Reports, Report{"m2", HeldEnough}) {
 		t.Fatalf("with an unknown held runner: %+v", got)
 	}
+	// The hold label with another one: nothing is put back, and it still counts.
+	mixed := []string{"STOP-HOLD", "manual"}
+	in.Holds = answer(holdOf(m1, 1, PhaseRelease), holdOf(m2, 2, PhaseHold))
+	for name, change := range map[string]func([]Runner) []Runner{
+		"listed":               func(r []Runner) []Runner { r[0].Labels = mixed; return r },
+		"renamed":              func(r []Runner) []Runner { r[0].Labels, r[0].Name = mixed, "x"; return r },
+		"another organization": func(r []Runner) []Runner { r[0].Labels, r[0].Scope = mixed, "x"; return r },
+		"extra": func(r []Runner) []Runner {
+			return append(r, Runner{GitHubID: 99, Name: "x", Scope: "acme", Labels: mixed})
+		},
+	} {
+		now["m1"] = change(seen(m1))
+		if got := Decide(in); len(got.Writes) != 0 || !slices.Contains(got.Reports, Report{"m2", HeldEnough}) {
+			t.Errorf("%s with the hold label and another: %+v", name, got)
+		}
+	}
+	in.Holds = answer(holdOf(m2, 2, PhaseHold))
 	now["m1"] = seen(m1)
 	in.Strays = 1
 	if got := Decide(in); len(got.Writes) != 0 || !slices.Contains(got.Reports, Report{"m2", HeldEnough}) {
@@ -489,11 +515,12 @@ func TestDecideSameNumberInTwoOrganizations(t *testing.T) {
 	now := allNormal(f)
 	for range 2 {
 		now["m1"] = seen(m, "held", "normal")
-		slices.Reverse(m.Runners) // the order in GitHub's answer
+		want := []Write{{MachineID: "m1", Runner: m.Runners[0], Labels: m.Runners[0].Labels}}
+		slices.Reverse(m.Runners) // the order in the file
 		got := Decide(Input{File: f, Holds: answer(holdOf(m, 1, PhaseRelease)), Seen: now, Now: t0})
 		slices.Reverse(now["m1"])
 		again := Decide(Input{File: f, Holds: answer(holdOf(m, 1, PhaseRelease)), Seen: now, Now: t0})
-		if len(got.Writes) != 1 || !sameWrites(got.Writes, again.Writes) || len(got.Reports)+len(again.Reports) != 0 {
+		if len(now["m1"]) != 2 || !sameWrites(got.Writes, want) || !sameWrites(again.Writes, want) || len(got.Reports)+len(again.Reports) != 0 {
 			t.Fatalf("%+v\n%+v", got, again)
 		}
 	}
@@ -520,6 +547,17 @@ func TestDecideSetsNoOldHold(t *testing.T) {
 		got := Decide(Input{File: f, Holds: a, Seen: allNormal(f), Now: t0})
 		if len(got.Writes) != c.writes || (c.writes == 0) != reflect.DeepEqual(got.Reports, []Report{{"m1", HoldOld}}) {
 			t.Errorf("%+v: %+v", c, got)
+		}
+	}
+}
+
+func TestFoldIsEqualFold(t *testing.T) {
+	texts := []string{"stop-hold", "STOP-HOLD", "\u017ftop-hold", "i", "I", "\u0130", "\u0131", "k", "\u212a", "\u03c3", "\u03c2", "\u03a3", "linux"}
+	for _, a := range texts {
+		for _, b := range texts {
+			if (fold(a) == fold(b)) != strings.EqualFold(a, b) {
+				t.Errorf("%q and %q", a, b)
+			}
 		}
 	}
 }

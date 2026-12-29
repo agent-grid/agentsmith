@@ -37,6 +37,8 @@ func TestParse(t *testing.T) {
 		"max_held in capitals":   {`"max_held": 1`, `"max_held": 1, "MAX_HELD": 2`},
 		"long s in a key":        {`"scope": "acme"`, `"scope": "acme", "\u017fcope": "other"`},
 		"the same, escaped":      {`"max_held": 1`, `"max_held": 1, "lead_\u017f": 7200`},
+		"long s in a VM":         {"/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/ci/providers/Microsoft.Compute/virtualMachines/build-2", "/sub\u017fcriptions/00000000-0000-4000-8000-000000000001/resourceGroups/ci/providers/Microsoft.Compute/virtualMachines/build-1"},
+		"the hold label again":   {`"labels": ["linux"]`, `"labels": ["\u017ftop-hold"]`},
 		"half a character":       {`"stop-hold"`, `"stop\ud800"`},
 		"not UTF-8":              {`"stop-hold"`, "\"stop\xff\""},
 		"runner id twice in one": {`"github_id": 11`, `"github_id": 13, "github_id": 11`},

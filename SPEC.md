@@ -2791,7 +2791,7 @@ A test reads the codes from the source and fails when one has no level. A critic
    "runners": [{"github_id": 11, "name": "build-1-a", "scope": "acme", "labels": ["linux", "x64"]}]}]}
 ```
 
-- `hold_label`: only for the keeper. A job that asks for it would reach held runners, so no workflow may name it.
+- `hold_label`: only for the keeper, and written exactly as the server writes it (`stop-hold`), though labels of runners are compared without case. A job that asks for it would reach held runners, so no workflow may name it.
 - `max_held`: the most machines held at once, whatever the server asks (1 to 200).
 - `lead_s`: how far ahead the shutdown time is moved (5400 to 43200).
 - `machines`: at most 200, each with **every** runner (at most 50) it has and that runner's exact normal labels. `scope` is an organization.
@@ -2808,7 +2808,7 @@ Each round compares the server's holds (`scaler_holds`) with what GitHub shows o
 | `hold` | some held, some normal | goes on with the normal ones |
 | `hold` | anything else on one runner | nothing more; `labels_changed` |
 | `hold`, asked for over 15 minutes ago by the server's or the keeper's clock | normal | nothing; `hold_old`. The server sends no stop under it any more |
-| `hold`, `max_held` machines are held | normal | waits; `held_enough`. The oldest hold goes first. A machine counts as held when any runner on it has the hold label, in the file or not, or its runners could not be read; so does each held runner of no listed machine |
+| `hold`, `max_held` machines are held | normal | waits; `held_enough`. The oldest hold goes first. A machine counts as held when any runner on it has the hold label, alone or with others, in the file or not, or its runners could not be read; so does each held runner of no listed machine |
 | `stop_sent` | any, also not read | nothing and no report, whatever its age |
 | `release` | held or partly held | puts the normal labels back, each round until GitHub shows them. A runner with other labels stays as it is; `labels_changed` |
 | `hold` | a runner is gone, has another name or is one too many | nothing; `roster_differs` |

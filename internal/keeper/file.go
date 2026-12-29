@@ -84,7 +84,9 @@ func Load(path string) (File, error) {
 		return File{}, err
 	}
 	if err := checkPath(path); err != nil {
-		return File{}, err
+		// The reason names a way out that is only the agent's.
+		reason, _, _ := strings.Cut(err.Error(), ";")
+		return File{}, fmt.Errorf("the list and every folder above it must belong to root and be writable by nobody else: %s", reason)
 	}
 	// Only root can have put it there. A pipe would still hang the open.
 	if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
@@ -202,12 +204,12 @@ func (f File) validate() error {
 			case len(r.Labels) == 0:
 				return fmt.Errorf("machine %s: runner %d has no labels", m.ID, r.GitHubID)
 			}
-			labels := map[string]bool{strings.ToLower(f.HoldLabel): true}
+			labels := map[string]bool{fold(f.HoldLabel): true}
 			for _, l := range r.Labels {
-				if !validLabel(l) || labels[strings.ToLower(l)] {
+				if !validLabel(l) || labels[fold(l)] {
 					return fmt.Errorf("machine %s: a label of runner %d is not valid, is there twice or is the hold label", m.ID, r.GitHubID)
 				}
-				labels[strings.ToLower(l)] = true
+				labels[fold(l)] = true
 			}
 		}
 	}

@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const (
@@ -271,7 +272,8 @@ func ValidVMID(id string) bool { return validVMID(id) }
 // a URL path: nothing after the name, so no other resource and no action.
 func validVMID(id string) bool {
 	m := vmRE.FindStringSubmatch(id)
-	return m != nil && uuidRE.MatchString(m[1]) && validSegment(m[2], 90) && validSegment(m[3], 64)
+	// (?i) also takes the long s for an s.
+	return m != nil && !strings.ContainsFunc(id, func(r rune) bool { return r > unicode.MaxASCII }) && uuidRE.MatchString(m[1]) && validSegment(m[2], 90) && validSegment(m[3], 64)
 }
 
 // validSegment reports whether s is safe as one part of a URL path.
