@@ -80,10 +80,11 @@ func TestBudgetPauseRaisedCapKeepsGitHubLimit(t *testing.T) {
 }
 
 // pausedStore has a budget row at the cap of 400 with its pause saved, as a
-// server before a restart left it.
+// server before a restart left it. The fast read is at its own cap too: it
+// would make a read right after the start (#890).
 func pausedStore(t *testing.T, st *store.Store, token string, t0 time.Time) {
 	t.Helper()
-	b := githubBudget{Minutes: capMinutes(t0), PausedUntil: t0.Add(budgetWindow)}
+	b := githubBudget{Minutes: capMinutes(t0), FastMinutes: capMinutes(t0), PausedUntil: t0.Add(budgetWindow)}
 	if err := st.PutState(t.Context(), budgetKey(token), b); err != nil {
 		t.Fatal(err)
 	}

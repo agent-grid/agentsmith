@@ -87,40 +87,11 @@ jobs:
   test:
     if: \${{ always() || (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}" ci.yml
 
-paths_guard="\${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true') }}"
-ui_guard="\${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.changes.outputs.ui != 'false') }}"
-expect ok ui-guard "on: pull_request
-jobs:
-  ui:
-    if: $ui_guard" ci.yml
-expect fail ui-guard-other-job "on: pull_request
+# A job that another job lets run or skips needs the plain guard too.
+expect fail guard-with-another-condition "on: pull_request
 jobs:
   race-server-first:
-    if: $ui_guard" ci.yml
-expect fail ui-guard-other-file "on: pull_request
-jobs:
-  ui:
-    if: $ui_guard" w.yml
-expect fail ui-guard-loose "on: pull_request
-jobs:
-  ui:
-    if: \${{ github.event_name != 'pull_request' || needs.changes.outputs.ui != 'false' }}" ci.yml
-for job in race-server-first race-server-rest race-server-third race-server-fourth; do
-	fixture="on: pull_request
-jobs:
-  $job:
-    if: $paths_guard"
-	expect ok "docs-guard-$job" "$fixture" ci.yml
-	expect fail "docs-guard-other-workflow-$job" "$fixture" w.yml
-done
-expect fail docs-guard-on-extra-lane "on: pull_request
-jobs:
-  race-server-extra:
-    if: $paths_guard" ci.yml
-expect fail docs-guard-on-policy "on: pull_request
-jobs:
-  policy:
-    if: $paths_guard" ci.yml
+    if: \${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.changes.outputs.docs_only != 'true' }}" ci.yml
 
 # A skipped required job can look green. Verify the real job runs after every
 # outcome, reads each dependency, and rejects even one missing result.
@@ -129,15 +100,17 @@ if ! ALWAYS_GUARD="$always_guard" "$YQ" -e '
 	.jobs.test as $job | ($job.steps[] | select(.id == "aggregate")) as $gate | $gate.env as $env
 	| [
 		($job.if == strenv(ALWAYS_GUARD)),
-		(($job.needs | join(" ")) == "changes race-server-first race-server-rest race-server-third race-server-fourth policy"),
+		(($job.needs | join(" ")) == "race-server-first race-server-rest race-server-third race-server-fourth policy"),
 		(($job.steps | map(select(.id == "aggregate")) | length) == 1),
-		($env.CLASSIFICATION == "${{ needs.changes.result }}"),
-		($env.DOCS_ONLY == "${{ needs.changes.outputs.docs_only }}"),
 		($gate.if == "always()"),
 		($env.FIRST == "${{ needs.race-server-first.result }}"),
+		($env.FIRST_DOCS_ONLY == "${{ needs.race-server-first.outputs.docs_only }}"),
 		($env.REST == "${{ needs.race-server-rest.result }}"),
+		($env.REST_DOCS_ONLY == "${{ needs.race-server-rest.outputs.docs_only }}"),
 		($env.THIRD == "${{ needs.race-server-third.result }}"),
+		($env.THIRD_DOCS_ONLY == "${{ needs.race-server-third.outputs.docs_only }}"),
 		($env.FOURTH == "${{ needs.race-server-fourth.result }}"),
+		($env.FOURTH_DOCS_ONLY == "${{ needs.race-server-fourth.outputs.docs_only }}"),
 		($env.POLICY == "${{ needs.policy.result }}")
 	] | all
 ' "$ci" >/dev/null; then
@@ -159,7 +132,7 @@ done
 # Folded jobs retain the formerly separate checks and use only four heavy
 # slots. A race step can run even after an earlier check in that job failed.
 if ! "$YQ" -e '
-	((.jobs | keys | sort | join(" ")) == "changes policy race-server-first race-server-fourth race-server-rest race-server-third test ui")
+	((.jobs | keys | sort | join(" ")) == "policy race-server-first race-server-fourth race-server-rest race-server-third test ui")
 	and (.jobs."race-server-first".steps | any_c(.name == "build all targets"))
 	and (.jobs."race-server-first".steps | any_c(.name == "windows build and vet"))
 	and (.jobs."race-server-rest".steps | any_c(.name == "goreleaser snapshot"))
@@ -180,43 +153,141 @@ for mapping in race-server-first:first race-server-rest:rest race-server-third:t
 		fail=1
 	fi
 done
-run=$("$YQ" -r '.jobs.test.steps[] | select(.id == "aggregate") | .run' "$ci")
-for mode in full docs; do
-	case "$mode" in
-		full) docs_only=false; expected=success ;;
-		docs) docs_only=true; expected=skipped ;;
+# No job waits for another one but the required gate. Each heavy job and ui
+# classifies the pull request itself, all with the same step, and every later
+# step is skipped when there is nothing to check. The race steps are skipped
+# with setup-go, whose success they need (checked above).
+paths_run=$("$YQ" -r '.jobs."race-server-first".steps[] | select(.id == "paths") | .run' "$ci")
+waiting=$("$YQ" -r '.jobs | to_entries | .[] | select(.value | has("needs")) | .key' "$ci")
+if [ "$waiting" != test ]; then
+	echo "FAIL only the required gate may wait for other jobs, got: $waiting"
+	fail=1
+fi
+for job in race-server-first race-server-rest race-server-third race-server-fourth ui; do
+	unconditional=$(JOB="$job" "$YQ" -r '
+		explode(.) | .jobs[strenv(JOB)].steps | .[] | select(has("if") | not) | .name // .uses // .run' "$ci" | sed 's/@.*//' | tr '\n' ',')
+	want='Start job resource sampling,actions/checkout,Classify the changes,'
+	[ "$job" != ui ] || want='Start job resource sampling,empty the workspace and make a new home,actions/checkout,Classify the changes,'
+	if [ "$unconditional" != "$want" ]; then
+		echo "FAIL $job steps without a condition: want $want got $unconditional"
+		fail=1
+	fi
+	paths_step=$(JOB="$job" "$YQ" -r '
+		explode(.) | .jobs[strenv(JOB)].steps | .[] | select(.id == "paths") | .run' "$ci")
+	if [ -z "$paths_step" ] || [ "$paths_step" != "$paths_run" ]; then
+		echo "FAIL $job does not classify the pull request like the others"
+		fail=1
+	fi
+	reported=$(JOB="$job" "$YQ" -r '.jobs[strenv(JOB)].outputs.docs_only' "$ci")
+	if [ "$job" != ui ] && [ "$reported" != '${{ steps.paths.outputs.docs_only }}' ]; then
+		echo "FAIL $job does not report what it found to the gate"
+		fail=1
+	fi
+	# The rest runs unless there is nothing to check. A wrong condition would
+	# skip tests while the job, and with it the required gate, stays green. So
+	# every step with another condition is listed here, in order.
+	usual="steps.paths.outputs.docs_only != 'true'"
+	[ "$job" != ui ] || usual="steps.paths.outputs.ui != 'false'"
+	lane=${job#race-server-}
+	race="sh scripts/test-go-race.sh $lane: \${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup_go.outcome == 'success' }}
+remove Node: always()
+Upload $lane shard timings: \${{ !cancelled() }}
+Report job resource samples: always()"
+	case "$job" in
+		race-server-rest) want="goreleaser snapshot: steps.changes.outputs.run == 'true'
+release layout and install: steps.changes.outputs.run == 'true'
+clean the workspace: always() && steps.changes.outputs.run == 'true'
+$race" ;;
+		race-server-third) want="race lane routing tests: steps.changes.outputs.run == 'true'
+race lane planner tests: steps.changes.outputs.run == 'false'
+$race" ;;
+		ui) want="upload the screenshots: always() && steps.paths.outputs.ui == 'true'
+Report job resource samples: always()
+remove everything built and fetched: always()" ;;
+		*) want=$race ;;
 	esac
-	for lane in CLASSIFICATION FIRST REST THIRD FOURTH POLICY; do
-		for result in success failure skipped cancelled ''; do
-			want=failure
-			case "$lane" in
-				CLASSIFICATION|POLICY) [ "$result" != success ] || want=success ;;
-				*) [ "$result" != "$expected" ] || want=success ;;
-			esac
-			if env GITHUB_EVENT_NAME=pull_request DOCS_ONLY="$docs_only" \
-				CLASSIFICATION=success FIRST="$expected" REST="$expected" \
-				THIRD="$expected" FOURTH="$expected" POLICY=success "$lane=$result" sh -ec "$run"; then
-				got=success
-			else
-				got=failure
+	got=$(JOB="$job" USUAL="$usual" "$YQ" -r '
+		explode(.) | .jobs[strenv(JOB)].steps | .[] | select(has("if") and .if != strenv(USUAL))
+		| (.name // .uses // .run) + ": " + .if' "$ci")
+	if [ "$got" != "$want" ]; then
+		echo "FAIL $job steps with another condition: want $want got $got"
+		fail=1
+	fi
+	# The conditions name other steps by their id. One that no step has is
+	# empty, which would skip a step or never skip it.
+	ids=$(JOB="$job" "$YQ" -r '
+		explode(.) | .jobs[strenv(JOB)].steps | .[] | select(has("id")) | .id + "=" + (.uses // .name)' "$ci" | sed 's/@.*//' | tr '\n' ' ')
+	want='checkout=actions/checkout paths=Classify the changes setup_go=actions/setup-go '
+	case "$job" in
+		race-server-rest) want="${want}changes=release files changed " ;;
+		race-server-third) want="${want}changes=race lane files changed " ;;
+		ui) want='paths=Classify the changes ' ;;
+	esac
+	if [ "$ids" != "$want" ]; then
+		echo "FAIL $job step ids: want $want got $ids"
+		fail=1
+	fi
+	# The classification compares the merge commit with its first parent.
+	depth=$(JOB="$job" "$YQ" -r '
+		explode(.) | .jobs[strenv(JOB)].steps | .[] | select((.uses // "") | test("^actions/checkout@")) | .with."fetch-depth"' "$ci")
+	case "$depth" in
+		0 | 2) ;;
+		*)
+			echo "FAIL $job checks out without the pull request's base: fetch-depth $depth"
+			fail=1
+			;;
+	esac
+done
+run=$("$YQ" -r '.jobs.test.steps[] | select(.id == "aggregate") | .run' "$ci")
+gate() { # gate EVENT DOCS_ONLY [NAME=VALUE...]
+	event=$1 docs=$2
+	shift 2
+	env GITHUB_EVENT_NAME="$event" FIRST=success REST=success THIRD=success FOURTH=success POLICY=success \
+		FIRST_DOCS_ONLY="$docs" REST_DOCS_ONLY="$docs" THIRD_DOCS_ONLY="$docs" FOURTH_DOCS_ONLY="$docs" \
+		"$@" sh -ec "$run"
+}
+for docs in true false; do
+	if ! gate pull_request "$docs"; then
+		echo "FAIL required test refuses a good pull request with docs_only=$docs"
+		fail=1
+	fi
+	for lane in FIRST REST THIRD FOURTH POLICY; do
+		for result in failure skipped cancelled ''; do
+			if gate pull_request "$docs" "$lane=$result"; then
+				echo "FAIL required test accepted $lane=$result with docs_only=$docs"
+				fail=1
 			fi
-			if [ "$got" != "$want" ]; then
-				echo "FAIL required test in $mode mode with $lane=$result: want $want, got $got"
+		done
+	done
+	# One heavy job that disagrees, or says nothing, about what changed.
+	for lane in FIRST REST THIRD FOURTH; do
+		for other in true false ''; do
+			[ "$other" != "$docs" ] || continue
+			if gate pull_request "$docs" "${lane}_DOCS_ONLY=$other"; then
+				echo "FAIL required test accepted docs_only=$docs with $lane saying '$other'"
 				fail=1
 			fi
 		done
 	done
 done
-for mode in 'push:true' 'workflow_dispatch:true' 'pull_request:' 'pull_request:unknown'; do
-	if env GITHUB_EVENT_NAME="${mode%:*}" DOCS_ONLY="${mode#*:}" CLASSIFICATION=success \
-		FIRST=skipped REST=skipped THIRD=skipped FOURTH=skipped POLICY=success sh -ec "$run"; then
-		echo "FAIL required test accepted skipped lanes for $mode"
+for event in push workflow_dispatch schedule; do
+	if ! gate "$event" false; then
+		echo "FAIL required test refuses a good $event run"
+		fail=1
+	fi
+	if gate "$event" true; then
+		echo "FAIL required test accepted untested heavy jobs on $event"
+		fail=1
+	fi
+done
+for docs in '' unknown; do
+	if gate pull_request "$docs"; then
+		echo "FAIL required test accepted docs_only='$docs'"
 		fail=1
 	fi
 done
 
 # Exercise the real classifier against tiny Git commits without scheduling CI.
-paths_run=$("$YQ" -r '.jobs.changes.steps[] | select(.id == "paths") | .run' "$ci")
 (
 	cd "$tmp"
 	git -c init.defaultBranch=main init -q fixture-repo || exit 1
