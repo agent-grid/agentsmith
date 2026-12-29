@@ -137,7 +137,8 @@ type fake struct {
 	now      time.Time
 	pauses   []time.Duration
 	jtis     map[string]bool
-	issued   int // tokens handed out
+	issued   int    // tokens handed out
+	scope    string // what a token must be asked for; set between requests
 }
 
 // newFake is a client whose two hosts are the fake. Its token endpoint
@@ -146,6 +147,7 @@ func newFake(t *testing.T) (*fake, *Client) {
 	t.Helper()
 	f := &fake{t: t, handlers: map[string]http.HandlerFunc{}, now: testNow, jtis: map[string]bool{}}
 	f.idle = sync.NewCond(&f.mu)
+	f.scope = "https://management.azure.com/.default"
 	f.handlers["POST "+tokenPath] = func(w http.ResponseWriter, r *http.Request) {
 		f.checkAssertion(r)
 		reply(200, tokenBody(f.nextToken(), 3600))(w, r)
@@ -284,7 +286,7 @@ func (f *fake) checkAssertion(r *http.Request) {
 		"grant_type":            "client_credentials",
 		"client_id":             testClient,
 		"client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
-		"scope":                 "https://management.azure.com/.default",
+		"scope":                 f.scope,
 	} {
 		if got := form.Get(name); got != want {
 			t.Errorf("token request %s = %q, want %q", name, got, want)

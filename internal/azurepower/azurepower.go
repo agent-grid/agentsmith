@@ -20,6 +20,7 @@ import (
 const (
 	loginURL      = "https://login.microsoftonline.com"
 	managementURL = "https://management.azure.com"
+	vaultURL      = "https://vault.azure.net"
 
 	// Pinned: Azure changes behavior only under a new version.
 	// https://learn.microsoft.com/en-us/rest/api/compute/virtual-machines/get?view=rest-compute-2025-04-01
@@ -120,7 +121,8 @@ type Client struct {
 	// tokenLock holds one value while the cached token is read or renewed.
 	// A channel, so that waiting for it ends with the caller's context.
 	tokenLock chan struct{}
-	cached    token
+	cached    token // for the management host
+	vault     token
 }
 
 // Format prints a fixed word for every verb, so that no log line gets the
