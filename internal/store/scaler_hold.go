@@ -175,7 +175,8 @@ func (s *Store) EndedHolds(ctx context.Context, since time.Time) (map[string]Sca
 // HeldWork is a job for which a held machine must not be stopped.
 type HeldWork struct {
 	Repo  string
-	Ended bool // it is over: a held runner had it, or no runner ever did
+	Given bool // to a held runner
+	Ended bool
 }
 
 // HeldWork looks through the stored jobs since h was asked for, for one that a
@@ -218,6 +219,7 @@ func heldWork(ctx context.Context, q queryer, h ScalerHold, access []StopListene
 			}
 			c := ScalerCheck{Listeners: []StopListener{{ID: l.ID, Name: l.Name, Repos: []string{w.Repo}, Labels: append(slices.Clone(l.Labels), scaler.StopHoldLabel)}}}
 			if (serves || org && !known) && c.HoldsStop(w.Repo, id, name, labels) {
+				w.Given = id != 0 || name != ""
 				return w, nil
 			}
 		}

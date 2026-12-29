@@ -142,17 +142,34 @@ func (r holdReason) String() string {
 	return string(raw)
 }
 
-// endHold lets the machine's runners go and says why. false: a stop was sent
-// under the hold and may still turn the machine off.
-func (s *Server) endHold(ctx context.Context, h store.ScalerHold, why holdWhy) (bool, error) {
-	err := s.Store.ReleaseHold(ctx, h.ID, s.Now(), holdReason{Why: why.Why, Detail: why.Detail}.String())
+// endHold lets the machine's runners go, unless a stop was sent under the hold
+// and may still turn the machine off, and notes in h that it did and why.
+func (s *Server) endHold(ctx context.Context, h *store.ScalerHold, why holdWhy) error {
+	reason := holdReason{Why: why.Why, Detail: why.Detail}.String()
+	err := s.Store.ReleaseHold(ctx, h.ID, s.Now(), reason)
 	if errors.Is(err, store.ErrHoldSent) {
-		return false, nil
+		return nil
 	}
 	if err == nil {
+		h.Phase, h.Reason = store.HoldRelease, reason
 		s.Log.Info("scaler hold let go", "hold", h.ID, "machine_id", h.MachineID, "why", why.Why, "detail", why.Detail)
 	}
-	return err == nil, err
+	return err
+}
+
+// storedWork is why the machine must not be stopped by the jobs that are stored
+// since h was asked for, Why "" for no reason. access as in store.HeldWork.
+func (s *Server) storedWork(ctx context.Context, h store.ScalerHold, access []store.StopListener) (why holdWhy, err error) {
+	work, err := s.Store.HeldWork(ctx, h, access)
+	switch {
+	case err != nil || work.Repo == "":
+		return why, err
+	case work.Given:
+		return holdWhy{holdRunnerBusy, work.Repo}, nil
+	case work.Ended:
+		return holdWhy{holdJobEnded, work.Repo}, nil
+	}
+	return holdWhy{holdJobWaits, work.Repo}, nil
 }
 
 // stopHold is the hold that a stop is sent under.
@@ -326,7 +343,7 @@ func (s *Server) checkHold(ctx context.Context, h store.ScalerHold, off time.Tim
 		return false
 	}
 	if v.end.Why != "" {
-		if _, err := s.endHold(ctx, h, v.end); err != nil {
+		if err := s.endHold(ctx, &h, v.end); err != nil {
 			s.Log.Warn("a hold could not be let go", "hold", h.ID, "err", err)
 		}
 		return false
@@ -477,12 +494,8 @@ func (s *Server) followHolds(ctx context.Context) error {
 			s.cantHold(m.MachineID, why)
 			continue
 		}
-		let, err := s.endHold(ctx, m.ScalerHold, why)
-		if err != nil {
+		if err := s.endHold(ctx, &machines[i].ScalerHold, why); err != nil {
 			return err
-		}
-		if let {
-			machines[i].Phase = store.HoldRelease
 		}
 	}
 	if err := s.readForHolds(ctx, machines, watchedRepos(settings)); err != nil {
@@ -521,8 +534,14 @@ func (s *Server) dropHolds(ctx context.Context, now time.Time, d scaler.Decision
 				why.Detail = r.Reason
 			}
 		}
-		_, e := s.endHold(ctx, h, why)
-		err = errors.Join(err, e)
+		if why.Detail == "" { // most likely a job that needs it
+			if work, e := s.storedWork(ctx, h, nil); work.Why != "" {
+				why = work
+			} else {
+				err = errors.Join(err, e)
+			}
+		}
+		err = errors.Join(err, s.endHold(ctx, &h, why))
 	}
 	return err
 }
@@ -626,19 +645,13 @@ func (s *Server) askHold(ctx context.Context, m heldMachine, r *holdRead, watche
 func (s *Server) watchHold(ctx context.Context, m heldMachine, r *holdRead, watched map[string]bool) error {
 	v := m.judge(r, watched)
 	if v.end.Why == "" { // what other reads stored counts too, as from before a restart
-		work, err := s.Store.HeldWork(ctx, m.ScalerHold, v.listeners)
-		switch {
-		case err != nil:
+		var err error
+		if v.end, err = s.storedWork(ctx, m.ScalerHold, v.listeners); err != nil {
 			return err
-		case work.Ended:
-			v.end = holdWhy{holdJobEnded, work.Repo}
-		case work.Repo != "":
-			v.end = holdWhy{holdJobWaits, work.Repo}
 		}
 	}
 	if v.end.Why != "" {
-		_, err := s.endHold(ctx, m.ScalerHold, v.end)
-		return err
+		return s.endHold(ctx, &m.ScalerHold, v.end)
 	}
 	c := &s.scaler.holds
 	c.mu.Lock()

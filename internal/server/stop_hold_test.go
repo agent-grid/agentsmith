@@ -67,6 +67,22 @@ func (h *heldFixture) admit(repos ...string) {
 	h.e.watch(repos...)
 }
 
+// queueEvery sets how often the waiting jobs are read.
+func (h *heldFixture) queueEvery(d time.Duration) {
+	h.t.Helper()
+	if err := h.e.st.PutSetting(h.t.Context(), store.SettingQueueIntervalS, int(d/time.Second)); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// stored is a job of acme/web that fits machine 1 and that GitHub's lists do not
+// show, as an earlier read stored it. runner 0: none has it or had it.
+func (h *heldFixture) stored(status, conclusion string, runner int64) {
+	h.t.Helper()
+	id := h.job(status, "", 0)
+	h.exec(`UPDATE jobs SET labels_json = '["linux","size-s"]', conclusion = ?, runner_id = NULLIF(?, 0) WHERE id = ?`, conclusion, runner, id)
+}
+
 // turn lets a minute pass: what the agents say, the sync, a decision, and a read
 // for the holds.
 func (h *heldFixture) turn() {
@@ -210,7 +226,7 @@ func TestStopNeedsProvenHold(t *testing.T) {
 // and the reason says it: the owner puts the labels back. What only leaves a gap
 // in the proof lets the 300 s begin again.
 func TestHoldDuringTheWait(t *testing.T) {
-	const web = "acme/web"
+	const web, api2 = "acme/web", "acme/api"
 	job := func(runStatus string, labels []string, status string) func(h *heldFixture) {
 		return func(h *heldFixture) { h.q.add(web, 50, h.e.now(), runStatus, labels, status) }
 	}
@@ -221,10 +237,11 @@ func TestHoldDuringTheWait(t *testing.T) {
 		event func(h *heldFixture)
 		ends  holdWhy
 	}{
-		"a job that fits":       {job("queued", customS, "queued"), holdWhy{holdJobWaits, web}},
-		"a job without labels":  {job("queued", nil, "queued"), holdWhy{holdJobWaits, web}},
-		"a job for stop-hold":   {job("queued", stopHeld, "queued"), holdWhy{holdJobWaits, web}},
-		"waits for an approval": {job("waiting", customS, "waiting"), holdWhy{holdApproval, web}},
+		"a job that fits":          {job("queued", customS, "queued"), holdWhy{holdJobWaits, web}},
+		"a job without labels":     {job("queued", nil, "queued"), holdWhy{holdJobWaits, web}},
+		"a job for stop-hold":      {job("queued", stopHeld, "queued"), holdWhy{holdJobWaits, web}},
+		"waits for an approval":    {job("waiting", customS, "waiting"), holdWhy{holdApproval, web}},
+		"in the second repository": {func(h *heldFixture) { h.q.add(api2, 50, h.e.now(), "queued", customS, "queued") }, holdWhy{holdJobWaits, api2}},
 		"given up by GitHub": {func(h *heldFixture) {
 			now := h.e.now()
 			hr := h.q.add(web, 50, now, "completed", customS, "completed")
@@ -234,8 +251,18 @@ func TestHoldDuringTheWait(t *testing.T) {
 		"gone from GitHub":                      {gh(func(h *heldFixture) { h.gh.gone[101] = true }), holdWhy{holdRunnerNew, "build-1-a"}},
 		"a label of its own":                    {gh(func(h *heldFixture) { h.gh.own[101] = true }), holdWhy{holdOwnLabels, "build-1-a"}},
 		"the group is open":                     {gh(func(h *heldFixture) { h.visibility = "all" }), holdWhy{holdGroupOpen, "ci"}},
-		"one repository more that nobody reads": {gh(func(h *heldFixture) { h.admits = append(h.admits, "acme/api") }), holdWhy{holdNotWatched, "acme/api"}},
-		"stops are off":                         {func(h *heldFixture) { h.live(false, true) }, holdWhy{holdSwitchedOff, ""}},
+		"one repository more that nobody reads": {gh(func(h *heldFixture) { h.admits = append(h.admits, "acme/docs") }), holdWhy{holdNotWatched, "acme/docs"}},
+		"the jobs are read every two minutes":   {func(h *heldFixture) { h.queueEvery(2 * time.Minute) }, holdWhy{holdQueueSlow, ""}},
+		"a job that only the store knows": {func(h *heldFixture) {
+			h.stored("queued", "", 0)
+		}, holdWhy{holdJobWaits, web}},
+		"one that ended with no runner": {func(h *heldFixture) {
+			h.stored("completed", "", 0)
+		}, holdWhy{holdJobEnded, web}},
+		"one that ended on it": {func(h *heldFixture) {
+			h.stored("completed", "", 101)
+		}, holdWhy{holdRunnerBusy, web}},
+		"stops are off": {func(h *heldFixture) { h.live(false, true) }, holdWhy{holdSwitchedOff, ""}},
 		"it is needed": {func(h *heldFixture) {
 			h.set(func(s *api.ScalerSettings) {
 				h.setUp(s)
@@ -245,6 +272,7 @@ func TestHoldDuringTheWait(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHeldFixture(t)
+			h.admit(web, api2)
 			h.held()
 			h.turn()
 			c.event(h)
@@ -267,13 +295,19 @@ func TestHoldDuringTheWait(t *testing.T) {
 			holdWhy{holdNoLabel, "build-1-a"}},
 		"the runs can't be read": {
 			func(h *heldFixture) {
-				h.q.edit(func() { h.q.fail = func(p string) bool { return strings.HasSuffix(p, "/runs") } })
+				h.q.edit(func() { h.q.fail = func(p string) bool { return p == "/repos/acme/web/actions/runs" } })
 			},
 			func(h *heldFixture) { h.q.edit(func() { h.q.fail = nil }) }, holdWhy{holdReadFailed, web}},
+		"the second repository can't be read": {
+			func(h *heldFixture) {
+				h.q.edit(func() { h.q.fail = func(p string) bool { return strings.HasPrefix(p, "/repos/"+api2) } })
+			},
+			func(h *heldFixture) { h.q.edit(func() { h.q.fail = nil }) }, holdWhy{holdReadFailed, api2}},
 		"GitHub is down": {gh(func(h *heldFixture) { h.gh.down = true }), gh(func(h *heldFixture) { h.gh.down = false }), holdWhy{holdReadFailed, "acme"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHeldFixture(t)
+			h.admit(web, api2)
 			off := h.held()
 			h.turn()
 			c.event(h)
