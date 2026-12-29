@@ -348,6 +348,9 @@ func (s *Server) recordQueueSample(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	if err := s.watchReleaseWaits(ctx, p); err != nil && ctx.Err() == nil {
+		s.Log.Warn("could not note how long release jobs wait", "err", err)
+	}
 	q := store.QueueSample{T: now, Waiting: p.now.Jobs, IdleCantTake: p.now.IdleCantTake, OldestWaitS: longestWait(p.jobs, p.queueAt)}
 	// Per repo, so a project filter can sum its repos' waits: watched repos
 	// only (jobs of a repo unwatched in the last 72 h still count in the

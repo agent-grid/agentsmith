@@ -46,6 +46,9 @@ type Config struct {
 	// secrets table.
 	GitHubTokenCommand []string `json:"github_token_command,omitempty"`
 	GitHubTokenURL     string   `json:"github_token_url,omitempty"`
+	// ReleaseWorkflows are names of workflows whose jobs are release jobs,
+	// beside those that releaseJob knows by their labels or name (SPEC.md §3.11).
+	ReleaseWorkflows []string `json:"release_workflows,omitempty"`
 	// Dev is `server run --dev` (SPEC.md §8, "Development"): loopback only,
 	// one-time sign-in link, no GitHub polling, its own session cookie, live
 	// reload. DevUI, with Dev only, serves the UI from that directory.

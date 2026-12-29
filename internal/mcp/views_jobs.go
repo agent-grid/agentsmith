@@ -553,13 +553,17 @@ func (r *Attention) Cut() bool { return cutTail(&r.Items, &r.Truncated) }
 
 // Attention kinds and severities.
 const (
-	KindMachineOffline  = "machine_offline"
-	KindRunnerFailing   = "runner_failing"
-	KindQueueRising     = "queue_rising"
-	KindLoadHigh        = "load_high"
-	KindAgentBehind     = "agent_behind"
-	KindDiskFull        = "disk_full"
-	KindGitHubSyncStale = "github_sync_stale"
+	KindMachineOffline = "machine_offline"
+	KindRunnerFailing  = "runner_failing"
+	KindQueueRising    = "queue_rising"
+	// Release jobs (SPEC.md §3.11): one that waits with no busy runner for it, and
+	// one that its runner refused before the first step.
+	KindReleaseJobWaiting = "release_job_waiting"
+	KindReleaseJobRefused = "release_job_refused"
+	KindLoadHigh          = "load_high"
+	KindAgentBehind       = "agent_behind"
+	KindDiskFull          = "disk_full"
+	KindGitHubSyncStale   = "github_sync_stale"
 	// KindQueueReadStale: the waiting and running jobs were read more than
 	// 90 seconds ago while GitHub is connected (SPEC.md §3.1 "Queue read"):
 	// nothing acts on them; or the fast read fails and stops are held for it,
@@ -610,7 +614,7 @@ const (
 )
 
 // AttentionKinds lists every kind, in the order Checked reports them.
-var AttentionKinds = []string{KindMachineOffline, KindRunnerFailing, KindQueueRising, KindLoadHigh, KindAgentBehind, KindDiskFull, KindGitHubSyncStale, KindQueueReadStale, KindRunUnread, KindQueueIncomplete, KindRepoExposed, KindMemoryPressure, KindJobsSlow, KindObservedRunnerExposed, KindGitHubTokenSource,
+var AttentionKinds = []string{KindMachineOffline, KindRunnerFailing, KindQueueRising, KindReleaseJobWaiting, KindReleaseJobRefused, KindLoadHigh, KindAgentBehind, KindDiskFull, KindGitHubSyncStale, KindQueueReadStale, KindRunUnread, KindQueueIncomplete, KindRepoExposed, KindMemoryPressure, KindJobsSlow, KindObservedRunnerExposed, KindGitHubTokenSource,
 	KindBurstUnknown, KindBurstPaused, KindBurstUnreachable, KindBurstCleanup, KindBurstClock, KindBurstBlind, KindScaler, KindCostLimit}
 
 // ---------------------------------------------------------------------------

@@ -400,6 +400,9 @@ func (s *Server) attentionAll(ctx context.Context) (mcp.Attention, error) {
 	if err := s.attentionQueue(ctx, now, status, settings.WatchedRepos, github); err != nil {
 		return out, err
 	}
+	if err := s.attentionRelease(ctx, now, settings.PollIntervalS, read, fresh, github); err != nil {
+		return out, err
+	}
 	step(ctx, "attn_queue")
 
 	// load_high
@@ -484,7 +487,7 @@ func compareSince(a, b *mcp.Time) int {
 // last hour (Store.Waits) above both 120 s and twice the 24 h before it (at least 10 jobs),
 // and one critical item per repo and label set with a job waiting more than
 // 10 minutes: now, or, while GitHub sync is stale, among the jobs last known
-// to wait, which the item says with their time.
+// to wait, which the item says with their time. Release jobs never make it critical.
 func (s *Server) attentionQueue(ctx context.Context, now time.Time, status api.GitHubStatus, watched []string, add func(mcp.AttentionItem)) error {
 	records, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-25 * time.Hour), To: now})
 	if err != nil {
@@ -532,6 +535,7 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, status api.G
 		labels []string
 		repo   string
 		group  string // routing.GroupKey, to find its Overview.waiting group
+		crit   bool   // one waits over attnQueueWaitCrit; release jobs have an item of their own
 	}
 	waits := map[key]*wait{}
 	for _, q := range queued {
@@ -559,6 +563,7 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, status api.G
 		if since := q.WaitsSince(); since.Before(w.oldest) {
 			w.oldest = since
 		}
+		w.crit = w.crit || at.Sub(q.WaitsSince()) > attnQueueWaitCrit && !s.releaseJob(q.Labels, q.Workflow)
 	}
 	if len(waits) == 0 {
 		return nil
@@ -574,7 +579,7 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, status api.G
 	}
 	for k, w := range waits {
 		sev := mcp.SeverityWarning
-		if at.Sub(w.oldest) > attnQueueWaitCrit {
+		if w.crit {
 			sev = mcp.SeverityCritical
 		}
 		ev := mcp.Evidence{WaitS: secondsSince(at, w.oldest), Jobs: ptr(w.n), RunnersAffected: w.n}

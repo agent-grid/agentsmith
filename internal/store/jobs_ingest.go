@@ -232,8 +232,12 @@ func (s *Store) SaveOpenRunJobs(ctx context.Context, repo string, run github.Run
 			return false, err
 		}
 	}
+	again, err := noteSetups(ctx, tx, run, jobs, now)
+	if err != nil {
+		return false, err
+	}
 	synced := any(run.Updated.Unix())
-	if toCome {
+	if toCome || again {
 		synced = nil
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE runs SET jobs_synced_updated_at=?,jobs_synced_attempt=?,jobs_read_at=?
