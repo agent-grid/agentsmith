@@ -4,7 +4,8 @@ name: CI
 # Only releases have a runner label of their own.
 # All jobs but `test` start side by side: each heavy job classifies the pull
 # request itself, so none waits for another job first. On a docs-only pull
-# request the heavy jobs end after that step. Main and manual runs do everything.
+# request the heavy jobs test nothing after that step. Runs on main, manual runs
+# and the daily run do everything.
 # A daily run on main, at the quietest hour, race-tests SQLite too.
 #
 # - race-server-first: Go checks, cross-builds and the first duration-weighted
@@ -247,8 +248,8 @@ jobs:
             fi
           fi
           printf 'docs_only=%s\nui=%s\n' "$docs_only" "$ui" >> "$GITHUB_OUTPUT"
-      # On a docs-only pull request this and every step after it is skipped. The
-      # race steps need its success.
+      # On a docs-only pull request this and every later step that builds or tests
+      # is skipped. The race steps need its success.
       - &setup-go
         id: setup_go
         if: steps.paths.outputs.docs_only != 'true'
@@ -721,7 +722,7 @@ jobs:
           exec "$dir/run" node scripts/ui-check/run.mjs "$dir/agentsmith" \
             "$dir/browser/chrome-headless-shell/chrome-headless-shell" "$dir/tmp" "$dir/screenshots"
       - name: upload the screenshots
-        if: always() && steps.paths.outputs.ui != 'false'
+        if: always() && steps.paths.outputs.ui == 'true'
         env: *ui_home
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

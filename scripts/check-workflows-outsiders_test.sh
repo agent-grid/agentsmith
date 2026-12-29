@@ -183,14 +183,60 @@ for job in race-server-first race-server-rest race-server-third race-server-four
 		echo "FAIL $job does not report what it found to the gate"
 		fail=1
 	fi
-	setup_if=$(JOB="$job" "$YQ" -r '
-		explode(.) | .jobs[strenv(JOB)].steps | .[] | select((.uses // "") | test("^actions/setup-go@")) | .if' "$ci")
-	want="steps.paths.outputs.docs_only != 'true'"
-	[ "$job" != ui ] || want="steps.paths.outputs.ui != 'false'"
-	if [ "$setup_if" != "$want" ]; then
-		echo "FAIL $job sets up Go if: $setup_if"
+	# The rest runs unless there is nothing to check. A wrong condition would
+	# skip tests while the job, and with it the required gate, stays green. So
+	# every step with another condition is listed here, in order.
+	usual="steps.paths.outputs.docs_only != 'true'"
+	[ "$job" != ui ] || usual="steps.paths.outputs.ui != 'false'"
+	lane=${job#race-server-}
+	race="sh scripts/test-go-race.sh $lane: \${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup_go.outcome == 'success' }}
+remove Node: always()
+Upload $lane shard timings: \${{ !cancelled() }}
+Report job resource samples: always()"
+	case "$job" in
+		race-server-rest) want="goreleaser snapshot: steps.changes.outputs.run == 'true'
+release layout and install: steps.changes.outputs.run == 'true'
+clean the workspace: always() && steps.changes.outputs.run == 'true'
+$race" ;;
+		race-server-third) want="race lane routing tests: steps.changes.outputs.run == 'true'
+race lane planner tests: steps.changes.outputs.run == 'false'
+$race" ;;
+		ui) want="upload the screenshots: always() && steps.paths.outputs.ui == 'true'
+Report job resource samples: always()
+remove everything built and fetched: always()" ;;
+		*) want=$race ;;
+	esac
+	got=$(JOB="$job" USUAL="$usual" "$YQ" -r '
+		explode(.) | .jobs[strenv(JOB)].steps | .[] | select(has("if") and .if != strenv(USUAL))
+		| (.name // .uses // .run) + ": " + .if' "$ci")
+	if [ "$got" != "$want" ]; then
+		echo "FAIL $job steps with another condition: want $want got $got"
 		fail=1
 	fi
+	# The conditions name other steps by their id. One that no step has is
+	# empty, which would skip a step or never skip it.
+	ids=$(JOB="$job" "$YQ" -r '
+		explode(.) | .jobs[strenv(JOB)].steps | .[] | select(has("id")) | .id + "=" + (.uses // .name)' "$ci" | sed 's/@.*//' | tr '\n' ' ')
+	want='checkout=actions/checkout paths=Classify the changes setup_go=actions/setup-go '
+	case "$job" in
+		race-server-rest) want="${want}changes=release files changed " ;;
+		race-server-third) want="${want}changes=race lane files changed " ;;
+		ui) want='paths=Classify the changes ' ;;
+	esac
+	if [ "$ids" != "$want" ]; then
+		echo "FAIL $job step ids: want $want got $ids"
+		fail=1
+	fi
+	# The classification compares the merge commit with its first parent.
+	depth=$(JOB="$job" "$YQ" -r '
+		explode(.) | .jobs[strenv(JOB)].steps | .[] | select((.uses // "") | test("^actions/checkout@")) | .with."fetch-depth"' "$ci")
+	case "$depth" in
+		0 | 2) ;;
+		*)
+			echo "FAIL $job checks out without the pull request's base: fetch-depth $depth"
+			fail=1
+			;;
+	esac
 done
 run=$("$YQ" -r '.jobs.test.steps[] | select(.id == "aggregate") | .run' "$ci")
 gate() { # gate EVENT DOCS_ONLY [NAME=VALUE...]
