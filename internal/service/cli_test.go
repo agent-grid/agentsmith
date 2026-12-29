@@ -13,7 +13,7 @@ import (
 )
 
 func TestServiceReinstallAndIdempotentUninstall(t *testing.T) {
-	for _, role := range []string{"agent", "server", "keeper"} {
+	for _, role := range roles {
 		for _, platform := range []string{"launchd", "systemd"} {
 			t.Run(platform+"/"+role, func(t *testing.T) {
 				path := filepath.Join(t.TempDir(), "unit")

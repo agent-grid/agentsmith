@@ -299,7 +299,7 @@ func TestBurstOneWayOut(t *testing.T) {
 			"StopAnswer", "OperationState", "OperationSucceeded", "OperationFailed", "OperationOpen", // what became of one stop
 			"Schedule"}, // the answer of a read: when Azure itself turns a VM off
 		// The keeper (SPEC.md §3.12) reads, signs in and moves shutdown times. It can't start or stop a machine.
-		"azurepower internal/keeper/azure.go": {"VM", "Config", "New", "ValidVMID", "Running", "Starting", "Deallocated", "Unknown", "Schedule",
+		"azurepower internal/keeper/azure.go": {"VM", "Config", "New", "ValidVMID", "Running", "Starting", "Deallocated", "Unknown", "Schedule", "Error", "CodeNotFound",
 			"ManagementURL", "ScheduleURL", "ParseSchedule"}, // it alone moves shutdown times,
 		// A program apart from the server: nothing else reaches its right to set labels.
 		"keeper cmd/agentsmith/main.go": {"Main"},

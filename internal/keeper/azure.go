@@ -2,6 +2,7 @@ package keeper
 
 import (
 	"context"
+	"errors"
 
 	"github.com/agent-grid/agentsmith/internal/azurepower"
 )
@@ -54,12 +55,17 @@ func newOnlooker(id AzureIdentity) (onlooker, error) {
 	return onlooker{c}, err
 }
 
+// see is the power state of a VM and its daily shutdown, "" when it has none that
+// fits. With an error the power state is still there when Azure said it.
 func (o onlooker) see(ctx context.Context, vmID string) (power, clock string, err error) {
 	vm, err := o.client.Read(ctx, vmID)
 	if err != nil {
 		return "", "", err
 	}
 	s, err := o.client.Schedule(ctx, vmID)
+	if none := (*azurepower.Error)(nil); errors.As(err, &none) && none.Code == azurepower.CodeNotFound {
+		err = nil // the VM is there and has no schedule
+	}
 	if err == nil && s.Enabled {
 		clock = s.Clock
 	}

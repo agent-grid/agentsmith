@@ -198,11 +198,11 @@ One line when something begins, one when it is over.
    }
    ```
 
-   The limits must fit what renews the time. With a renewal to 23 hours from now every 4 hours, at least 19 hours are left, so 18 hours (`64800`) means that one was missed. The upper limit must be above the 23 hours and below 24: a time that ran out looks almost 24 hours away again, so 23 hours and 15 minutes (`83700`) finds that.
+   The limits must fit what renews the time. With a renewal to 23 hours from now every 4 hours, at least 19 hours are left, so 18 hours (`64800`) means that one was missed. The upper limit must be above the 23 hours and at most 23 hours and 30 minutes (`84600`): a time that ran out looks almost 24 hours away again, so 23 hours and 15 minutes (`83700`) finds that. When something else renews one of the machines with another lead, give that machine its own `min_left_s` and `max_left_s` beside its `should_run`; they count instead of the list's.
 5. **Try it** as the watch's account: `agentsmith keeper watch --once` prints each machine and ends with exit 0 when all is well. It sends nothing to the outside alarm.
-6. **Install it:** `sudo agentsmith service install watch --user USER`. Wait until the outside alarm got its first request. Then set `min_left_s` above what is left now, say `82800`, see that the outside alarm goes off, and set it back.
+6. **Install it:** `sudo agentsmith service install watch --user USER`. Wait until the outside alarm got its first request. Then try the alarm, with at least one machine that has `should_run: true`: set `min_left_s` above what `--once` says is left, but below `max_left_s`, wait until the outside alarm goes off, set it back, and wait until the outside alarm says that all is well again.
 
-**Before you stop a machine on purpose,** set its `should_run` to `false`, and back to `true` once it runs again. Limits and machines count from the next look. After a change of the sign-in or of `alarm_url_file`, and after `agentsmith upgrade`, install the service again.
+**Before planned work on a machine, and before you stop one on purpose,** set its `should_run` to `false`, and back to `true` once it runs again and its time is renewed. Meanwhile the watch says nothing about it. It doesn't look at runners: the dashboard's own alerts about the machine and its runners are apart from this. Limits and machines count from the next look. After a change of the sign-in or of `alarm_url_file`, and after `agentsmith upgrade`, install the service again.
 
 | Code | Meaning |
 |---|---|
@@ -211,4 +211,6 @@ One line when something begins, one when it is over.
 | `time_too_long` | its shutdown is further away than `max_left_s`: the time has just passed, or somebody set another one |
 | `shutdown_unfit` | it has no daily shutdown in UTC that is on |
 | `azure_not_read` | Azure gave no answer, or refused: look at the sign-in and the rights |
-| `list_refused`, `restart_needed`, `alarm_failed` | as above |
+| `list_refused` | the list can't be used: `agentsmith keeper watch --once` says why |
+| `restart_needed` | the sign-in or `alarm_url_file` changed: install the service again |
+| `alarm_failed` | the outside alarm did not take the request: look at its address |
