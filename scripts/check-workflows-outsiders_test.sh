@@ -149,7 +149,7 @@ if ! ALWAYS_GUARD="$always_guard" "$YQ" -e '
 fi
 for mapping in race-server-first:first race-server-rest:rest race-server-third:third \
 	race-server-fourth:other race-server-fourth:fourth race-server-fifth:fifth race-server-sixth:sixth \
-	race-server-seventh:seventh race-server-eighth:eighth; do
+	race-server-seventh:seventh race-server-eighth:store-and-burst race-server-eighth:eighth; do
 	job=${mapping%:*}
 	lane=${mapping#*:}
 	if ! JOB="$job" LANE="$lane" "$YQ" -e '
@@ -157,6 +157,16 @@ for mapping in race-server-first:first race-server-rest:rest race-server-third:t
 		| any_c(.run == ("sh scripts/test-go-race.sh " + strenv(LANE)) and .env.CGO_ENABLED == "1")
 	' "$ci" >/dev/null; then
 		echo "FAIL $job must run its race lane with cgo enabled"
+		fail=1
+	fi
+done
+# The packages outside internal/server run two at a time.
+for mapping in race-server-fourth:other race-server-eighth:store-and-burst; do
+	if ! JOB="${mapping%:*}" LANE="${mapping#*:}" "$YQ" -e '
+		.jobs[strenv(JOB)].steps
+		| any_c(.run == ("sh scripts/test-go-race.sh " + strenv(LANE)) and .env.GOFLAGS == "-p=2")
+	' "$ci" >/dev/null; then
+		echo "FAIL ${mapping%:*} must run ${mapping#*:} with two packages at a time"
 		fail=1
 	fi
 done
@@ -190,10 +200,24 @@ done
 # step that builds or tests is skipped when there is nothing to check. The race
 # steps are skipped with setup-go, whose success they need (checked above).
 paths_run=$("$YQ" -r '.jobs."race-server-first".steps[] | select(.id == "paths") | .run' "$ci")
-# Policy checks every run, so its steps have no condition.
+# Policy checks every run, so only the race lane script's own tests have a
+# condition there.
 policy_steps=$("$YQ" -r 'explode(.) | .jobs.policy.steps | .[] | select(has("if")) | .name + ": " + .if' "$ci")
-if [ "$policy_steps" != "Report job resource samples: always()" ]; then
+if [ "$policy_steps" != "race lane routing tests: steps.changes.outputs.run == 'true'
+race lane planner tests: steps.changes.outputs.run == 'false'
+Report job resource samples: always()" ]; then
 	echo "FAIL policy steps with a condition: $policy_steps"
+	fail=1
+fi
+# A step or job that may fail would leave the required gate green. Only the
+# resource sampling, which checks nothing, may.
+tolerant=$("$YQ" -r '.jobs | to_entries | .[] | select(.value | has("continue-on-error")) | "job " + .key' "$ci")
+tolerant="${tolerant:+$tolerant
+}$("$YQ" -r '
+	explode(.) | .jobs[].steps[] | select(has("continue-on-error")) | .name // .uses // .run' "$ci" | sort -u)"
+if [ "$tolerant" != "Report job resource samples
+Start job resource sampling" ]; then
+	echo "FAIL ci.yml has continue-on-error elsewhere: $tolerant"
 	fail=1
 fi
 # The browser check has no id on its Go setup, so look for the step itself.
@@ -241,9 +265,6 @@ Report job resource samples: always()"
 release layout and install: steps.changes.outputs.run == 'true'
 clean the workspace: always() && steps.changes.outputs.run == 'true'
 $race" ;;
-		race-server-third) want="race lane routing tests: steps.changes.outputs.run == 'true'
-race lane planner tests: steps.changes.outputs.run == 'false'
-$race" ;;
 		ui) want="upload the screenshots: always() && steps.paths.outputs.ui == 'true'
 Report job resource samples: always()
 remove everything built and fetched: always()" ;;
@@ -263,7 +284,6 @@ remove everything built and fetched: always()" ;;
 	want='checkout=actions/checkout paths=Classify the changes setup_go=actions/setup-go '
 	case "$job" in
 		race-server-rest) want="${want}changes=release files changed " ;;
-		race-server-third) want="${want}changes=race lane files changed " ;;
 		ui) want='paths=Classify the changes ' ;;
 	esac
 	if [ "$ids" != "$want" ]; then
@@ -350,7 +370,7 @@ done
 			exit 1
 		fi
 	}
-	for job in race-server-rest race-server-third; do
+	for job in race-server-rest policy; do
 		if [ "$(JOB="$job" "$YQ" -r '.jobs[strenv(JOB)].steps[] | select(.id == "changes") | .env | .EVENT_NAME + " " + .BASE_SHA' "$ci")" != \
 			'${{ github.event_name }} ${{ github.event.pull_request.base.sha || github.event.before }}' ]; then
 			echo "FAIL $job compares with the wrong commit"
@@ -361,7 +381,7 @@ done
 		race-server-rest) covered="$covered .goreleaser.yaml Makefile packaging/README.md scripts/install.sh scripts/install.ps1
 			scripts/check-release.sh scripts/check-go-toolchain.sh scripts/ci-tool.sh LICENSE THIRD_PARTY_NOTICES.md README.md
 			.github/workflows/release.yml" ;;
-		race-server-third) covered="$covered scripts/test-go-race.sh scripts/test-go-race_test.sh scripts/server-race-shards.go
+		policy) covered="$covered scripts/test-go-race.sh scripts/test-go-race_test.sh scripts/server-race-shards.go
 			scripts/server-race-shards_test.go scripts/race-test-timings.go
 			scripts/regenerate-server-race-weights.py" ;;
 		esac

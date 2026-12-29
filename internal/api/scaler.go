@@ -170,7 +170,7 @@ type ScalerHold struct {
 	WaitS int64      `json:"wait_s,omitempty"`
 	// Why: in hold what it waits for, besides the time; else why it ended, or
 	// can't be. Detail: the runner, the repository or the other code it is about. Of
-	// check_too_big and read_too_slow the four numbers "318/288/45/1": the requests
+	// check_too_big and read_too_slow the four numbers "318/300/45/1": the requests
 	// that the last check needs at least, how many it can ever have, the repositories
 	// that may use the machine's runners, and the runs that are open there.
 	Why    string `json:"why,omitempty"`

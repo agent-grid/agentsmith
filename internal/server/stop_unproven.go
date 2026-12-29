@@ -65,11 +65,12 @@ func (s *Server) stillUnproven(ctx context.Context, last scalerLast, now time.Ti
 		}
 	}
 	// It has to stay on, and not only while another one is on its way off or first in turn.
+	// Both reasons only ever speak against a stop.
 	leaves := func(m scaler.Machine) bool {
 		return m.Leaving || m.HoldOpen || slices.ContainsFunc(d.Actions, func(a scaler.Action) bool { return a.Stop && a.Machine == m.ID })
 	}
 	for _, r := range d.Refusals {
-		if r.Stop && (r.Reason == scaler.MinOn || r.Reason == scaler.LastOn) && in.StopsHeld == "" && !in.Incomplete &&
+		if (r.Reason == scaler.MinOn || r.Reason == scaler.LastOn) && in.StopsHeld == "" && !in.Incomplete &&
 			!slices.ContainsFunc(in.Machines, func(m scaler.Machine) bool { return m.ID != r.Machine && leaves(m) }) {
 			over[r.Machine] = true
 		}
@@ -209,8 +210,9 @@ func unprovenWords(why, detail string) string {
 	return ""
 }
 
-// sizeWords is unprovenWords of a last look that can never get all it needs, or that took
-// too long. detail is its lookSize; another version may have written something else.
+// sizeWords is unprovenWords of a last look that can never get all it needs, or of a read
+// that took too long: a last look, or that of each minute, which has more time. detail is
+// the lookSize; another version may have written something else.
 func sizeWords(why, detail string) string {
 	z, ok := readLookSize(detail)
 	count := func(n int, one, more string) string {
@@ -236,7 +238,7 @@ func sizeWords(why, detail string) string {
 		if runs || z.repos < 2 {
 			then = "AgentSmith keeps trying."
 		}
-		return fmt.Sprintf("GitHub answered too slowly: the last check has %d seconds for at least %s (%s). %s", int(holdLookTime.Seconds()), count(z.need, "answer", "answers"), cause, then)
+		return fmt.Sprintf("GitHub answered too slowly: each check needs at least %s, the last one within %d seconds (%s). %s", count(z.need, "answer", "answers"), int(holdLookTime.Seconds()), cause, then)
 	case !ok:
 		return "Its last check needs more requests to GitHub in one go than can ever be spared. Let fewer repositories use its runner group."
 	case z.most == 0:

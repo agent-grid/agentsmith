@@ -177,15 +177,14 @@ func (r holdReason) String() string {
 
 // endHold lets the machine's runners go, unless a stop was sent under the hold
 // and may still turn the machine off, and notes in h that it did, when and why.
+// The detail of holdTooLong is what held the stop up.
 func (s *Server) endHold(ctx context.Context, h *store.ScalerHold, why holdWhy) error {
-	now, noted, up := s.Now(), holdReason{Why: why.Why, Detail: why.Detail}, holdWhy{}
+	now, up := s.Now(), holdWhy{}
 	if why.Why == holdTooLong {
 		up = s.heldUp(h.ID, now)
+		why.Detail = up.Why
 	}
-	if up.Why == why.Detail { // else it changed just now
-		noted.Of = up.Detail
-	}
-	reason := noted.String()
+	reason := holdReason{Why: why.Why, Detail: why.Detail, Of: up.Detail}.String()
 	err := s.Store.ReleaseHold(ctx, h.ID, now, reason)
 	if errors.Is(err, store.ErrHoldSent) {
 		return nil
@@ -756,7 +755,7 @@ func (s *Server) followHolds(ctx context.Context) error {
 		case m.ID == 0 && m.ofRepo() != "": // known without a read
 			why = holdWhy{holdRepoRunner, m.ofRepo()}
 		case m.ID != 0 && now.Sub(m.Since) >= store.HoldSendFor:
-			why = holdWhy{holdTooLong, s.heldUp(m.ID, now).Why}
+			why = holdWhy{holdTooLong, ""}
 		case m.ID != 0 && store.Ahead(m.Since, now):
 			why = holdWhy{holdClockBack, ""}
 		}

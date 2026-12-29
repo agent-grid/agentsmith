@@ -186,9 +186,9 @@ A job that waits and could run on the machine ends the hold, so with one pool of
 
 **Some machines can never be stopped this way,** because their last check needs more requests in one go than can ever be left. The dashboard then doesn't hold them, and the card says how many requests the check needs at least and how many it can have at most. Any of these helps, without a restart:
 
-- **Let fewer repositories use the machine's runner group.** The check asks GitHub 7 times for each. With the default setting a machine with more than 40 is never stopped, with 2,000 requests an hour one with more than 27, with 1,000 one with more than 13.
-- **Have fewer runs open in those repositories.** The check asks once for each run that waits or is in progress, even if these runners can't take its jobs. With the default setting a machine with two repositories isn't stopped while more than about 270 runs are open in them.
-- **Raise the limit if it was lowered** (Settings → GitHub → **GitHub App: requests per hour**). With fewer than about 520 an hour no machine is stopped. More than 3,000 doesn't help here: the checks get no more than that.
+- **Let fewer repositories use the machine's runner group.** The check asks GitHub 7 times for each. With the default setting a machine with up to 40 is stopped, with 2,000 requests an hour one with up to 27, with 1,000 one with up to 13. With up to 42, 31 or 15 it is stopped only when the check happens to run on past a full minute, and with more never.
+- **Have fewer runs open in those repositories.** The check asks once for each run that waits or is in progress, even if these runners can't take its jobs. With the default setting a machine with two repositories is stopped with up to about 270 runs open in them.
+- **Raise the limit if it was lowered** (Settings → GitHub → **GitHub App: requests per hour**). With fewer than about 510 an hour no machine is stopped. More than 3,000 doesn't help here: the checks get no more than that.
 
 **Slow answers from GitHub lower these limits,** because the last check has only 14 seconds. When an answer takes 0.3 seconds, the limit is about 24 repositories, or about 144 open runs in two repositories. A machine with more is held again and again and not stopped, and the card says "GitHub answered too slowly".
 

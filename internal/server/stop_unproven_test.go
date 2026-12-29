@@ -42,21 +42,15 @@ func TestStopUnproven(t *testing.T) {
 	const told = "It should be off, but for hours AgentSmith"
 	h := newHeldFixture(t)
 	x := listen(h.e)
-	slow := func(yes bool) { // the lists of runs, in the last look alone
-		h.hub(func() {
-			h.gh.slow = func(path string) time.Duration {
-				if yes && strings.HasSuffix(path, "/actions/runs") {
-					return time.Minute
-				}
-				return 0
-			}
-		})
+	base := func(ctx context.Context) { // of the reads that are no one machine's
+		c := &h.e.srv.scaler
+		c.actMu.Lock()
+		defer c.actMu.Unlock()
+		c.base = ctx
 	}
-	h.e.srv.scaler.lookTime = 250 * time.Millisecond
 	restart := func() {
 		h.e.srv = h.restart()
 		h.e.srv.renewAppToken(t.Context())
-		h.e.srv.scaler.lookTime = 250 * time.Millisecond
 		a := &h.e.srv.alarms
 		a.rt, a.pause, a.began = x, func(context.Context) {}, h.e.now()
 	}
@@ -69,9 +63,12 @@ func TestStopUnproven(t *testing.T) {
 		if n%30 == 0 {
 			h.e.srv.renewAppToken(t.Context())
 		}
-		slow(true)
+		look := h.endsAt("/actions/runs", func() { base(context.Background()) })
+		h.atLook(func() { base(look) })
 		h.minute()
-		slow(false)
+		base(context.Background()) // the read of each minute has its time
+		h.hub(func() { h.gh.slow = nil })
+		h.az.set(func() { h.az.during = nil })
 		var holds, first, last int64 // when the first hold was asked for, and when the last one ended
 		if err := h.e.st.DB.QueryRow(`SELECT COUNT(*), COALESCE(MIN(since), 0), COALESCE(MAX(release_at), 0) FROM scaler_holds`).Scan(&holds, &first, &last); err != nil {
 			t.Fatal(err)
@@ -112,7 +109,7 @@ func TestStopUnproven(t *testing.T) {
 			restart()
 		case seen == 1:
 			if want := "build-1 should be off, but for 2 hours AgentSmith couldn't prove that its runners have no job. It stays on and costs money. " +
-				"GitHub answered too slowly: the last check has 14 seconds for at least 9 answers (1 repository may use its runners). AgentSmith keeps trying. " +
+				"GitHub answered too slowly: each check needs at least 9 answers, the last one within 14 seconds (1 repository may use its runners). AgentSmith keeps trying. " +
 				"If you turn it off yourself, stop its runners first: one could get a job at any moment."; all[i].Text != want {
 				t.Errorf("the text is\n%s\nwant\n%s", all[i].Text, want)
 			}
@@ -155,7 +152,7 @@ func TestUnprovenGoesOn(t *testing.T) {
 	}{
 		"nothing new":                       {func() {}, false},
 		"its power is not known":            {func() { m.Power = scaler.PowerNotKnown }, false},
-		"nor whether it works":              {func() { m.Busy = scaler.BusyNotKnown }, false},
+		"nor whether it works":              {func() { m.Busy, m.IdleFrom = scaler.BusyNotKnown, time.Time{} }, false},
 		"nor what it offers":                {func() { m.OffersUnknown = true }, false},
 		"nor whose it is":                   {func() { m.HandsOff, in.Incomplete = true, true }, false},
 		"needed, but not all was read":      {func() { refused(scaler.MinOn); in.Incomplete = true }, false},
@@ -193,6 +190,9 @@ func TestUnprovenGoesOn(t *testing.T) {
 		}
 		if got := s.stillUnproven(t.Context(), last, now, in, d, nil); !sameUnproven(got, want) {
 			t.Errorf("%s: %+v, want %+v", name, got, want)
+		}
+		if got := s.stillUnproven(t.Context(), scalerLast{At: last.At}, now, in, d, nil); len(got) != 0 {
+			t.Errorf("%s, and no try failed before: %+v", name, got)
 		}
 	}
 
@@ -242,14 +242,15 @@ func TestUnprovenTries(t *testing.T) {
 		work bool    // it begins the count anew
 	}{
 		"GitHub failed":                   {func() { ends(minute, holdReason{Why: holdTooLong, Detail: holdReadFailed, Of: holdWeb}) }, holdWhy{holdReadFailed, holdWeb}, false},
-		"GitHub was too slow":             {func() { ends(minute, holdReason{Why: holdTooLong, Detail: holdTooSlow, Of: "9/288/1/0"}) }, holdWhy{holdTooSlow, "9/288/1/0"}, false},
+		"GitHub was too slow":             {func() { ends(minute, holdReason{Why: holdTooLong, Detail: holdTooSlow, Of: "9/300/1/0"}) }, holdWhy{holdTooSlow, "9/300/1/0"}, false},
 		"from an older server":            {func() { ends(minute, holdReason{Why: holdTooLong, Detail: holdReadFailed}) }, holdWhy{holdReadFailed, ""}, false},
 		"an approval is missing":          {func() { ends(minute, holdReason{Why: holdApproval, Detail: holdWeb}) }, holdWhy{holdApproval, holdWeb}, false},
 		"a run was deleted":               {func() { ends(minute, holdReason{Why: holdRunDeleted, Detail: holdWeb}) }, holdWhy{holdRunDeleted, holdWeb}, false},
 		"the last check failed":           {func() { ends(minute, holdReason{Why: holdTooLong}); check(2 * minute) }, holdWhy{refusedGitHub, ""}, false},
 		"one of before that hold failed":  {func() { ends(minute, holdReason{Why: holdTooLong}); check(18 * minute) }, holdWhy{}, false},
-		"no hold was asked for":           {func() { refuse(minute, holdWhy{holdTooBig, "318/288/45/1"}) }, holdWhy{holdTooBig, "318/288/45/1"}, false},
+		"no hold was asked for":           {func() { refuse(minute, holdWhy{holdTooBig, "318/300/45/1"}) }, holdWhy{holdTooBig, "318/300/45/1"}, false},
 		"the later one says it":           {func() { ends(minute, holdReason{Why: holdStopped}); refuse(minute/2, holdWhy{holdOwnLabels, "a"}) }, holdWhy{holdOwnLabels, "a"}, false},
+		"a hold that ended later says it": {func() { refuse(minute, holdWhy{holdOwnLabels, "a"}); ends(minute/2, holdReason{Why: holdRestarted}) }, holdWhy{holdRestarted, ""}, false},
 		"it was stopped":                  {func() { ends(minute, holdReason{Why: holdStopped}) }, holdWhy{}, true},
 		"a job waited for it":             {func() { ends(minute, holdReason{Why: holdJobWaits, Detail: holdWeb}) }, holdWhy{}, true},
 		"a job was given up":              {func() { ends(minute, holdReason{Why: holdJobEnded, Detail: holdWeb}) }, holdWhy{}, true},
@@ -344,7 +345,7 @@ func TestUnprovenKnowsEveryReason(t *testing.T) {
 	none := []string{holdStopped, holdJobWaits, holdJobEnded, holdRunnerBusy, holdLabelsOn, holdNoLabel, holdEnough, holdTooLong, holdSwitchedOff, holdNotWanted}
 	good := regexp.MustCompile(`^[A-Z][^%]+\. [A-Z][^%]+\.$`)
 	for _, code := range codes {
-		for _, detail := range []string{"", holdWeb, "318/288/45/1"} {
+		for _, detail := range []string{"", holdWeb, "318/300/45/1"} {
 			words := unprovenWords(code, detail)
 			if slices.Contains(none, code) != (words == "") || words != "" && (!good.MatchString(words) || strings.Contains(words, code)) {
 				t.Errorf("%s %q: %q", code, detail, words)
@@ -352,13 +353,13 @@ func TestUnprovenKnowsEveryReason(t *testing.T) {
 		}
 	}
 	for why, want := range map[holdWhy]string{
-		{holdTooBig, "318/288/45/1"}:   "Its last check needs at least 318 requests to GitHub in one go, and at most 288 can ever be spared: 45 repositories may use its runners. Let fewer repositories use its runner group.",
-		{holdTooBig, "316/288/2/300"}:  "Its last check needs at least 316 requests to GitHub in one go, and at most 288 can ever be spared: 300 runs are open in its 2 repositories. It can be stopped once fewer are open.",
-		{holdTooBig, "310/288/1/301"}:  "Its last check needs at least 310 requests to GitHub in one go, and at most 288 can ever be spared: 301 runs are open in its repository. It can be stopped once fewer are open.",
+		{holdTooBig, "318/300/45/1"}:   "Its last check needs at least 318 requests to GitHub in one go, and at most 300 can ever be spared: 45 repositories may use its runners. Let fewer repositories use its runner group.",
+		{holdTooBig, "316/300/2/300"}:  "Its last check needs at least 316 requests to GitHub in one go, and at most 300 can ever be spared: 300 runs are open in its 2 repositories. It can be stopped once fewer are open.",
+		{holdTooBig, "310/300/1/301"}:  "Its last check needs at least 310 requests to GitHub in one go, and at most 300 can ever be spared: 301 runs are open in its repository. It can be stopped once fewer are open.",
 		{holdTooBig, "2/0/0/0"}:        "Its last check needs GitHub, and the limit on requests an hour leaves none for it. Raise that in Settings.",
 		{holdTooBig, ""}:               "Its last check needs more requests to GitHub in one go than can ever be spared. Let fewer repositories use its runner group.",
-		{holdTooSlow, "283/288/40/1"}:  "GitHub answered too slowly: the last check has 14 seconds for at least 283 answers (40 repositories may use its runners). Fewer repositories in its runner group would help.",
-		{holdTooSlow, "209/288/2/193"}: "GitHub answered too slowly: the last check has 14 seconds for at least 209 answers (193 runs are open in its 2 repositories). AgentSmith keeps trying.",
+		{holdTooSlow, "283/300/40/1"}:  "GitHub answered too slowly: each check needs at least 283 answers, the last one within 14 seconds (40 repositories may use its runners). Fewer repositories in its runner group would help.",
+		{holdTooSlow, "209/300/2/193"}: "GitHub answered too slowly: each check needs at least 209 answers, the last one within 14 seconds (193 runs are open in its 2 repositories). AgentSmith keeps trying.",
 		{holdTooSlow, ""}:              "GitHub answered too slowly. AgentSmith keeps trying.",
 		{refusedTooMuch, ""}:           "Its last check needs many requests to GitHub in one go, and the other reads left too few. AgentSmith keeps trying; a quieter hour helps.",
 		{holdReadFailed, "acme:7"}:     "GitHub could not be read whole for acme. AgentSmith keeps trying.",
@@ -419,7 +420,8 @@ func TestUnprovenUnreadable(t *testing.T) {
 		}
 	}
 	entries(0, `null`, `"x"`, `5`, `[]`, `{}`, `{"m":null}`, `{"m":5}`, `{"m":[]}`, `{"m":{}}`,
-		`{"m":{"since":7,"tried":7,"why":"read_gap"}}`, `{"m":`+strings.Replace(good, "read_gap", "newer", 1)+`}`)
+		`{"m":{"since":7,"tried":7,"why":"read_gap"}}`, `{"m":`+strings.Replace(good, "read_gap", "newer", 1)+`}`,
+		`{"m":{"tried":"2026-01-02T03:05:05Z","why":"read_gap"}}`, `{"m":{"since":"2026-01-02T03:04:05Z","why":"read_gap","tried":7}}`)
 	entries(1, `{"m":`+good+`}`, `{"m":[],"other":`+good+`,"third":{"since":"yesterday"}}`)
 	for call, begin := range map[string]func(*testing.T) *liveFixture{"deallocate 1": idling, "start 1": waiting} {
 		l := begin(t)

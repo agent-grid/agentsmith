@@ -136,7 +136,7 @@ var openJobsSchema = Obj(map[string]Schema{
 	"runs_unread":  Int("Open runs whose jobs are not read at the run's current state, or that GitHub has not created jobs for yet (for up to 10 minutes): jobs may wait that are not listed here. Do not stop or drain a machine because nothing waits for it. Absent at 0."),
 	"list_capped":  Bool("The list of open runs of a watched repository is not known in full: as runs_unread, but how many is not known. Absent when false."),
 	"never_synced": Bool("No full GitHub sync has succeeded yet with this credential: the waiting jobs are not known. Absent when false."),
-	"queue_pause_reason": Enum("Present only while the fast read between syncs is paused: why. github_reserve: GitHub's remaining count is low; budget: its own hourly cap; github_retry: GitHub asked to wait. Syncs go on and move read_at, but only the fast read gets the lists of open runs in full, so list_capped is then often true.",
+	"queue_pause_reason": Enum("Present only while the fast read between syncs is paused: why. github_reserve: GitHub's remaining count is low; budget: its own hourly cap; github_retry: GitHub asked to wait. Unless they are paused too (pause_reason), syncs go on and move read_at, but only the fast read gets the lists of open runs in full, so list_capped is then often true.",
 		"github_reserve", "budget", "github_retry"),
 	"queue_paused_until": timeS("When that pause ends at the earliest."),
 	"busy_without_job": Int("Runners that an agent has reported busy since a minute before complete_as_of or longer, with no job in the list to explain it. While it is over 0 the list may lack a job: before you stop or drain a machine, ask the machine itself. " +
@@ -779,7 +779,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"queue_read_at": timeS("When waiting and running jobs were last read from GitHub, by the fast read between syncs or by a sync. Waits are measured to this time."),
 		"queue_age_s":   Int("How long ago queue_read_at was, in seconds."),
 		"queue_stale":   Bool("That read is more than 90 seconds old, or there is none: do not act on the waiting or running jobs. Absent otherwise."),
-		"queue_pause_reason": Enum("Why the fast read between syncs is not running: github_reserve (GitHub's remaining count is low), budget (its own hourly cap), github_retry (GitHub asked to wait). Syncs go on.",
+		"queue_pause_reason": Enum("Why the fast read between syncs is not running: github_reserve (GitHub's remaining count is low), budget (its own hourly cap), github_retry (GitHub asked to wait). Unless they are paused too (pause_reason), syncs go on.",
 			"github_reserve", "budget", "github_retry"),
 		"queue_paused_until": timeS("When that pause ends at the earliest."),
 	}, "configured", "ok"),

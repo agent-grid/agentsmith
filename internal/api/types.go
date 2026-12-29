@@ -1492,10 +1492,11 @@ type QueueRead struct {
 	// 15 minutes beyond the interval without any read.
 	IncompleteSince *time.Time `json:"incomplete_since,omitempty"`
 	// PauseReason says why the fast read is not running, until PausedUntil:
-	// GitHubPauseReserve (GitHub's remaining count is under the floor of a
-	// sync on request), GitHubPauseRetry (GitHub asked to wait) or
-	// GitHubPauseBudget (the fast read's own hourly cap). The full sync has
-	// its own pause (GitHubStatus.PauseReason) and still refreshes ReadAt.
+	// GitHubPauseReserve (GitHub's remaining count is down to the fast read's
+	// floor: 1,000 on a GitHub user's login, else 1,600), GitHubPauseRetry
+	// (GitHub asked to wait) or GitHubPauseBudget (the fast read's own hourly
+	// cap). The full sync has its own pause (GitHubStatus.PauseReason) and,
+	// while it is not paused, still refreshes ReadAt.
 	PauseReason string     `json:"pause_reason,omitempty"`
 	PausedUntil *time.Time `json:"paused_until,omitempty"`
 	// PausedSince is when the first of the fast reads in a row began that did

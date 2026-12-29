@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -67,15 +68,15 @@ type holdRead struct {
 	runs    map[string]map[int64]holdRun // by repository
 	open    map[string]int               // by repository: the runs that are not over
 	failed  map[string]holdWhy
-	most    int  // the requests that one read could ever get
+	most    int  // the requests that a last look could ever get (mostOfLook)
 	cut     bool // it ended before everything was asked: too many requests, or no time
 	waits   bool // it was for a hold that waits for its proof too
 }
 
 // lookSize is what the last look before the stop of a machine takes: need requests or
-// more, while one read could never get more than most, for so many repositories and
-// open runs. It leaves out what could not be read, and the runner lists: another read
-// can share those.
+// more, while it could never get more than most, for so many repositories and open
+// runs. It leaves out what could not be read, and the runner lists: another read can
+// share those.
 type lookSize struct{ need, most, repos, runs int }
 
 // tooBig: that look can't be made, not even with the whole hour to itself.
@@ -185,29 +186,40 @@ var (
 	errNoTime = errors.New("there was no time left for it")
 )
 
-// spareForHolds returns what one read for the holds asks before each request:
-// errNoSpare while none can be spared (fastSpare), by the settings of now. most is how
-// many it could get if nothing had been asked in the last hour. That is right at the end
-// of a minute, when the fewest reads of the queue have to fit in until it counts no more.
-func (s *Server) spareForHolds(ctx context.Context) (spare func(context.Context) error, most int) {
+// spareForHolds returns the check of each request of one read for the holds: errNoSpare
+// while none can be spared (fastSpare), by the settings of now. key is that of the budget
+// it goes by, and most how many requests a last look could ever get.
+func (s *Server) spareForHolds(ctx context.Context) (spare spareCheck, key string, most int) {
 	settings, err := s.Store.Settings(ctx)
 	cred, err1 := s.pollingCredential(ctx)
 	limit, err2 := s.hourlyLimit(ctx, cred)
 	if err := errors.Join(err, err1, err2); err != nil {
-		return func(context.Context) error { return err }, holdReads // nobody knows
+		return func(githubBudget, time.Time) error { return err }, "", holdReads // nobody knows
 	}
 	limit = cred.queueLimit(limit)
 	perRead, interval := cred.queuePerRead(settings, limit), time.Duration(cred.queueIntervalS(settings.QueueIntervalS))*time.Second
 	left := func(b githubBudget, now time.Time) int {
 		return b.fastSpare(now, limit, cred.queueFloor(), perRead, interval)
 	}
-	return func(ctx context.Context) error {
-		b, err := s.readGitHubBudget(ctx, cred.BudgetKey)
-		if err == nil && left(b, s.Now()) <= 0 {
-			err = errNoSpare
+	return func(b githubBudget, now time.Time) error {
+		if left(b, now) <= 0 {
+			return errNoSpare
 		}
-		return err
-	}, max(0, min(holdReads, left(githubBudget{}, time.Unix(0, 0).Add(time.Minute-1))))
+		return nil
+	}, cred.BudgetKey, mostOfLook(left)
+}
+
+// mostOfLook is how many requests a last look could get if nothing else had been asked in
+// the last hour, wherever in a minute it begins. left is what can be spared. The most can
+// be at the very end of a minute: the fewest reads of the queue have to fit in until its
+// requests count no more. And the look has time to go on into the next minute. There one
+// read less may have to fit in until those first requests count no more, so what that one
+// would have taken can be spared too.
+func mostOfLook(left func(githubBudget, time.Time) int) int {
+	next := time.Unix(60, 0) // any full minute
+	first := max(0, left(githubBudget{}, next.Add(-1)))
+	b := githubBudget{FastMinutes: map[int64]int{0: first}}
+	return min(holdReads, first+max(0, left(b, next.Add(holdLookTime-1))))
 }
 
 // readHolds reads for all machines at once, so that five holds cost what one
@@ -218,13 +230,10 @@ func (s *Server) spareForHolds(ctx context.Context) (spare func(context.Context)
 // any case: its machine waits for them.
 func (s *Server) readHolds(ctx context.Context, client *github.Client, parallel int, machines []heldMachine, before map[string]map[int64]holdRun) *holdRead {
 	client = limitedClient(client, holdReads, holdWhy{refusedTooMuch, ""})
-	spare, most := s.spareForHolds(ctx)
+	spare, key, most := s.spareForHolds(ctx)
 	careful := *client
 	careful.BeforeRequest = func(ctx context.Context, path string) error {
-		if err := spare(ctx); err != nil {
-			return err
-		}
-		return client.BeforeRequest(ctx, path)
+		return client.BeforeRequest(context.WithValue(ctx, spareKey{}, spare), path)
 	}
 	r := &holdRead{began: s.Now(), runners: map[string][]runnerNow{}, access: map[string][]string{}, runs: map[string]map[int64]holdRun{}, open: map[string]int{}, failed: map[string]holdWhy{}, most: most}
 	slots := make(chan struct{}, parallel)
@@ -262,7 +271,8 @@ func (s *Server) readHolds(ctx context.Context, client *github.Client, parallel 
 	lists := make([]*sharedList, len(keys))
 	each(keys, func(ctx context.Context, _ *github.Client, i int) error {
 		if !scopes[keys[i]] { // it closes no hold
-			if err := spare(ctx); err != nil {
+			b, err := s.readGitHubBudget(ctx, key)
+			if err = cmp.Or(err, spare(b, s.Now())); err != nil {
 				return err
 			}
 		}

@@ -65,7 +65,7 @@ func main() {
 		{rule{"an edit that does not compile", "^TestLookSize$", []string{"--- FAIL: "}, [][3]string{{file, old, "return notThere }"}}}, fault},
 		{rule{"a test that is not there", "^TestNotThere$", []string{"--- FAIL: "}, [][3]string{{file, old, old}}}, fault},
 		{rule{"red, but with other words", "^TestLookSize$", []string{"no test says this"}, [][3]string{{file, old, "return z.need >= z.most }"}}}, fault},
-		{rule{"red with the words", "^TestLookSize$", []string{"288 requests fit in 288"}, [][3]string{{file, old, "return z.need >= z.most }"}}}, red},
+		{rule{"red with the words", "^TestLookSize$", []string{"300 requests fit in 300"}, [][3]string{{file, old, "return z.need >= z.most }"}}}, red},
 	} {
 		start := time.Now()
 		how, what, _ := check(p.rule)
