@@ -541,7 +541,7 @@ func TestScalerCantRead(t *testing.T) {
 	}{
 		{"a runner GitHub's list lacks", "busy_unknown", "stop 1 busy_unknown runner_not_listed", func(f *scalerFixture) { f.names[0] = "" }},
 		{"agent silent, runner online", "busy_unknown", "stop 1 busy_unknown agent_silent", func(f *scalerFixture) { f.up[0] = false }},
-		{"agent silent, runner not listed", "power_unknown", "", func(f *scalerFixture) { f.up[0], f.names[0] = false, "" }},
+		{"agent silent, runner not listed", "power_unknown", "stop 1 power_unknown runner_not_listed", func(f *scalerFixture) { f.up[0], f.names[0] = false, "" }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

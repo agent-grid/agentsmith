@@ -130,6 +130,7 @@ var alarmRules = func() map[alarmCode]alarmRule {
 		{"hold_not_set", warn}:    info("It should be stopped, but GitHub doesn't show that its runners' job labels are off. It costs money meanwhile. Check the program that changes the labels."),
 		{"stop_check_slow", warn}: info("It stays on because its jobs couldn't be checked in time. It costs money meanwhile."),
 		{"last_on_budget", warn}:  info("It stays on without a job, because starting it again would pass the daily cost limit. Raise the limit to change that."),
+		{"power_unknown", warn}:   info("It may still be running and costing money. Nobody can say whether it is on, so it isn't stopped. Look at it in Azure."),
 		{"cant_read", warn}:       info("Its state can't be read, so it isn't started or stopped by itself. The dashboard shows the cause."),
 		{"jobs_stale", warn}:      info("The list of waiting jobs is too old, so no machine is started or stopped. Check the access to GitHub."),
 		{"queue_not_read", warn}:  info("Not every waiting job is known, so no machine is stopped. They cost money meanwhile. Check the access to GitHub."),

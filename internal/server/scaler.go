@@ -120,6 +120,10 @@ type scalerLast struct {
 	HeldSince *time.Time `json:"held_since,omitempty"`
 	// Continuous refusals of a shared stop because its final read was slow.
 	SlowStops map[string]time.Time `json:"slow_stops,omitempty"`
+	// PowerUnknown is since when a machine's power is not known, and OffAt when
+	// it was last seen off (powerSince).
+	PowerUnknown map[string]time.Time `json:"power_unknown,omitempty"`
+	OffAt        map[string]time.Time `json:"off_at,omitempty"`
 }
 
 // readySince is since when each queued job is ready for a runner: from when it
@@ -177,8 +181,14 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 	if err != nil {
 		return err
 	}
-	onSince := map[string]time.Time{}
+	onSince, unknown, offAt := map[string]time.Time{}, map[string]time.Time{}, map[string]time.Time{}
 	for _, m := range in.Machines {
+		if !m.UnknownFrom.IsZero() {
+			unknown[m.ID] = m.UnknownFrom
+		}
+		if !m.OffAt.IsZero() {
+			offAt[m.ID] = m.OffAt
+		}
 		if !m.OnFrom.IsZero() {
 			onSince[m.ID] = m.OnFrom
 		}
@@ -194,7 +204,7 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 	next := scalerLast{Excluded: in.ExcludedRoutes(), HandsOffVersion: in.HandsOffVersion, At: now.UTC(), Stale: d.Stale, On: d.On, USDToday: in.Spend.USD, DryRunUSD: in.DryRunUSD, ClockBackAt: last.ClockBackAt, USDLimit: settings.VMLimit.USDPerDay,
 		Misses: d.Misses, Returned: d.Returned, Routes: in.Routes, LastOnRules: lastOnRules(settings.Scaler),
 		NoPrice: nonNil(in.Spend.NoPrice), NotRecorded: nonNil(in.Spend.NotRecorded),
-		Machines: []api.ScalerMachineStatus{}, Refusals: []api.ScalerRefusal{}, OnSince: onSince,
+		Machines: []api.ScalerMachineStatus{}, Refusals: []api.ScalerRefusal{}, OnSince: onSince, PowerUnknown: unknown, OffAt: offAt,
 		Ready: readySince(last, now, in.Stale, p.queued), WrongPool: []api.ScalerWrongPool{}}
 	for _, m := range d.Mismatch {
 		next.WrongPool = append(next.WrongPool, api.ScalerWrongPool{Requires: m.Requires, Jobs: m.Demand, Machines: m.Machines})
@@ -238,7 +248,7 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 	}
 	refuse := func(ref api.ScalerRefusal, row api.ScalerAction) {
 		next.Refusals = append(next.Refusals, ref)
-		if !slices.Contains(last.Refusals, ref) {
+		if !slices.Contains(last.Refusals, ref) && !(missedStop(ref) && stopMissed(last, ref.MachineID)) {
 			row.Refused, row.Detail, row.EndedAt = ref.Reason, ref.Detail, &now
 			rows = append(rows, row)
 		}
@@ -247,6 +257,9 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 		// A previous last check can't say what a restart would cost now.
 		if r.Reason != scaler.LastOn {
 			r.Detail = cmp.Or(r.Detail, s.refusedDetail(r))
+		}
+		if r.Stop && r.Reason == scaler.PowerUnknown { // no list from after its last start or stop
+			r.Detail = cmp.Or(r.Detail, scalerListOld)
 		}
 		refuse(api.ScalerRefusal{MachineID: r.Machine, Action: action[r.Stop], Reason: r.Reason, Requires: r.Requires, Detail: r.Detail},
 			api.ScalerAction{At: now, MachineID: r.Machine, Action: action[r.Stop], Kind: kind(r.Stop), Requires: r.Requires})
@@ -869,6 +882,8 @@ const (
 	scalerListOld     = "list_old"
 	scalerNeverIdle   = "idle_not_shown"
 	scalerNoneRunning = "no_listener"
+	scalerRefused     = "agent_refused" // by this server, for its version
+	scalerJobRuns     = "job_in_progress"
 )
 
 // machine is one machine without what it serves and costs. That it is off, idle
@@ -986,8 +1001,18 @@ func (f scalerFacts) machine(rm routeMachine, listed bool) scaler.Machine {
 	case !rm.current && len(rm.runners) > 0 && why == "" && !online && seenOff && !atWork:
 		m.Power = scaler.Off
 		return m
-	case !rm.current && !online:
-		return m // PowerNotKnown
+	case !rm.current && !online: // PowerNotKnown
+		switch r := rm.row.Rejected; {
+		case r != nil && !r.LastAt.Before(called) && f.now.Sub(called) <= store.OnlineAfter: // it still calls
+			m.BusyWhy = scalerRefused
+		case len(rm.runners) == 0:
+			m.BusyWhy = scalerNoRunners
+		case atWork:
+			m.BusyWhy = scalerJobRuns
+		default: // or the list is from before the agent's last call
+			m.BusyWhy = cmp.Or(why, scalerListOld)
+		}
+		return m
 	}
 	m.Power, m.AgentBusy = scaler.On, rm.current && working
 	switch {
