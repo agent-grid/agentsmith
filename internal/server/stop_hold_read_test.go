@@ -3,7 +3,9 @@
 package server
 
 import (
+	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -214,6 +216,44 @@ func TestHoldFollowsJobs(t *testing.T) {
 	}
 	if len(r.failed) != 0 || len(got) != 3 || got[500] != "queued" || got[waiting] != "queued" || got[777] != "completed" {
 		t.Errorf("read %v, failed %v", got, r.failed)
+	}
+}
+
+// What there was no time for was not read, also when GitHub was never asked for it.
+// Otherwise a repository without an answer would be one without jobs.
+func TestHoldReadRunsOutOfTime(t *testing.T) {
+	const first = "acme/api"
+	h := newHeldFixture(t)
+	h.admit(first, holdWeb)
+	h.held()
+	s := h.e.srv
+	machines, settings, _, err := s.heldMachines(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	client, lists := h.client(), 0
+	after := client.AfterResponse
+	// The time is over with GitHub's last answer about the first repository. That
+	// list is as it was before, so its content is in the cache already.
+	client.AfterResponse = func(ctx context.Context, rate github.Rate, failure *github.HTTPError) error {
+		if rate.Path == "/repos/"+first+"/actions/runs" {
+			if lists++; lists == len(github.ListsForHold)+1 {
+				defer cancel()
+			}
+		}
+		return after(ctx, rate, failure)
+	}
+	r := s.readHolds(ctx, client, 1, machines, nil)
+	if want := map[string]holdWhy{holdWeb: {holdReadFailed, holdWeb}}; !maps.Equal(r.failed, want) {
+		t.Errorf("not read: %+v, want %+v", r.failed, want)
+	}
+	if err := s.watchHold(t.Context(), machines[0], r, watchedRepos(settings)); err != nil {
+		t.Fatal(err)
+	}
+	if why, off := h.waits(); why != (holdWhy{holdReadFailed, holdWeb}) || !off.IsZero() {
+		t.Errorf("it waits for %+v, off since %v", why, off)
 	}
 }
 
