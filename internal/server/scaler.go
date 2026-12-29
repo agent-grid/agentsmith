@@ -283,7 +283,7 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 		}
 		return err
 	}
-	if !d.Stale && in.StopsHeld == "" && !in.Incomplete {
+	if in.StopsHeld == "" && !in.Incomplete { // stops are held while the jobs are stale too
 		s.scaler.decided.Store(now.Unix())
 	}
 	if d.Stale != last.Stale {
