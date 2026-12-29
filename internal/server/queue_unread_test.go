@@ -461,7 +461,7 @@ func TestUnreadRunsUnderSteadyTraffic(t *testing.T) {
 					if most = max(most, q.RunsUnread); q.RunsUnread == 0 && q.PauseReason == "" {
 						zero++
 					}
-					if e.holds() != "" {
+					if store.QueueHoldsStops(q, e.now) != "" {
 						held++
 					}
 				}

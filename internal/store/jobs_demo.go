@@ -94,8 +94,8 @@ func seedDemoFleet(ctx context.Context, tx *sql.Tx, start, now time.Time, busy d
 			last = now.Add(-18 * time.Hour)
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO machines(id,display_name,hostname,os,arch,cpu_model,cores,mem_total,kernel,
-			uptime_s,agent_version,created_at,last_seen_at,runner_snapshot_current,swap_total) VALUES (?,?,?,?,?,?,?,?,'demo',?,?,?,?,1,?)`,
-			m.name, m.name, m.name, m.os, m.arch, "Demo CPU", 8+i*4, (16+8*i)*1<<30, int(last.Sub(start).Seconds()), api.Version, start.Unix(), last.Unix(), demoSwapTotal(m)); err != nil {
+			uptime_s,agent_version,created_at,last_seen_at,heartbeat_received_ns,runner_snapshot_current,swap_total) VALUES (?,?,?,?,?,?,?,?,'demo',?,?,?,?,?,1,?)`,
+			m.name, m.name, m.name, m.os, m.arch, "Demo CPU", 8+i*4, (16+8*i)*1<<30, int(last.Sub(start).Seconds()), api.Version, start.Unix(), last.Unix(), last.UnixNano(), demoSwapTotal(m)); err != nil {
 			return err
 		}
 		busyNow := busy.at(i, last)
@@ -218,6 +218,11 @@ func demoPlan(now time.Time) []demoRunPlan {
 }
 
 func seedDemoJobs(ctx context.Context, tx *sql.Tx, plan []demoRunPlan, now time.Time) error {
+	stmt, err := tx.PrepareContext(ctx, upsertPollJobSQL)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
 	for _, p := range plan {
 		run := p.run
 		if _, err := tx.ExecContext(ctx, `INSERT INTO runs(id,repo,workflow_name,event,head_branch,head_sha,status,conclusion,
@@ -227,7 +232,7 @@ func seedDemoJobs(ctx context.Context, tx *sql.Tx, plan []demoRunPlan, now time.
 			return err
 		}
 		for _, j := range p.jobs {
-			if err := upsertPollJob(ctx, tx, p.repo, run, j.job, j.attempt, now); err != nil {
+			if err := upsertPollJob(ctx, stmt, p.repo, run, j.job, j.attempt, now); err != nil {
 				return err
 			}
 		}
@@ -462,7 +467,7 @@ func (s *Store) RefreshJobDemo(ctx context.Context, now time.Time) error {
 		if !m.online {
 			continue
 		}
-		result, err := tx.ExecContext(ctx, "UPDATE machines SET last_seen_at=? WHERE id=? AND revoked_at IS NULL", now.Unix(), m.name)
+		result, err := tx.ExecContext(ctx, "UPDATE machines SET last_seen_at=?,heartbeat_received_ns=? WHERE id=? AND revoked_at IS NULL", now.Unix(), now.UnixNano(), m.name)
 		if err != nil {
 			return err
 		}

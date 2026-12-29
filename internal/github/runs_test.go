@@ -50,3 +50,29 @@ func TestRunsBeforeStopKeepsTheNewestState(t *testing.T) {
 		}
 	}
 }
+
+// In both directions: the list with the run in progress can be the one that is
+// read first or last.
+func TestRunReplaces(t *testing.T) {
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	run := func(status string, attempt int, after time.Duration) Run {
+		return Run{ID: 1, Status: status, Attempt: attempt, Updated: at.Add(after)}
+	}
+	for name, c := range map[string]struct {
+		r, o Run
+		want bool
+	}{
+		"newer":                                {run("queued", 1, time.Second), run("in_progress", 1, 0), true},
+		"older":                                {run("in_progress", 1, 0), run("queued", 1, time.Second), false},
+		"later attempt":                        {run("queued", 2, 0), run("in_progress", 1, time.Second), true},
+		"earlier attempt":                      {run("in_progress", 1, time.Second), run("queued", 2, 0), false},
+		"same time, now in progress":           {run("in_progress", 1, 0), run("queued", 1, 0), true},
+		"same time, was in progress":           {run("queued", 1, 0), run("in_progress", 1, 0), false},
+		"attempt 0 is the first, in progress":  {run("in_progress", 0, 0), run("queued", 1, 0), true},
+		"attempt 0 is the first, no longer so": {run("queued", 0, 0), run("in_progress", 1, 0), false},
+	} {
+		if got := c.r.Replaces(c.o); got != c.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}

@@ -242,7 +242,8 @@ func testUnobserveCLIAction(t *testing.T, f *adminFixture, root string) {
 	defer func() { log.SetOutput(oldLog); log.SetFlags(oldFlags) }()
 	before := f.agentJSON(t)
 	done := make(chan error, 1)
-	go func() { done <- unobserve(f.home, []string{root}) }()
+	go func() { defer close(done); done <- unobserve(f.home, []string{root}) }()
+	defer func() { lock.Close(); <-done }() // also when a check stops the test
 	line := make(chan string, 1)
 	go func() { text, _ := bufio.NewReader(r).ReadString('\n'); line <- text }()
 	select {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1167,6 +1168,9 @@ func TestEndTimeComesBeforeEveryRead(t *testing.T) {
 func TestPassWithARowFromBeforeTheCreate(t *testing.T) {
 	w := newWorld(t)
 	listed, started, passed := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	var pass sync.WaitGroup
+	over := sync.OnceFunc(func() { close(started) })
+	defer func() { over(); pass.Wait() }() // also when a check stops the test
 	reading := false
 	w.onListOrg = func(string) { close(listed); <-started }
 	w.e.Control = func(context.Context) (burst.Control, error) {
@@ -1176,13 +1180,13 @@ func TestPassWithARowFromBeforeTheCreate(t *testing.T) {
 			if r := w.row(); r.State != burst.Creating || !r.SentAt.IsZero() {
 				t.Errorf("the pass would read %+v", r)
 			}
-			go func() { passed <- w.e.Pass(t.Context()) }()
+			pass.Go(func() { passed <- w.e.Pass(t.Context()) })
 			<-listed
 		}
 		return w.ctl, nil
 	}
 	w.mustStart()
-	close(started)
+	over()
 	if err := <-passed; err != nil {
 		t.Error(err)
 	}

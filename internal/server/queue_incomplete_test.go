@@ -51,7 +51,11 @@ func TestKeptVMsLeaveHalfOfTheLimitForJobsThatAreSeen(t *testing.T) {
 		if e.holds() == "" {
 			t.Fatalf("at %s the read is complete", at)
 		}
-		if e.burst().Kept > 0 {
+		b := e.keptVMDecision()
+		if at%(20*time.Minute) == 0 && e.burst().Kept != b.Kept {
+			t.Fatalf("at %s the Overview and planner disagree on kept VMs", at)
+		}
+		if b.Kept > 0 {
 			kept++
 		}
 	}
@@ -68,7 +72,7 @@ func TestKeptVMsLeaveHalfOfTheLimitForJobsThatAreSeen(t *testing.T) {
 	at := hours + time.Minute
 	e.read(at)
 	e.wants(1, 0, "")
-	for e.burst().Reason == "" {
+	for e.keptVMDecision().Reason == "" {
 		if at += time.Minute; at > hours+2*time.Hour {
 			t.Fatal("the limit never held")
 		}
@@ -81,6 +85,30 @@ func TestKeptVMsLeaveHalfOfTheLimitForJobsThatAreSeen(t *testing.T) {
 	if b := e.burst(); b.Reason != api.BurstReasonHoursCap || b.Wanted != 0 || b.Day.VMHours > 2.1 {
 		t.Errorf("at the limit: %+v", b)
 	}
+}
+
+// keptVMDecision reads the same planner as the Overview without building its
+// charts and unrelated summaries. The test also checks the full Overview.
+func (e *queueEnv) keptVMDecision() *api.BurstState {
+	e.Helper()
+	ctx := e.Context()
+	settings, err := e.s.Store.Settings(ctx)
+	if err != nil {
+		e.Fatal(err)
+	}
+	status, err := e.s.githubStatus(ctx)
+	if err != nil {
+		e.Fatal(err)
+	}
+	wait, err := e.s.waitingPicture(ctx, e.now)
+	if err != nil {
+		e.Fatal(err)
+	}
+	b, err := e.s.burstNow(ctx, wait.serving, wait.listing, wait.queued, settings, status, e.now)
+	if err != nil || b == nil {
+		e.Fatalf("no decision: %v", err)
+	}
+	return b
 }
 
 // Reads that succeed and leave something out each time are said after 15
@@ -194,7 +222,21 @@ func TestIncompleteReadsAreSaid(t *testing.T) {
 				}
 				for _, after := range []time.Duration{5 * time.Second, 50 * time.Second, 85 * time.Second, 119 * time.Second} {
 					e.now = e.t0.Add(time.Duration(m)*time.Minute + after)
-					stale += len(e.attn(mcp.KindQueueReadStale))
+					attention, err := e.s.attention(t.Context())
+					if err != nil {
+						t.Fatal(err)
+					}
+					var incomplete, unread []mcp.AttentionItem
+					for _, it := range attention.Items {
+						switch it.Kind {
+						case mcp.KindQueueReadStale:
+							stale++
+						case mcp.KindQueueIncomplete:
+							incomplete = append(incomplete, it)
+						case mcp.KindRunUnread:
+							unread = append(unread, it)
+						}
+					}
 					for _, k := range []string{mcp.KindQueueIncomplete, mcp.KindRunUnread} {
 						want := 0
 						if k == kind && m >= 18 {
@@ -203,7 +245,10 @@ func TestIncompleteReadsAreSaid(t *testing.T) {
 						if m == 14 || m == 16 { // 15 minutes are over within one of these cycles
 							continue
 						}
-						its := e.attn(k)
+						its := incomplete
+						if k == mcp.KindRunUnread {
+							its = unread
+						}
 						if len(its) != want {
 							t.Fatalf("%d min and %s: %s %+v, want %d", m, after, k, its, want)
 						}

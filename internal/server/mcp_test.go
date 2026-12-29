@@ -29,11 +29,20 @@ func (e *testEnv) apiToken(name string) (store.APITokenRow, string) {
 // Origin, a bearer token, JSON in and out.
 func (e *testEnv) mcpDo(token, body string, opts ...reqOpt) (*http.Response, []byte) {
 	e.t.Helper()
+	resp, out, err := e.mcpTry(token, body, opts...)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return resp, out
+}
+
+// mcpTry is mcpDo for a goroutine, which must not stop the test: it returns the error.
+func (e *testEnv) mcpTry(token, body string, opts ...reqOpt) (*http.Response, []byte, error) {
 	all := []reqOpt{withoutHeader("Origin"), withHeader("Accept", "application/json, text/event-stream")}
 	if token != "" {
 		all = append(all, withHeader("Authorization", "Bearer "+token))
 	}
-	return e.do("POST", "/mcp", body, append(all, opts...)...)
+	return e.try("POST", "/mcp", body, append(all, opts...)...)
 }
 
 // mcpCall calls a tool and returns its structuredContent, failing on any

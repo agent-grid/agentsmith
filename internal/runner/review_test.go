@@ -146,9 +146,17 @@ func TestConfigCancellationKillsChildren(t *testing.T) {
 			root := t.TempDir()
 			fixtureScript(t, root, "config.sh", sleepingChild)
 			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
 			done := make(chan error, 1)
+			defer func() { // also when a check stops the test
+				cancel()
+				select {
+				case <-done:
+				case <-time.After(4 * time.Second):
+					t.Error("the config command goes on after the test")
+				}
+			}()
 			go func() {
+				defer close(done)
 				if remove {
 					done <- unregisterRunner(ctx, root, "TEST_REMOVAL_TOKEN", io.Discard)
 				} else {

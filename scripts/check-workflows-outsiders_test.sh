@@ -67,6 +67,28 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest'
 
+release_test="\${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}"
+release_publish="\${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish }}"
+expect ok release-main-dispatch "on: workflow_dispatch
+jobs:
+  test: {if: \"$release_test\"}
+  release: {if: \"$release_publish\"}" release.yml
+expect fail release-without-publish-input "on: workflow_dispatch
+jobs:
+  release: {if: \"$release_test\"}" release.yml
+expect fail release-same-repo-pr "on: pull_request
+jobs:
+  release: {if: \"$guard\"}" release.yml
+expect fail release-ordinary-guard "on: workflow_dispatch
+jobs:
+  test: {if: \"$guard\"}" release.yml
+expect fail release-other-job "on: workflow_dispatch
+jobs:
+  other: {if: \"$release_test\"}" release.yml
+expect fail release-guard-in-other-workflow "on: workflow_dispatch
+jobs:
+  test: {if: \"$release_test\"}" other.yml
+
 always_guard="\${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}"
 aggregate="on: pull_request
 jobs:
@@ -100,7 +122,7 @@ if ! ALWAYS_GUARD="$always_guard" "$YQ" -e '
 	.jobs.test as $job | ($job.steps[] | select(.id == "aggregate")) as $gate | $gate.env as $env
 	| [
 		($job.if == strenv(ALWAYS_GUARD)),
-		(($job.needs | join(" ")) == "race-server-first race-server-rest race-server-third race-server-fourth race-server-fifth policy"),
+		(($job.needs | join(" ")) == "race-server-first race-server-rest race-server-third race-server-fourth race-server-fifth race-server-sixth policy"),
 		(($job.steps | map(select(.id == "aggregate")) | length) == 1),
 		($gate.if == "always()"),
 		($env.FIRST == "${{ needs.race-server-first.result }}"),
@@ -113,6 +135,8 @@ if ! ALWAYS_GUARD="$always_guard" "$YQ" -e '
 		($env.FOURTH_DOCS_ONLY == "${{ needs.race-server-fourth.outputs.docs_only }}"),
 		($env.FIFTH == "${{ needs.race-server-fifth.result }}"),
 		($env.FIFTH_DOCS_ONLY == "${{ needs.race-server-fifth.outputs.docs_only }}"),
+		($env.SIXTH == "${{ needs.race-server-sixth.result }}"),
+		($env.SIXTH_DOCS_ONLY == "${{ needs.race-server-sixth.outputs.docs_only }}"),
 		($env.POLICY == "${{ needs.policy.result }}")
 	] | all
 ' "$ci" >/dev/null; then
@@ -120,7 +144,7 @@ if ! ALWAYS_GUARD="$always_guard" "$YQ" -e '
 	fail=1
 fi
 for mapping in race-server-first:first race-server-rest:rest race-server-third:third \
-	race-server-fourth:other race-server-fourth:fourth race-server-fifth:fifth; do
+	race-server-fourth:other race-server-fourth:fourth race-server-fifth:fifth race-server-sixth:sixth; do
 	job=${mapping%:*}
 	lane=${mapping#*:}
 	if ! JOB="$job" LANE="$lane" "$YQ" -e '
@@ -131,10 +155,10 @@ for mapping in race-server-first:first race-server-rest:rest race-server-third:t
 		fail=1
 	fi
 done
-# Folded jobs retain the formerly separate checks and use only five heavy
+# Folded jobs retain the formerly separate checks and use only six heavy
 # slots. A race step can run even after an earlier check in that job failed.
 if ! "$YQ" -e '
-	((.jobs | keys | sort | join(" ")) == "policy race-server-fifth race-server-first race-server-fourth race-server-rest race-server-third test ui")
+	((.jobs | keys | sort | join(" ")) == "policy race-server-fifth race-server-first race-server-fourth race-server-rest race-server-sixth race-server-third test ui")
 	and (.jobs."race-server-first".steps | any_c(.name == "build all targets"))
 	and (.jobs."race-server-first".steps | any_c(.name == "windows build and vet"))
 	and (.jobs."race-server-rest".steps | any_c(.name == "goreleaser snapshot"))
@@ -143,7 +167,7 @@ if ! "$YQ" -e '
 	echo "FAIL folded jobs or preserved build checks"
 	fail=1
 fi
-for mapping in race-server-first:first race-server-rest:rest race-server-third:third race-server-fourth:fourth race-server-fifth:fifth; do
+for mapping in race-server-first:first race-server-rest:rest race-server-third:third race-server-fourth:fourth race-server-fifth:fifth race-server-sixth:sixth; do
 	job=${mapping%:*}
 	lane=${mapping#*:}
 	race_guard="\${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup_go.outcome == 'success' }}"
@@ -161,8 +185,8 @@ done
 # steps are skipped with setup-go, whose success they need (checked above).
 paths_run=$("$YQ" -r '.jobs."race-server-first".steps[] | select(.id == "paths") | .run' "$ci")
 # Policy checks every run, so its steps have no condition.
-policy_steps=$("$YQ" -r 'explode(.) | .jobs.policy.steps | .[] | select(has("if")) | .name' "$ci")
-if [ "$policy_steps" != "Report job resource samples" ]; then
+policy_steps=$("$YQ" -r 'explode(.) | .jobs.policy.steps | .[] | select(has("if")) | .name + ": " + .if' "$ci")
+if [ "$policy_steps" != "Report job resource samples: always()" ]; then
 	echo "FAIL policy steps with a condition: $policy_steps"
 	fail=1
 fi
@@ -176,7 +200,7 @@ if [ "$waiting" != test ]; then
 	echo "FAIL only the required gate may wait for other jobs, got: $waiting"
 	fail=1
 fi
-for job in race-server-first race-server-rest race-server-third race-server-fourth race-server-fifth ui; do
+for job in race-server-first race-server-rest race-server-third race-server-fourth race-server-fifth race-server-sixth ui; do
 	unconditional=$(JOB="$job" "$YQ" -r '
 		explode(.) | .jobs[strenv(JOB)].steps | .[] | select(has("if") | not) | .name // .uses // .run' "$ci" | sed 's/@.*//' | tr '\n' ',')
 	want='Start job resource sampling,actions/checkout,Classify the changes,'
@@ -255,8 +279,8 @@ run=$("$YQ" -r '.jobs.test.steps[] | select(.id == "aggregate") | .run' "$ci")
 gate() { # gate EVENT DOCS_ONLY [NAME=VALUE...]
 	event=$1 docs=$2
 	shift 2
-	env GITHUB_EVENT_NAME="$event" FIRST=success REST=success THIRD=success FOURTH=success FIFTH=success POLICY=success \
-		FIRST_DOCS_ONLY="$docs" REST_DOCS_ONLY="$docs" THIRD_DOCS_ONLY="$docs" FOURTH_DOCS_ONLY="$docs" FIFTH_DOCS_ONLY="$docs" \
+	env GITHUB_EVENT_NAME="$event" FIRST=success REST=success THIRD=success FOURTH=success FIFTH=success SIXTH=success POLICY=success \
+		FIRST_DOCS_ONLY="$docs" REST_DOCS_ONLY="$docs" THIRD_DOCS_ONLY="$docs" FOURTH_DOCS_ONLY="$docs" FIFTH_DOCS_ONLY="$docs" SIXTH_DOCS_ONLY="$docs" \
 		"$@" sh -ec "$run"
 }
 for docs in true false; do
@@ -264,7 +288,7 @@ for docs in true false; do
 		echo "FAIL required test refuses a good pull request with docs_only=$docs"
 		fail=1
 	fi
-	for lane in FIRST REST THIRD FOURTH FIFTH POLICY; do
+	for lane in FIRST REST THIRD FOURTH FIFTH SIXTH POLICY; do
 		for result in failure skipped cancelled ''; do
 			if gate pull_request "$docs" "$lane=$result"; then
 				echo "FAIL required test accepted $lane=$result with docs_only=$docs"
@@ -273,7 +297,7 @@ for docs in true false; do
 		done
 	done
 	# One heavy job that disagrees, or says nothing, about what changed.
-	for lane in FIRST REST THIRD FOURTH FIFTH; do
+	for lane in FIRST REST THIRD FOURTH FIFTH SIXTH; do
 		for other in true false ''; do
 			[ "$other" != "$docs" ] || continue
 			if gate pull_request "$docs" "${lane}_DOCS_ONLY=$other"; then
@@ -299,6 +323,66 @@ for docs in '' unknown; do
 		fail=1
 	fi
 done
+
+# The release snapshot and the lane script's own tests may be left out only when
+# a push or a pull request changed none of the files they cover.
+(
+	cd "$tmp"
+	git -c init.defaultBranch=main init -q changes-repo || exit 1
+	cd changes-repo || exit 1
+	git config core.hooksPath /dev/null
+	git config user.name "Fixture"
+	git config user.email "fixture@example.com"
+	git commit -qm root --allow-empty || exit 1
+	check_changes() { # check_changes JOB WANT EVENT BASE [CHANGED_FILE]
+		step=$(JOB="$1" "$YQ" -r '.jobs[strenv(JOB)].steps[] | select(.id == "changes") | .run' "$ci")
+		actual=$(EVENT_NAME="$3" BASE_SHA="$4" GITHUB_OUTPUT="$tmp/changes-output" bash -e -c "
+			: >\"\$GITHUB_OUTPUT\"
+			$step" >/dev/null && cat "$tmp/changes-output")
+		if [ "$actual" != "run=$2" ]; then
+			echo "FAIL $1 on $3 after ${5:-no change}: expected run=$2, got $actual"
+			exit 1
+		fi
+	}
+	for job in race-server-rest race-server-third; do
+		if [ "$(JOB="$job" "$YQ" -r '.jobs[strenv(JOB)].steps[] | select(.id == "changes") | .env | .EVENT_NAME + " " + .BASE_SHA' "$ci")" != \
+			'${{ github.event_name }} ${{ github.event.pull_request.base.sha || github.event.before }}' ]; then
+			echo "FAIL $job compares with the wrong commit"
+			exit 1
+		fi
+		covered='.github/workflows/ci.yml go.mod'
+		case "$job" in
+		race-server-rest) covered="$covered .goreleaser.yaml Makefile packaging/README.md scripts/install.sh scripts/install.ps1
+			scripts/check-release.sh scripts/check-go-toolchain.sh scripts/ci-tool.sh LICENSE THIRD_PARTY_NOTICES.md README.md
+			.github/workflows/release.yml" ;;
+		race-server-third) covered="$covered scripts/test-go-race.sh scripts/test-go-race_test.sh scripts/server-race-shards.go
+			scripts/server-race-shards_test.go scripts/race-test-timings.go
+			scripts/regenerate-server-race-weights.py" ;;
+		esac
+		for changed in $covered internal/server/server.go; do
+			want=true
+			[ "$changed" != internal/server/server.go ] || want=false
+			mkdir -p "$(dirname "$changed")"
+			echo "$job" >"$changed"
+			git add . && git commit -qm add || exit 1
+			before=$(git rev-parse HEAD^)
+			git rm -q "$changed" && git commit -qm remove || exit 1
+			for event in push pull_request; do
+				# First the commit that removes the file, then the one that adds it.
+				check_changes "$job" "$want" "$event" "$(git rev-parse HEAD^)" "$changed"
+				git checkout -q HEAD^ && check_changes "$job" "$want" "$event" "$before" "$changed"
+				git checkout -q main
+			done
+		done
+		for event in push pull_request; do
+			check_changes "$job" true "$event" 0000000000000000000000000000000000000000
+			check_changes "$job" true "$event" ''
+		done
+		for event in schedule workflow_dispatch; do
+			check_changes "$job" true "$event" ''
+		done
+	done
+) || fail=1
 
 # Exercise the real classifier against tiny Git commits without scheduling CI.
 (
