@@ -699,6 +699,7 @@ func TestAlarmSwitch(t *testing.T) {
 	var alerts []mcp.AttentionItem
 	e.srv.alarms.pause = func(context.Context) {}
 	e.srv.alarms.read = func(context.Context) (mcp.Attention, error) { return mcp.Attention{Items: alerts}, nil }
+	e.machines("m_0", "m_1")
 	on, off := true, false
 	e.login()
 	e.mustStatus(http.StatusBadRequest, "PATCH", "/api/ui/alarms", api.AlarmPatch{Enabled: &on})
@@ -745,6 +746,7 @@ func TestAlarmsStayOnInAnotherGroup(t *testing.T) {
 	e.srv.alarms.read = func(context.Context) (mcp.Attention, error) {
 		return mcp.Attention{Items: []mcp.AttentionItem{machineItem(mcp.KindDiskFull, crit, "m_1")}}, nil
 	}
+	e.machines("m_1")
 	e.connect()
 	e.call("POST", "/test", nil)
 	e.call("PATCH", "", api.AlarmPatch{Enabled: new(true)})

@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -684,5 +685,53 @@ func TestLoadIsNotJudged(t *testing.T) {
 	e.watch()
 	if look, err = e.srv.attentionAll(t.Context()); err != nil || slices.Contains(look.Unjudged, want) {
 		t.Fatalf("with nothing to watch: %v %v", look.Unjudged, err)
+	}
+}
+
+// Machines that can't be read are not removed ones: their alarms stay open,
+// and what came up meanwhile is sent once they can be read again.
+func TestAlarmsMachinesUnread(t *testing.T) {
+	bad := api.Sample{DiskTotal: 100 * gib, DiskUsed: 97 * gib}
+	e := newTestEnv(t)
+	e.freeze()
+	x, one := listen(e), e.mustEnroll()
+	two, read := e.mustEnroll(), x.srv.alarms.fleet
+	unread := func() {
+		x.srv.alarms.fleet = func(context.Context, alarmSettings) (alarmFleet, error) { return alarmFleet{}, errors.New("locked") }
+	}
+	look := func() []string {
+		x.advance(alarmLookEvery)
+		x.got = nil
+		x.machineBeat(one, bad)
+		x.machineBeat(two, bad)
+		x.srv.alarmRound(t.Context())
+		return x.got
+	}
+	open := func() (n int) {
+		rows, err := x.st.Alarms(t.Context(), x.now())
+		x.ok(err)
+		for _, r := range rows {
+			if r.Event == ruleOf(mcp.KindDiskFull, crit).event && r.OverAt.IsZero() {
+				n += len(r.Items)
+			}
+		}
+		return n
+	}
+	x.machineBeat(one, bad)
+	x.want("the first", x.hear("disk"), "sound|ACT NOW")
+	unread()
+	for range 3 {
+		x.want("unread", look())
+		if f := x.srv.alarms.looked.Load().fault; f != api.AlarmLookStore {
+			t.Fatalf("fault %q", f)
+		}
+		if n := open(); n != 1 {
+			t.Fatalf("%d open", n)
+		}
+	}
+	x.srv.alarms.fleet = read
+	x.want("read again", look(), "sound|ACT NOW")
+	if n := open(); n != 2 {
+		t.Errorf("%d open", n)
 	}
 }

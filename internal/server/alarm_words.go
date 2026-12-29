@@ -238,7 +238,11 @@ func (f alarmFleet) affected(items []store.AlarmItem, count bool) (who alarmWho)
 	for k, n := range about {
 		who.removed = who.removed || k.removed
 		s, times := k.name, ""
-		if count && n > 1 {
+		each := 1 // machines that this name stands for
+		if s == "" {
+			each = len(unnamed)
+		}
+		if count && n > each {
 			times = fmt.Sprint(n)
 		}
 		switch {
