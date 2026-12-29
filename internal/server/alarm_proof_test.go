@@ -311,8 +311,12 @@ func TestAlarmsOutliveTheirMachine(t *testing.T) {
 		x.ok(l.e.st.RevokeMachine(t.Context(), l.id[1], l.e.now()))
 		x.ok(l.e.st.RevokeMachine(t.Context(), l.id[0], l.e.now()))
 		x.want("told", x.hear("build-2 (removed): It is or was set aside"), "silent|FOR INFORMATION")
-		all, err := l.e.srv.scalerAlerts(t.Context(), l.e.now())
+		var set api.ScalerSettings
+		_, err := l.e.st.GetSetting(t.Context(), store.SettingScaler, &set)
 		x.ok(err)
+		owner, err := l.e.st.HandsOff(t.Context())
+		x.ok(err)
+		all := l.e.srv.handsOffAlerts(t.Context(), set, owner, nil, true) // the page: it lists also what is no warning
 		for _, want := range []string{"build-1 (removed): Set aside", "build-2 (removed): Emergency release"} {
 			if !slices.ContainsFunc(all, func(a api.ScalerAlert) bool {
 				return a.Code == "hands_off" && strings.HasPrefix(a.Machine+": "+a.Text, want)
