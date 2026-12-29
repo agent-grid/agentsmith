@@ -159,6 +159,17 @@ func TestMCPRunnerListTimeRewritten(t *testing.T) {
 		t.Fatalf("heartbeat: %d %s", code, out)
 	}
 	f.wantList("no sent_at", "as of 10, not current, seen 10")
+	f.at(13).beat("a")
+	f.wantList("after one without a sent_at", "as of 13, not current, seen 13")
+	f.at(23).beat("a")
+	f.wantList("the next one", "as of 23, current, seen 23")
+
+	f = newIdleFixture(t)
+	f.agent = 312 * time.Second
+	f.at(10).beat()
+	f.agent = 299 * time.Second
+	f.at(13).beat("a")
+	f.wantList("after one without runners", "as of 13, not current, seen 13")
 }
 
 // A time from before the server's clock was set back is not given, then or
