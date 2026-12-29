@@ -95,6 +95,9 @@ func TestStopUnproven(t *testing.T) {
 		switch {
 		case last != 0 && !earlier: // the first hold is moved back, as if others had ended like it since
 			earlier = true
+			if got := h.e.srv.scaler.holds.tried[h.id[0]]; got.slow || got.other.IsZero() {
+				t.Errorf("a slow GitHub counts against the machine: %+v", got)
+			}
 			one := h.last().Unproven[h.id[0]]
 			one.Since = one.Since.Add(-90 * time.Minute)
 			raw, err := json.Marshal(unprovenStops{h.id[0]: one})
@@ -103,6 +106,7 @@ func TestStopUnproven(t *testing.T) {
 			}
 			h.noted(string(raw))
 			h.exec(`UPDATE scaler_holds SET since = since - 90 * 60`)
+			h.exec(`UPDATE runners SET quiet_since = quiet_since - 90 * 60`) // idle all the time
 		case holds == 2 && !restarted: // while the machine is held
 			restarted = true
 			restart()
@@ -176,6 +180,7 @@ func TestUnprovenGoesOn(t *testing.T) {
 		"gone":                              {func() { in.Machines = in.Machines[1:] }, true},
 		"needed":                            {func() { refused(scaler.MinOn) }, true},
 		"the last one":                      {func() { refused(scaler.LastOn) }, true},
+		"needed while it is held":           {func() { refused(scaler.MinOn); m.Leaving = true }, true},
 		"a stop":                            {func() { open(scaler.Open{Machine: "m", Stop: true}) }, true},
 		"a stop that failed":                {func() { open(scaler.Open{Machine: "m", Stop: true, Failed: true}) }, true},
 		"a start":                           {func() { open(scaler.Open{Machine: "m"}) }, true},
@@ -255,6 +260,7 @@ func TestUnprovenTries(t *testing.T) {
 		"it was not wanted":               {func() { ends(minute, holdReason{Why: holdNotWanted, Detail: scaler.MinOn}) }, holdWhy{}, false},
 		"another one's turn":              {func() { refuse(minute, holdWhy{holdEnough, ""}) }, holdWhy{}, false},
 		"before the last decision":        {func() { ends(2*minute+time.Second, holdReason{Why: holdRestarted}) }, holdWhy{}, false},
+		"refused before it":               {func() { refuse(2*minute+time.Second, holdWhy{holdRestarted, ""}) }, holdWhy{}, false},
 		"later than now":                  {func() { ends(-time.Second, holdReason{Why: holdRestarted}) }, holdWhy{}, false},
 		"refused later than now":          {func() { refuse(-time.Second, holdWhy{holdRestarted, ""}) }, holdWhy{}, false},
 	} {
@@ -366,7 +372,7 @@ func TestUnprovenKnowsEveryReason(t *testing.T) {
 }
 
 // From two hours on it is an alert, with the cause on the page and fixed words without a
-// name for MCP, and none while stops are off.
+// name for MCP. While stops are off there is none, and nothing is counted.
 func TestStopUnprovenText(t *testing.T) {
 	l := idling(t)
 	lasts := func(d time.Duration) {
@@ -393,6 +399,10 @@ func TestStopUnprovenText(t *testing.T) {
 	}
 	l.live(false, true)
 	l.wantAlerts()
+	lasts(time.Minute) // it was idle then
+	if l.minute(); len(l.last().Unproven) != 0 {
+		t.Errorf("stops are off, and still noted: %+v", l.last().Unproven)
+	}
 }
 
 // An entry that can't be read, such as one of a newer version, is none. The rest of the

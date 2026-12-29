@@ -372,11 +372,13 @@ func TestLookSize(t *testing.T) {
 // A machine whose last look could never get all that it asks for is not held, and no
 // more is read for it than what shows that. Each try measures anew: once fewer
 // repositories may use its runners, fewer runs are open there or the limit is higher,
-// it is held, without a restart. What could not be read adds nothing to the size, and
-// what is too much only for a busy hour is said to be that.
+// it is held, without a restart. What could not be read adds nothing to the size, nor
+// does a run that is over: the last look knows its jobs. What is too much only for this
+// read or for a busy hour is said to be that.
 func TestHoldNeedsALookThatFits(t *testing.T) {
 	type hub struct {
-		repos, runs int    // the runs are open, and all in one repository
+		repos, runs int    // the runs are all in one repository
+		over        bool   // and they are over, not open
 		down        string // the repository whose runs can't be read
 		limit, used int    // requests an hour, 0 for the default, and those that count already
 	}
@@ -390,6 +392,7 @@ func TestHoldNeedsALookThatFits(t *testing.T) {
 		"300 open runs":           {hub{repos: 2, runs: 300}, holdWhy{holdTooBig, "316/288/2/300"}, 3 + 14, hub{repos: 2, runs: 200}},
 		"300, and one is unread":  {hub{repos: 2, runs: 300, down: "acme/lib-1"}, holdWhy{holdTooBig, "316/288/2/300"}, -1, hub{repos: 2}},
 		"only one is unread":      {hub{repos: 2, down: "acme/lib-1"}, holdWhy{holdReadFailed, "acme/lib-1"}, -1, hub{repos: 2}},
+		"95 runs that are over":   {hub{repos: 2, runs: 95, over: true, limit: 1000}, holdWhy{refusedTooMuch, ""}, -1, hub{repos: 2, limit: 1000}},
 		"a busy hour":             {hub{repos: 1, runs: 120, used: 183}, holdWhy{refusedTooMuch, ""}, -1, hub{repos: 1, runs: 120}},
 		"1,000 requests an hour":  {hub{repos: 14, limit: 1000}, holdWhy{holdTooBig, "100/96/14/0"}, 3, hub{repos: 13, limit: 1000}},
 		"none left for any check": {hub{repos: 1, limit: 500}, holdWhy{holdTooBig, "2/0/0/0"}, 0, hub{repos: 1}},
@@ -406,7 +409,12 @@ func TestHoldNeedsALookThatFits(t *testing.T) {
 					}
 				})
 				for i := range x.runs { // GitHub lists 100 on a page
-					h.q.add(holdWeb, int64(1000+i), h.e.now().Add(-24*time.Hour), []string{"queued", "in_progress", "waiting"}[i%3], []string{"docs"}, "queued")
+					at := h.e.now().Add(-24 * time.Hour)
+					run, job := []string{"queued", "in_progress", "waiting"}[i%3], "queued"
+					if x.over {
+						at, run, job = h.e.now(), "completed", "completed"
+					}
+					h.q.add(holdWeb, int64(1000+i), at, run, []string{"docs"}, job)
 				}
 				if err := h.e.st.PutSetting(t.Context(), store.SettingGitHubAppRequestsPerHour, x.limit); err != nil {
 					t.Fatal(err)
