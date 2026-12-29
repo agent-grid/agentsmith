@@ -210,9 +210,95 @@ func TestSeenOffThenOnInAnOutage(t *testing.T) {
 			if got := l.read(); got.On != 2 || !slices.Contains(got.NotRecorded, l.id[0]) {
 				t.Errorf("%d on, want 2; not recorded %q", got.On, got.NotRecorded)
 			}
+			// Between two outages only the queue is read, and the lists stay old.
+			for range 3 {
+				l.pass(true)
+				if l.read().Stale {
+					t.Fatal("the jobs are not known")
+				}
+				l.wantMissed("the queue is read", 1, 1)
+				l.outage(2)
+				l.wantMissed("the next outage", 1, 1)
+			}
 			l.wantSent()
 		})
 	}
+}
+
+// ownList is a list that the scaler read itself, now. Nothing counts by it once
+// it is over 90 seconds old.
+func (l *liveFixture) ownList(online bool) {
+	l.t.Helper()
+	v := &sharedList{at: l.e.now(), done: make(chan struct{}), runners: []runnerNow{
+		{id: 101, name: "build-1-a", online: online, labels: sizeS},
+		{id: 102, name: l.names[1], online: l.runner[1].Online, busy: l.runner[1].Busy, labels: l.labels[1]},
+	}}
+	close(v.done)
+	s := &l.e.srv.scaler
+	s.listsMu.Lock()
+	s.lists[strings.ToLower(l.scope())] = v
+	s.listsMu.Unlock()
+}
+
+// The scaler's own list showed it off after a job had ended there. Once that list
+// is too old, the stored one from before the job takes nothing of it back.
+func TestSeenOffByAListThatIsTooOldNow(t *testing.T) {
+	l := newLiveFixture(t)
+	l.agent[1], l.runner[1].Busy = true, true
+	l.off(0)
+	l.minutes(3)
+	if err := l.e.st.PutSetting(t.Context(), store.SettingPollIntervalS, 3600); err != nil {
+		t.Fatal(err)
+	}
+	l.e.advance(time.Minute)
+	l.beat()
+	now, id := l.e.now(), l.job("completed", "build-1-a", 40*time.Second)
+	l.exec(`UPDATE jobs SET started_at = ?, completed_at = ? WHERE id = ?`, now.Add(-40*time.Second).Unix(), now.Add(-10*time.Second).Unix(), id)
+	l.ownList(false)
+	l.pass(true)
+	if off := l.last().OffAt[l.id[0]]; !off.Equal(now) {
+		t.Fatalf("seen off at %v, want %v", off, now)
+	}
+	for range 13 {
+		l.pass(true)
+		if last := l.last(); last.OffAt[l.id[0]].Before(now) || !last.PowerUnknown[l.id[0]].IsZero() {
+			t.Fatalf("seen off at %v, unknown since %v", last.OffAt[l.id[0]], last.PowerUnknown[l.id[0]])
+		}
+	}
+	l.wantMissed("it is off", 0, 0)
+}
+
+// The scaler stopped it. Later somebody turned it on, its agent is dead, and only
+// a list that is too old by now had its runner online: Azure's word is from before
+// that and hides nothing.
+func TestOnlineSinceAzureSaidOff(t *testing.T) {
+	l := idling(t)
+	old := l.e.now()
+	l.untilSent("deallocate 1")
+	l.off(0)
+	l.minutes(8)
+	if got := l.state(0); got != "off" {
+		t.Fatalf("state %s", got)
+	}
+	if err := l.e.st.PutSetting(t.Context(), store.SettingPollIntervalS, 3600); err != nil {
+		t.Fatal(err)
+	}
+	l.e.advance(time.Second)
+	l.groups(old)
+	l.ownList(true)
+	l.decideNow()
+	if got := l.state(0); got == "off" {
+		t.Fatalf("state %s with its runner online", got)
+	}
+	l.outage(9)
+	l.wantMissed("too early", 0, 0)
+	l.outage(5)
+	l.wantMissed("in the outage", 1, 1)
+	if got := l.read(); !slices.Contains(got.NotRecorded, l.id[0]) {
+		t.Errorf("not recorded %q", got.NotRecorded)
+	}
+	l.pass(true)
+	l.wantMissed("the queue is read", 1, 1)
 }
 
 // It reported while nothing was decided, and is silent again for so long that
@@ -260,9 +346,20 @@ func TestMissedStopInAnOutage(t *testing.T) {
 			t.Errorf("seen off before: %q", r)
 		}
 	}
+	// One alert names it all the time, whichever fits.
+	named := func(when string) {
+		t.Helper()
+		power, _ := l.alertsOf(scaler.PowerUnknown)
+		read, _ := l.alertsOf("cant_read")
+		if len(power)+len(read) != 1 {
+			t.Errorf("%s: alerts %q and %q, want one", when, power, read)
+		}
+	}
 	for range 3 { // it is online there each time GitHub can be read
 		l.minute()
+		named("GitHub is back for a moment")
 		outage(3)
+		named("the next outage")
 	}
 	l.wantMissed("GitHub comes and goes", 1, 1)
 	l.lost()
@@ -433,6 +530,33 @@ func TestDroppedStopTwice(t *testing.T) {
 	l.wantSent()
 }
 
+// The server is started again right after a stop was dropped, before a decision
+// recorded that: the time is kept, so it is recorded when that is over, once.
+func TestDroppedStopThenARestart(t *testing.T) {
+	l := idling(t)
+	l.dropStop()
+	l.e.srv = l.restart()
+	l.holdsAtOnce()
+	l.minutes(14)
+	l.wantMissed("after the restart", 1, 1)
+	l.minutes(3)
+	l.wantMissed("and it goes on", 1, 1)
+	l.wantSent()
+}
+
+// The jobs can't be read right after a stop was dropped. It is recorded then too.
+func TestDroppedStopThenAnOutage(t *testing.T) {
+	l := idling(t)
+	l.dropStop()
+	l.outage(2)
+	l.wantMissed("in the outage", 1, 0)
+	l.outage(12)
+	l.wantMissed("it goes on", 1, 1)
+	l.minutes(2)
+	l.wantMissed("GitHub is back", 1, 1)
+	l.wantSent()
+}
+
 // A try that ends while a decision is made counts at the next one: the decision
 // has the older one with its own detail, and doesn't mark the newer one as recorded.
 func TestDroppedStopDuringADecision(t *testing.T) {
@@ -556,6 +680,7 @@ func TestPowerSince(t *testing.T) {
 		return scaler.Machine{Power: scaler.Off, Slots: []scaler.Slot{{ListAt: now}, {ListAt: list}}}
 	}
 	called := func(m scaler.Machine, at time.Time) scaler.Machine { m.AgentAt = at; return m }
+	idleFrom := func(m scaler.Machine, at time.Time) scaler.Machine { m.IdleFrom = at; return m }
 	for name, c := range map[string]struct {
 		m            scaler.Machine
 		last         scalerLast
@@ -582,6 +707,10 @@ func TestPowerSince(t *testing.T) {
 		"a list from the future":    {m: offAt(ago(2 * time.Minute)), last: scalerLast{At: ago(time.Minute), OnlineAt: at(now.Add(time.Hour))}, off: ago(2 * time.Minute)},
 		"off, but just started":     {m: offAt(ago(time.Minute)), known: scaler.Known{Started: ago(2 * time.Minute)}},
 		"off, started long ago":     {m: called(offAt(ago(time.Minute)), ago(time.Hour)), known: scaler.Known{Started: ago(2 * time.Hour)}, off: ago(time.Minute)},
+		"off, by a newer list":      {m: offAt(ago(3 * time.Minute)), last: scalerLast{At: ago(time.Minute), OffAt: at(ago(2 * time.Minute))}, off: ago(2 * time.Minute)},
+		"off, a job before that":    {m: idleFrom(offAt(ago(3*time.Minute)), ago(150*time.Second)), last: scalerLast{At: ago(time.Minute), OffAt: at(ago(2 * time.Minute))}, off: ago(2 * time.Minute)},
+		"off, a job after that":     {m: idleFrom(offAt(ago(3*time.Minute)), ago(90*time.Second)), last: scalerLast{At: ago(time.Minute), OffAt: at(ago(2 * time.Minute))}, unknown: now},
+		"off, clock set back":       {m: offAt(ago(3 * time.Minute)), last: scalerLast{OffAt: at(now.Add(time.Hour))}, off: ago(3 * time.Minute)},
 		"seen off":                  {m: scaler.Machine{BusyWhy: scalerListOld}, last: scalerLast{OffAt: at(ago(time.Hour))}, off: ago(time.Hour)},
 		"seen off, a job since":     {m: scaler.Machine{BusyWhy: scalerJobRuns}, last: scalerLast{OffAt: at(ago(time.Hour))}, unknown: now},
 		"seen off, a call since":    {m: scaler.Machine{BusyWhy: scalerListOld, AgentAt: ago(time.Minute)}, last: scalerLast{OffAt: at(ago(time.Hour))}, unknown: now},
@@ -595,6 +724,9 @@ func TestPowerSince(t *testing.T) {
 		powerSince(&in, c.last, now)
 		if got := in.Machines[0]; !got.UnknownFrom.Equal(c.unknown) || !got.OffAt.Equal(c.off) || got.StopMissed != c.missed {
 			t.Errorf("%s: unknown from %v, off at %v, missed %v", name, got.UnknownFrom, got.OffAt, got.StopMissed)
+		}
+		if got := in.Machines[0]; !c.unknown.IsZero() && got.Power == scaler.Off {
+			t.Errorf("%s: it counts as off", name)
 		}
 	}
 }

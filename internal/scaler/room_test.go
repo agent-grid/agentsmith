@@ -185,3 +185,30 @@ func TestUnknownDetailAfterAStart(t *testing.T) {
 		}
 	}
 }
+
+// The last check goes by what the cloud was last asked or said, not by a picture
+// from before that.
+func TestRecheckRoomKnown(t *testing.T) {
+	in := roomInput()
+	in.Machines[0].AgentAt = t0.Add(-time.Hour)
+	in.Known = map[string]Known{"a": {Started: t0.Add(-time.Minute)}}
+	want := Refusal{Machine: "a", Stop: true, Reason: PowerUnknown, Requires: ci}
+	if r := RecheckRoom(in, "a", ci, MaxOn, []string{"1"}); r != want {
+		t.Errorf("started since: %+v", r)
+	}
+	in.Known["a"] = Known{Off: t0.Add(-time.Minute)}
+	want.Reason = WorkWaits
+	if r := RecheckRoom(in, "a", ci, MaxOn, []string{"1"}); r != want {
+		t.Errorf("off since: %+v", r)
+	}
+}
+
+// Off is known: nothing is missing any more.
+func TestNoUnknownDetailWhenOff(t *testing.T) {
+	for _, power := range []Power{PowerNotKnown, On} {
+		m, _ := Machine{Power: power, BusyWhy: "no_runners", AgentAt: t0.Add(-time.Hour)}.After(Known{Off: t0})
+		if m.Power != Off || m.BusyWhy != "" {
+			t.Errorf("%v: %+v", power, m)
+		}
+	}
+}
