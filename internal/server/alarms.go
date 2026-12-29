@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
@@ -20,8 +21,7 @@ const (
 	alarmLookEvery  = time.Minute // whether something is due
 	alarmSetupFor   = 10 * time.Minute
 	alarmSetupEvery = 3 * time.Second
-
-	stateAlarms = "alarms"
+	alarmTestLimit  = time.Minute // of a test message with its check
 )
 
 // alarmChannel brings messages to a person. nil means that it was confirmed.
@@ -58,6 +58,7 @@ type alarmSetup struct {
 	expires time.Time
 	offset  int64
 	problem string
+	ended   bool // without a group, for the reason in problem
 }
 
 type alarmState struct {
@@ -65,7 +66,10 @@ type alarmState struct {
 	wake chan struct{}
 
 	mu    sync.Mutex // one request or change of the settings at a time
-	setup *alarmSetup
+	setup atomic.Pointer[alarmSetup]
+	// Telegram's time to wait for a bot whose token was not stored.
+	waitBot   string
+	waitUntil time.Time
 }
 
 func (s *Server) initAlarms() {
@@ -106,7 +110,7 @@ func (s *Server) alarmConfig(ctx context.Context) (set alarmSettings, st alarmCh
 	if _, err = s.Store.GetSetting(ctx, store.SettingAlarms, &set); err != nil {
 		return
 	}
-	if _, err = s.Store.GetState(ctx, stateAlarms, &st); err != nil {
+	if _, err = s.Store.GetState(ctx, store.StateAlarms, &st); err != nil {
 		return
 	}
 	token, _, err = s.Store.GetSecret(ctx, store.SecretTelegram)
@@ -129,7 +133,14 @@ func (s *Server) alarmRound(ctx context.Context) {
 
 // sendAlarm sends one message and keeps how it ended. false: not confirmed.
 func (s *Server) sendAlarm(ctx context.Context, ch alarmChannel, set *alarmSettings, st *alarmChannelState, text string, silent bool) bool {
-	return s.askAlarms(ctx, ch, set, st, func() error { return ch.Send(ctx, text, silent) }, func(r *api.AlarmResult) {
+	send := func() error {
+		err := ch.Send(ctx, text, silent)
+		if err != nil && ctx.Err() != nil {
+			return &telegram.Error{Problem: telegram.Unclear} // cut off: it may have arrived
+		}
+		return err
+	}
+	return s.askAlarms(ctx, ch, set, st, send, func(r *api.AlarmResult) {
 		if st.Failure = r; r.Problem == "" {
 			st.Failure, st.SentAt = nil, r.At
 		}
@@ -139,6 +150,9 @@ func (s *Server) sendAlarm(ctx context.Context, ch alarmChannel, set *alarmSetti
 func (s *Server) checkAlarms(ctx context.Context, ch alarmChannel, set *alarmSettings, st *alarmChannelState) bool {
 	return s.askAlarms(ctx, ch, set, st, func() error {
 		public, err := ch.Check(ctx)
+		if err != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err == nil || public {
 			st.Public = public
 		}
@@ -153,8 +167,8 @@ func (s *Server) askAlarms(ctx context.Context, ch alarmChannel, set *alarmSetti
 		return false
 	}
 	err := ask()
-	if err != nil && ctx.Err() != nil {
-		return false // the server is stopping: that says nothing of the channel
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false // a check that was cut off says nothing of the channel
 	}
 	now, problem := s.Now().UTC(), string(telegram.ProblemOf(err))
 	// At a new address nothing is confirmed but what this request confirms.
@@ -172,13 +186,18 @@ func (s *Server) askAlarms(ctx context.Context, ch alarmChannel, set *alarmSetti
 	if err != nil {
 		s.Log.Warn("the alarm channel failed", "problem", problem)
 	}
-	// What was confirmed is kept also when the server is stopping.
+	// What came of it is kept also when the server is stopping.
 	kept := context.WithoutCancel(ctx)
 	if moved {
 		set.Address = to
-		s.logAlarms(ctx, "store the group", s.Store.PutSetting(kept, store.SettingAlarms, set))
+		token, _, err := s.Store.GetSecret(kept, store.SecretTelegram)
+		if err == nil {
+			err = s.Store.PutAlarmChannel(kept, token, set, st)
+		}
+		s.logAlarms(kept, "store the group", err)
+	} else {
+		s.logAlarms(kept, "store the state", s.Store.PutState(kept, store.StateAlarms, st))
 	}
-	s.logAlarms(ctx, "store the state", s.Store.PutState(kept, stateAlarms, st))
 	return err == nil
 }
 

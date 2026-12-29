@@ -9,7 +9,8 @@ import "time"
 type AlarmStatus struct {
 	Available bool `json:"available"` // false: a demo or development server, which never sends
 	// Missing is the one thing to do next: token, group, check (the last check of
-	// the group did not pass, or none was made yet) or test; "" when nothing is.
+	// the group did not pass, or none was made yet) or test (the last message was
+	// not confirmed, or none was sent yet); "" when nothing is.
 	Missing string `json:"missing"`
 	Bot     string `json:"bot,omitempty"`
 	Group   string `json:"group,omitempty"`
@@ -17,7 +18,7 @@ type AlarmStatus struct {
 	// MovedAt is when Telegram named a new id for this group, as it does when the
 	// group becomes a supergroup. What was confirmed before then no longer counts.
 	MovedAt *time.Time  `json:"moved_at,omitempty"`
-	Setup   *AlarmSetup `json:"setup,omitempty"` // while a group is looked for
+	Setup   *AlarmSetup `json:"setup,omitempty"` // a group is looked for, or was in vain
 	// LastCheck asks every 10 minutes, without posting, whether a message could
 	// be sent. LastSentAt is the last confirmed message, LastFailure a later one
 	// that was not confirmed.
@@ -26,11 +27,24 @@ type AlarmStatus struct {
 	LastFailure *AlarmResult `json:"last_failure,omitempty"`
 }
 
-// AlarmSetup is the search for a group. Link holds the one-time code.
+// AlarmSetup is the search for a group. Link holds the one-time code. Without
+// it the search has ended with no group, and Problem says why: expired, channel
+// (the code was seen in one) or seen (elsewhere, not as the link sends it).
 type AlarmSetup struct {
-	Link      string    `json:"link"`
+	Link      string    `json:"link,omitempty"`
 	ExpiresAt time.Time `json:"expires_at"`
-	Problem   string    `json:"problem,omitempty"` // as AlarmResult's, or channel: the code came from one
+	Problem   string    `json:"problem,omitempty"` // with a link: of the last look, as AlarmResult's
+}
+
+// AlarmToken is the body of PUT /api/ui/alarms/token, and AlarmConfirm that of
+// POST /api/ui/alarms/group. The admin password is needed once there is a group.
+type AlarmToken struct {
+	Token    string `json:"token"`
+	Password string `json:"password,omitempty"`
+}
+
+type AlarmConfirm struct {
+	Password string `json:"password,omitempty"`
 }
 
 // AlarmResult is how a check or a message ended. Problem is "" when it worked,

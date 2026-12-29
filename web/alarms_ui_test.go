@@ -31,10 +31,11 @@ console.log("everyone: " + text(el).includes("Everyone in this group sees the al
 st = { available: true, missing: "check", bot: "fake_bot", group: "CI", last_check: { at: now, problem: "no_write" } };
 await tick(3200);
 say("found");
+console.log("as success: " + id("alarms-said").className.includes("ok"));
 console.log("check: " + text(id("alarms-check")).replace(/.*: /, ""));
 st = { ...st, missing: "test", last_check: { at: now, problem: "" } };
 await open();
-api.testAlarms = async () => (st = { ...st, last_failure: { at: now, problem: "wait" } });
+api.testAlarms = async () => (st = { ...st, missing: "test", last_failure: { at: now, problem: "wait" } });
 fire(id("alarms-test"), "click"); await tick(5);
 say("not confirmed");
 api.testAlarms = async () => (st = { ...st, missing: "", last_failure: undefined, last_sent_at: now });
@@ -51,9 +52,10 @@ refused: Next: the bot. | Telegram doesn't know this token. | true
 bot: Next: the group. | Telegram knows this token. The bot is @fake_bot. | true
 link: https://t.me/fake_bot?startgroup=ABCDEFGHIJKLMNOPQRSTUVWXYZ or /start@fake_bot ABCDEFGHIJKLMNOPQRSTUVWXYZ
 everyone: true
-found: The group isn't confirmed. The last check below says why. | The group is “CI”. | true
+found: The group isn't confirmed. The last check below says why. | Found the group “CI”. | true
+as success: false
 check: Members may not write in this group. Allow it in the group's permissions.
-not confirmed: Next: the test message. | Not confirmed. Telegram asked for a pause. Try again in a few minutes. | true
+not confirmed: The last test message wasn't confirmed. Send another. | Telegram didn't confirm the message. | true
 confirmed: The connection to Telegram works. No alarms are sent yet. | Telegram confirmed the message. Look in the group: did it arrive with sound? | true
 demo: A demo or development server sends nothing to Telegram.`
 	if strings.TrimSpace(got) != want {
@@ -117,9 +119,9 @@ await show("removed", { last_check: { at, problem: "group" } });
 await show("moved", { missing: "test", last_sent_at: undefined, last_check: { at, problem: "" }, moved_at: at, public: true });
 console.log(text(id("alarms-moved")));
 console.log(text(id("alarms-public")));
-st = { available: true, missing: "group", bot: "fake_bot", setup: { link: "https://t.me/fake_bot?startgroup=ABCDEFGHIJKLMNOPQRSTUVWXYZ", expires_at: at, problem: "channel" } };
+st = { available: true, missing: "group", bot: "fake_bot", setup: { link: "https://t.me/fake_bot?startgroup=ABCDEFGHIJKLMNOPQRSTUVWXYZ", expires_at: at, problem: "busy" } };
 await open();
-console.log(text(el).includes("until 09:05 UTC+5:30.") + " " + text(el).includes("That is a channel. The alarms need a group: open the link and choose one."));
+console.log(text(el).includes("until 09:05 UTC+5:30.") + " " + text(el).includes("Another program reads this bot's messages."));
 `)
 	want := `fine: true | false | true | gh-step-note Last check 09:05 UTC+5:30: the bot is in the group and may write.
 new token: false | true | false | none
@@ -128,6 +130,88 @@ moved: true | false | false | gh-step-note Last check 09:05 UTC+5:30: the bot is
 The group became a supergroup (09:05 UTC+5:30), so Telegram gave it a new ID. AgentSmith uses the new one.
 This group is public: anyone can find it and read the alarms. Make it private in Telegram, or choose another group.
 true true`
+	if strings.TrimSpace(got) != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Nothing that failed or ended shows as well, also after a reload, and a link
+// that ended never reports the old group as found.
+func TestAlarmsCardProblems(t *testing.T) {
+	t.Parallel()
+	got := runConnectJS(t, confirmDOM+alarmsDOM+`
+const at = new Date().toISOString(), ok = { at, problem: "" };
+const done = () => find(el, n => n.tag === "ol").kids.map(li => (li.attrs.class.includes("done") ? "done" : "open")).join();
+const show = async (what, x) => { st = { available: true, missing: "", bot: "fake_bot", group: "CI", last_sent_at: at, last_check: ok, ...x }; await open(); say(what); };
+const say = what => console.log(what + ": " + [done(), text(id("alarms-next")), ...["alarms-refused", "alarms-untold", "alarms-ended"].map(x => id(x) && text(id(x)).replace(/^Last test .*, not/, "Last test, not")).filter(Boolean)].join(" | "));
+await show("fine", {});
+await show("token refused", { missing: "check", last_check: { at, problem: "token" } });
+console.log("connected: " + text(el).includes("is connected"));
+await show("later test failed", { missing: "test", last_failure: { at, problem: "refused" } });
+await show("not checked", { missing: "check", last_check: undefined });
+console.log("points to a check: " + text(el).includes("below says why") + " " + text(el).includes("once a pause that Telegram asked for is over"));
+const link = { link: "https://t.me/fake_bot?startgroup=ABCDEFGHIJKLMNOPQRSTUVWXYZ", expires_at: at };
+for (const problem of ["expired", "channel", "seen"]) {
+  await show("link", { setup: link });
+  st = { ...st, setup: { expires_at: at, problem } };
+  await tick(3200);
+  say(problem);
+  console.log("said: " + JSON.stringify(text(id("alarms-said"))) + " " + text(id("alarms-group")));
+}
+`)
+	want := `fine: done,done,done | The connection to Telegram works. No alarms are sent yet.
+token refused: open,open,open | The group isn't confirmed. The last check below says why. | Telegram doesn't accept the token of @fake_bot any more. Paste a new one.
+connected: false
+later test failed: done,done,open | The last test message wasn't confirmed. Send another. | Last test, not confirmed: Telegram refused it. Add the bot to the group again.
+not checked: done,open,open | The group isn't confirmed yet.
+points to a check: false true
+link: done,open,done | The connection to Telegram works. No alarms are sent yet.
+expired: done,done,done | The connection to Telegram works. No alarms are sent yet. | The link has expired. Make a new one.
+said: "" New link
+link: done,open,done | The connection to Telegram works. No alarms are sent yet.
+channel: done,done,done | The connection to Telegram works. No alarms are sent yet. | The code was posted in a channel, where others can read it, so the link has ended. The alarms need a group: make a new link and choose one.
+said: "" New link
+link: done,open,done | The connection to Telegram works. No alarms are sent yet.
+seen: done,done,done | The connection to Telegram works. No alarms are sent yet. | The code was posted in another place than the link puts it, so the link has ended. Make a new one.
+said: "" New link`
+	if strings.TrimSpace(got) != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// With a group, another token or group asks for the admin password first.
+func TestAlarmsCardPassword(t *testing.T) {
+	t.Parallel()
+	got := runConnectJS(t, confirmDOM+alarmsDOM+`
+const calls = [], answer = async (...a) => { calls.push(a.map(x => x ?? "-").join(" ")); return st; };
+api.setAlarmToken = (t, p) => answer("token", t, p);
+api.openAlarmGroup = p => answer("group", p);
+const act = async () => {
+  if (!id("alarms-token")) { fire(id("alarms-replace"), "click"); await tick(5); }
+  id("alarms-token").value = "FAKE";
+  fire(find(el, n => n.tag === "form"), "submit");
+  await tick(5);
+};
+const confirm = async () => {
+  const d = byId("confirm-password");
+  console.log(d ? text(d).includes("turn the alarms away") : "no dialog");
+  if (!d) return;
+  pwInput().value = "PW";
+  fire(byTag(d, "form"), "submit");
+  await tick(5);
+};
+st = { available: true, missing: "token" };
+await open(); await act(); await confirm();
+st = { available: true, missing: "group", bot: "fake_bot" };
+await open(); fire(id("alarms-group"), "click"); await tick(5); await confirm();
+st = { available: true, missing: "", bot: "fake_bot", group: "CI", last_check: { at: new Date().toISOString(), problem: "" } };
+await open(); await act(); await confirm();
+await open();
+id("alarms-group").listeners.click.forEach(f => f({ currentTarget: id("alarms-group"), preventDefault() {} }));
+await tick(5); await confirm();
+console.log(calls.join("; "));
+`)
+	want := "no dialog\nno dialog\ntrue\ntrue\ntoken FAKE -; group -; token FAKE PW; group PW"
 	if strings.TrimSpace(got) != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}

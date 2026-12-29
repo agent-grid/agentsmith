@@ -1,7 +1,8 @@
 // Settings → Alarms without a server: ?mock=alarms is set up, alarmsgroup waits
 // for the group, alarmsfail has a check that failed, alarmsmoved a public group
-// that became a supergroup. Elsewhere it starts empty,
-// and a group is found after two looks.
+// that became a supergroup, alarmstoken a refused token, alarmstest a test that
+// failed later, alarmsexpired and alarmschannel a link that ended. Elsewhere it
+// starts empty, and a group is found after two looks.
 const FAKE = 'https://t.me/example_alarms_bot?startgroup=MOCKCODENOTREAL0000000000';
 const at = ms => new Date(Date.now() + ms).toISOString();
 let st = null, looks = 0;
@@ -13,14 +14,20 @@ export function alarms(method, path, body, scenario, refuse) {
   if (scenario === 'alarmsmoved') Object.assign(st, { missing: 'test', last_sent_at: undefined, public: true, moved_at: at(-240e3) });
   if (scenario === 'alarmsfail') st.missing = 'check';
   if (scenario === 'alarmsfail') st.last_check = { at: at(-240e3), problem: 'group' };
+  if (scenario === 'alarmstoken') Object.assign(st, { missing: 'check', last_check: { at: at(-240e3), problem: 'token' } });
+  if (scenario === 'alarmstest') Object.assign(st, { missing: 'test', last_failure: { at: at(-60e3), problem: 'refused' } });
+  if (scenario === 'alarmsexpired' || scenario === 'alarmschannel') st.setup = { expires_at: at(-60e3), problem: scenario.slice(6) };
+  const password = () => { if (!body.password || body.password === 'wrong') refuse(401, 'wrong_password', 'Wrong admin password.'); };
   const route = `${method} ${path.replace('/api/ui/alarms', '')}`;
   if (route === 'PUT /token') {
     if (!/^\d{5,20}:[\w-]{20,}$/.test((body.token || '').trim())) refuse(400, 'bad_request', 'That is not a bot token. Copy only the token from @BotFather\'s message.');
+    if (st.group) password();
     st = { available: true, missing: 'group', bot: 'example_alarms_bot' };
   } else if (route === 'DELETE /token') {
-    if (!body.password || body.password === 'wrong') refuse(401, 'wrong_password', 'Wrong admin password.');
+    password();
     st = { available: true, missing: 'token' };
   } else if (route === 'POST /group') {
+    if (st.group) password();
     looks = 0;
     st.setup = { link: FAKE, expires_at: at(600e3) };
   } else if (route === 'POST /test') {

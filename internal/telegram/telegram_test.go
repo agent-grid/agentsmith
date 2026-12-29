@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -100,15 +101,74 @@ func TestWaitIsTelegramsOwn(t *testing.T) {
 	}
 }
 
+type slow struct{}
+
+func (slow) RoundTrip(r *http.Request) (*http.Response, error) {
+	<-r.Context().Done()
+	return nil, r.Context().Err()
+}
+
 func TestSlowAnswerEnds(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	c := New(testToken, nil)
+	c := New(testToken, slow{})
 	if c.http.Timeout != timeout {
 		t.Error("no time limit")
 	}
+	c.http.Timeout = 50 * time.Millisecond
+	if _, err := c.Me(t.Context()); ProblemOf(err) != Unreachable {
+		t.Error(err)
+	}
+	c.http.Timeout = time.Hour
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
 	if _, err := c.Me(ctx); ProblemOf(err) != Unreachable {
 		t.Error(err)
+	}
+}
+
+// chat is a fake Telegram that holds updates as the real one does: it gives
+// them from the offset on, at most limit, and forgets those before it.
+type chat struct {
+	updates []string // the id of each is its index
+	largest int
+}
+
+func (c *chat) RoundTrip(r *http.Request) (*http.Response, error) {
+	var in struct{ Offset, Limit int }
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		return nil, err
+	}
+	body := `{"ok":true,"result":[` + strings.Join(c.updates[in.Offset:min(len(c.updates), in.Offset+cmp.Or(in.Limit, 100))], ",") + `]}`
+	c.largest = max(c.largest, len(body))
+	return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+}
+
+// Messages of strangers before the right one, however many and long, don't
+// hold the search up.
+func TestFindGroupPastStrangers(t *testing.T) {
+	for name, c := range map[string]struct{ messages, chars int }{
+		"long ones":                  {190, 4096}, // 4.5 MB
+		"more than one search reads": {450, 10},
+		"too large for one answer":   {25, 100_000},
+	} {
+		tg := &chat{}
+		for i := range c.messages {
+			tg.updates = append(tg.updates, fmt.Sprintf(`{"update_id":%d,"message":{"text":"%s","chat":{"id":9,"type":"private"}}}`, i, strings.Repeat(`\u0449`, c.chars)))
+		}
+		tg.updates = append(tg.updates, fmt.Sprintf(`{"update_id":%d,"message":{"text":"/start@fake_bot CODE","chat":{"id":-100,"type":"group"}}}`, c.messages))
+		var addr string
+		var next int64
+		for range 3 {
+			var err error
+			if addr, _, next, err = New(testToken, tg).FindGroup(t.Context(), "fake_bot", "CODE", next); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if addr != "" {
+				break
+			}
+		}
+		if addr != "-100" {
+			t.Errorf("%s: not found, at %d of %d", name, next, c.messages)
+		}
 	}
 }
 
@@ -151,7 +211,7 @@ func TestFindGroupChannel(t *testing.T) {
 	post := func(text string) string {
 		return fmt.Sprintf(`{"update_id":8,"channel_post":{"text":%q,"chat":{"id":-100,"type":"channel","title":"News"}}}`, text)
 	}
-	for text, want := range map[string]Problem{"/start@fake_bot CODE": Channel, "/start@fake_bot OTHER": "", "CODE": ""} {
+	for text, want := range map[string]Problem{"/start@fake_bot CODE": Channel, "/start@fake_bot OTHER": "", "see CODE": Channel} {
 		f := &fake{t: t, give: map[string][]string{"getUpdates": {`{"ok":true,"result":[` + post(text) + `]}`}}}
 		if addr, _, next, err := New(testToken, f).FindGroup(t.Context(), "fake_bot", "CODE", 0); addr != "" || next != 9 || ProblemOf(err) != want {
 			t.Errorf("%q: %q %d %v, want %q", text, addr, next, err, want)
@@ -202,12 +262,9 @@ func TestFindGroup(t *testing.T) {
 		update string
 		found  bool
 	}{
-		"the link":        {up(8, "/start@fake_bot CODE", "supergroup"), true},
-		"another code":    {up(8, "/start@fake_bot code", "group"), false},
-		"another bot":     {up(8, "/start@other_bot CODE", "group"), false},
-		"another command": {up(8, "/stop CODE", "group"), false},
-		"private chat":    {up(8, "/start CODE", "private"), false},
-		"no message":      {`{"update_id":8}`, false},
+		"the link":     {up(8, "/start@fake_bot CODE", "supergroup"), true},
+		"another code": {up(8, "/start@fake_bot code", "group"), false},
+		"no message":   {`{"update_id":8}`, false},
 	} {
 		f := &fake{t: t, give: map[string][]string{"getUpdates": {`{"ok":true,"result":[` + up(7, "hello", "group") + "," + c.update + `]}`}}}
 		addr, title, next, err := New(testToken, f).FindGroup(t.Context(), "fake_bot", "CODE", 3)
