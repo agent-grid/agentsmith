@@ -100,10 +100,15 @@ func (s *Store) SaveRunPage(ctx context.Context, repo string, runs []github.Run)
 
 // runHeld: the run of prefix waits for an approval or its turn in a concurrency
 // group, or GitHub has not taken it up yet (requested). It lists such a run as
-// neither queued nor in progress.
+// neither queued nor in progress, also while other jobs of the run are (#962).
 func runHeld(prefix string) string {
 	return `(` + prefix + `status IN ('waiting','pending','requested'))`
 }
+
+// runOpen is the SQL condition for the runs that have not finished. A held one
+// (runHeld) is among them: one of its jobs can run or wait for a runner while
+// GitHub holds another back.
+const runOpen = `status IN ('queued','in_progress','waiting','pending','requested')`
 
 // upsertPollRun stores a run as GitHub showed it at now. GitHub does not promise
 // that updated_at moves when a run is held, let go or started, so an open run
@@ -747,7 +752,7 @@ func (s *Store) oldestJobsRead(ctx context.Context, watched []string) (int64, er
 	}
 	var oldest sql.NullInt64
 	err := s.DB.QueryRowContext(ctx, `SELECT MIN(COALESCE(jobs_read_at,0)) FROM runs
-		WHERE status IN ('queued','in_progress') AND conclusion<>'gone' AND `+runInQueue(s.now())+`
+		WHERE `+runOpen+` AND conclusion<>'gone' AND `+runInQueue(s.now())+`
 		AND repo IN (`+strings.TrimSuffix(strings.Repeat("?,", len(watched)), ",")+`)`, args...).Scan(&oldest)
 	if !oldest.Valid {
 		return math.MaxInt64, err
@@ -788,8 +793,9 @@ const RunLimit = 35 * 24 * time.Hour
 //     updated_at for every job that is queued, and the run may stay in
 //     progress while the next job waits.
 //
-// A run that GitHub lists as queued for good is none of these, except for
-// QueueHorizon after GitHub touches it, as it does with such runs in bulk.
+// A run that GitHub lists as queued for good, or holds for days, is none of
+// these, except for QueueHorizon after GitHub touches it, as it does with such
+// runs in bulk.
 func runInQueue(now time.Time) string {
 	from := now.Add(-QueueHorizon).Unix()
 	return fmt.Sprintf(`(%s>=%d OR updated_at>=%d OR released_at>=%d OR (status='in_progress' AND %s>=%d))`,
@@ -831,7 +837,7 @@ func (s *Store) UnreadRuns(ctx context.Context) ([]UnreadRun, error) {
 		args = append(args, r)
 	}
 	rows, err := s.DB.QueryContext(ctx, `SELECT id,repo,workflow_name,MAX(COALESCE(jobs_read_at,0),COALESCE(released_at,0),`+runOpenedAt+`) AS since
-		FROM runs WHERE status IN ('queued','in_progress') AND conclusion<>'gone' AND `+runInQueue(s.now())+` AND (`+runUnread+` OR COALESCE(jobs_read_at,0)<? OR jobs_read_at>?)
+		FROM runs WHERE `+runOpen+` AND conclusion<>'gone' AND `+runInQueue(s.now())+` AND (`+runUnread+` OR COALESCE(jobs_read_at,0)<? OR jobs_read_at>?)
 		AND repo IN (`+strings.TrimSuffix(strings.Repeat("?,", len(watched)), ",")+`) ORDER BY since,id`, args...)
 	if err != nil {
 		return nil, err
@@ -875,12 +881,12 @@ func queueRunsSQL(now time.Time) string {
 	return `SELECT id,workflow_name,event,head_branch,head_sha,status,conclusion,run_attempt,created_at,updated_at,
 		EXISTS (SELECT 1 FROM jobs j WHERE j.run_id=runs.id AND j.status IN ('queued','waiting','pending','requested')),
 		` + runUnread + `,COALESCE(jobs_read_at,0),COALESCE(run_started_at,0)
-		FROM runs INDEXED BY runs_by_status WHERE repo=? AND status IN ('queued','in_progress') AND conclusion<>'gone' AND ` + runInQueue(now) + `
+		FROM runs INDEXED BY runs_by_status WHERE repo=? AND ` + runOpen + ` AND conclusion<>'gone' AND ` + runInQueue(now) + `
 		ORDER BY created_at DESC,id DESC`
 }
 
-// QueueRuns lists repo's stored runs that are queued or in progress and are
-// read with the queue at now (runInQueue), newest first.
+// QueueRuns lists repo's stored runs that are open (runOpen) and are read with
+// the queue at now (runInQueue), newest first.
 func (s *Store) QueueRuns(ctx context.Context, repo string, now time.Time) ([]QueueRun, error) {
 	rows, err := s.DB.QueryContext(ctx, queueRunsSQL(now), strings.ToLower(repo))
 	if err != nil {
@@ -916,6 +922,7 @@ type RepoRun struct {
 // LongWaitRuns lists, oldest job first and at most limit, the runs with a
 // queued job that waits since before waitsBefore and that no read since readSince saw.
 // Nothing waits in a run that finished since its jobs were read (endedUnread).
+// A run that is held for long counts too, also one runInQueue leaves out.
 func (s *Store) LongWaitRuns(ctx context.Context, from, waitsBefore, readSince time.Time, limit int) ([]RepoRun, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT r.repo,r.id,r.workflow_name,r.event,r.head_branch,r.head_sha,r.status,r.conclusion,r.run_attempt,r.created_at,r.updated_at
 		FROM runs r JOIN (SELECT run_id, MIN(`+waitsSince("")+`) AS oldest FROM jobs

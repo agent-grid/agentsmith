@@ -85,7 +85,7 @@ func TestARunThatStaysWithoutJobs(t *testing.T) {
 	e.unread("started again 10 minutes ago", 0)
 
 	e.hub.edit(func() { hr.run.Status, hr.run.Updated = "pending", e.t0.Add(26*time.Minute) })
-	e.full() // a list by status does not have it
+	e.full() // the full sync sees it held first
 	e.read(27 * time.Minute)
 	e.unread("held", 0)
 	e.hub.edit(func() { hr.run.Status, hr.run.Updated = "queued", e.t0.Add(28*time.Minute) })

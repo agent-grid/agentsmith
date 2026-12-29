@@ -151,7 +151,7 @@ func TestPollLoopReadsTheListsAtOnce(t *testing.T) {
 						lists++
 					}
 				}
-				if lists != len(queueLists) {
+				if lists != queueListCount {
 					t.Errorf("%d lists of open runs were asked for, want one read: %q", lists, e.hub.paths)
 				}
 				if pause > 0 && first.Before(end) {

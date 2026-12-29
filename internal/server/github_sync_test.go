@@ -85,7 +85,7 @@ func TestGitHubSyncRetry(t *testing.T) {
 		switch r.URL.Path {
 		case "/repos/acme/web/actions/runs":
 			// Once in each fast read.
-			if status := r.URL.Query().Get("status"); status == "queued" || status == "in_progress" && fast.Add(1) == 1 {
+			if status := r.URL.Query().Get("status"); status != "" && status != "in_progress" || status == "in_progress" && fast.Add(1) == 1 {
 				fmt.Fprint(w, `{"workflow_runs":[],"total_count":0}`)
 				return
 			}

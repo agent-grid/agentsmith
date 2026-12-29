@@ -18,8 +18,8 @@ import (
 )
 
 // The fast queue read (SPEC.md §3.1 "Queue read"): between two full syncs it
-// reads only what is queued or in progress, so waiting and running jobs are
-// about one interval old. Every request is conditional; a read in which
+// reads only the open runs (queued, in progress or held), so waiting and
+// running jobs are about one interval old. Every request is conditional; a read in which
 // nothing changed on GitHub costs no allowance.
 
 // queueListPages bounds one status listing: 500 open runs per repository.
@@ -336,7 +336,8 @@ func (s *Server) noteIncomplete(ctx context.Context, readAt time.Time, fast bool
 // a job that reads as waiting longer than store.LongWait and that this read
 // did not see (SPEC.md §3.1 "Queue read"): it started or went away, or it is
 // confirmed at this read. A job whose read fails stays as old as it was:
-// queueNow then keeps it out of every decision.
+// queueNow then keeps it out of every decision. This alone also reads a run
+// that is held for over 72 hours, which the read itself leaves out.
 func (c *queueCycle) confirmLongWaits() {
 	st := c.server.Store
 	runs, err := st.LongWaitRuns(c.ctx, c.now.Add(-waitingHorizon), c.now.Add(-store.LongWait), c.now, longWaitReads)
@@ -416,8 +417,8 @@ func (c *queueCycle) run(repos []string) bool {
 	left, half, listing := queueJobReads(c.perRead), c.now.Add(c.until.Sub(c.now)/2), true
 	var open []openRun
 	for i, name := range repos {
-		// Two: the second queued list almost never counts, and a read may go one
-		// over for it.
+		// Two, queued and in progress: the lists of held runs seldom change, the
+		// second queued one almost never, and a read may go over by those four.
 		if listing && i > 0 && (c.sent()+2 > c.perRead-left || !c.server.Now().Before(half)) {
 			jobs.queueNext, listing = name, false
 		}
@@ -449,9 +450,10 @@ func (c *queueCycle) run(repos []string) bool {
 			open = append(open, openRun{name, q, run, in, jobs.queueFailed[q.Run.ID]})
 		}
 	}
-	// Kept while a run is open, also when a read does not get to it.
+	// Kept while a run is open, also when a read does not get to it. One that
+	// GitHub holds back may get its jobs only once it is let go.
 	maps.DeleteFunc(jobs.queueEarly, func(id int64, _ int) bool {
-		return !slices.ContainsFunc(open, func(o openRun) bool { return o.stored.Run.ID == id })
+		return !slices.ContainsFunc(open, func(o openRun) bool { return o.stored.Run.ID == id && !o.run.Held() })
 	})
 	// A long list never takes the job reads' share.
 	c.perRead = max(c.perRead, c.sent()+left)
@@ -469,6 +471,9 @@ func (c *queueCycle) run(repos []string) bool {
 		open = open[len(group):]
 		for i, a := range c.fetch(group) {
 			o, run, err := group[i], a.run, a.err
+			if run.Held() {
+				delete(jobs.queueEarly, run.ID) // also one that is held and in no list
+			}
 			if !o.listed && run.ID != 0 {
 				if saveErr := st.UpsertPollRun(c.ctx, o.repo, run); saveErr != nil {
 					return c.fail(o.repo, "store workflow runs", saveErr)
@@ -514,10 +519,10 @@ func (c *queueCycle) run(repos []string) bool {
 }
 
 // readEarly asks once more for the jobs of runs that GitHub listed without them,
-// once for each attempt: a run that is stuck costs no wait at every read. One
-// that still has none is unread, which holds every stop, until a later read. The
-// read of the queue stands whatever comes of this: false only when the jobs
-// can't be stored.
+// once for each attempt: a run that is stuck costs no wait at every read, and one
+// that is held none. A run that still has none is unread, which holds every stop,
+// until a later read. The read of the queue stands whatever comes of this: false
+// only when the jobs can't be stored.
 func (c *queueCycle) readEarly(runs []openRun) bool {
 	jobs, still := c.server.jobs, len(runs)
 	if jobs.queueEarly == nil {
@@ -525,7 +530,7 @@ func (c *queueCycle) readEarly(runs []openRun) bool {
 	}
 	var left []openRun
 	for _, o := range runs {
-		if attempt, ok := jobs.queueEarly[o.run.ID]; !ok || attempt != o.run.Attempt {
+		if attempt, ok := jobs.queueEarly[o.run.ID]; !o.run.Held() && (!ok || attempt != o.run.Attempt) {
 			left = append(left, o)
 		}
 	}
@@ -595,7 +600,7 @@ func (c *queueCycle) fetch(runs []openRun) []runAnswer {
 			a := &out[i]
 			a.run = o.run
 			if !o.listed {
-				// In no list: it finished, or GitHub holds it back.
+				// In no list: it finished, or changed between two lists.
 				if a.run, a.err = client.Run(c.req, o.repo, o.stored.Run.ID); a.err != nil {
 					a.run = github.Run{}
 					return
@@ -675,38 +680,65 @@ func refusesAll(err error) bool {
 }
 
 // queueLists are the lists of one repository's open runs, in the order they are
-// asked for. Queued first: a run that starts in between is then in one of them.
-// Queued again last, for the other way round: a run in progress whose next job
-// waits is queued again, and one that is not stored as open would be in neither
-// (#892). That request is conditional like the first, so it is free unless the
-// list changed since.
-var queueLists = []string{"queued", "in_progress", "queued"}
+// asked for; those in one row are asked for at once (at most queueParallel).
+// Queued first: a run that starts in between is then in one of them. Then those
+// in progress, and those that GitHub holds back: it lists a run with a held job
+// there also while its other jobs run or wait for a runner (#962). They go
+// together, so that a slow GitHub leaves as much time for the jobs as without
+// the held ones. Queued again last, for the other way round: a run in progress
+// whose next job waits is queued again, and one that is not stored as open would
+// be in neither (#892). That request is conditional like the first, so it is
+// free unless the list changed since.
+var queueLists = [][]string{{"queued"}, {"requested", "waiting", "pending", "in_progress"}, {"queued"}}
 
-// list reads name's queued and in-progress runs and stores them. Of a run in
-// more than one list the newest state counts (github.Run.Replaces). complete: no
-// list was cut at queueListPages.
+// list reads name's open runs and stores them. Of a run in more than one list
+// the newest state counts (github.Run.Replaces). complete: no list was cut at
+// queueListPages.
 func (c *queueCycle) list(name string) (listed map[int64]github.Run, complete, ok bool) {
 	listed, complete = map[int64]github.Run{}, true
-	for _, status := range queueLists {
-		runs, all, err := c.client.RunsWithStatus(c.req, name, status, queueListPages)
-		if err != nil {
-			return nil, false, c.fail(name, "list "+status+" runs", err)
-		}
-		runs = slices.DeleteFunc(runs, func(run github.Run) bool {
-			had, ok := listed[run.ID]
-			return ok && !run.Replaces(had)
-		})
-		if len(runs) > 0 {
-			if err := c.server.Store.SaveRunPage(c.ctx, name, runs); err != nil {
-				return nil, false, c.fail(name, "store workflow runs", err)
+	for _, together := range queueLists {
+		for i, a := range c.fetchLists(name, together) {
+			if a.err != nil {
+				return nil, false, c.fail(name, "list "+together[i]+" runs", a.err)
 			}
+			runs := slices.DeleteFunc(a.runs, func(run github.Run) bool {
+				had, ok := listed[run.ID]
+				return ok && !run.Replaces(had)
+			})
+			if len(runs) > 0 {
+				if err := c.server.Store.SaveRunPage(c.ctx, name, runs); err != nil {
+					return nil, false, c.fail(name, "store workflow runs", err)
+				}
+			}
+			for _, run := range runs {
+				listed[run.ID] = run
+			}
+			complete = complete && a.all
 		}
-		for _, run := range runs {
-			listed[run.ID] = run
-		}
-		complete = complete && all
 	}
 	return listed, complete, true
+}
+
+// listAnswer is one list of runs. all: it was not cut at queueListPages.
+type listAnswer struct {
+	runs []github.Run
+	all  bool
+	err  error
+}
+
+// fetchLists asks GitHub for name's runs of each status, all at once, and stores
+// nothing.
+func (c *queueCycle) fetchLists(name string, statuses []string) []listAnswer {
+	out := make([]listAnswer, len(statuses))
+	var wg sync.WaitGroup
+	for i, status := range statuses {
+		client := *c.client // one makes one request at a time
+		wg.Go(func() {
+			out[i].runs, out[i].all, out[i].err = client.RunsWithStatus(c.req, name, status, queueListPages)
+		})
+	}
+	wg.Wait()
+	return out
 }
 
 func (c *queueCycle) fail(repo, operation string, err error) bool {

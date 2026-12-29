@@ -36,10 +36,13 @@ type queueHub struct {
 	remaining int
 	reset     time.Time         // zero: no header
 	tick      func(path string) // on every request, before its answer
-	gate      func(path string) // on every request, before others are held up
+	gate      func(path string) // on every request, path and query, before others are held up
 	morePages bool              // a list by status always has a next page
 	byCreated bool              // a list with created=from..to leaves out the runs outside it, as GitHub does
 }
+
+// queueListCount is how many lists one read asks for of each repository.
+var queueListCount = len(slices.Concat(queueLists...))
 
 type hubRun struct {
 	run  github.Run
@@ -47,7 +50,8 @@ type hubRun struct {
 }
 
 // hubGate has every request take d on the server's clock. Job lists take it
-// together, wide at a time: one is answered once wide of them are open, or after
+// together, wide at a time, and so do the lists of runs that are asked for at
+// once: one is answered once wide of them are open, or after
 // 3 s if no more come. So a server that asks for them one by one gets a clock
 // that shows it.
 type hubGate struct {
@@ -60,7 +64,8 @@ type hubGate struct {
 }
 
 func (g *hubGate) wait(path string) {
-	if !strings.HasSuffix(path, "/jobs") {
+	path, query, _ := strings.Cut(path, "?")
+	if !strings.HasSuffix(path, "/jobs") && (!strings.Contains(query, "status=") || strings.Contains(query, "status=queued")) {
 		g.pass()
 		return
 	}
@@ -90,7 +95,7 @@ func (h *queueHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	gate := h.gate
 	h.mu.Unlock()
 	if gate != nil {
-		gate(r.URL.Path)
+		gate(r.URL.Path + "?" + r.URL.RawQuery)
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -181,6 +186,17 @@ func (h *queueHub) add(repo string, id int64, created time.Time, runStatus strin
 	}
 	h.runs[repo] = append(h.runs[repo], hr)
 	return hr
+}
+
+// heldLong has the runs of repo begin 4 days before now, too long ago to be read
+// with the queue while GitHub holds them. Their jobs stay as new as they are.
+func (h *queueHub) heldLong(repo string, now time.Time) {
+	h.edit(func() {
+		for _, hr := range h.runs[repo] {
+			hr.run.Created = now.Add(-4 * 24 * time.Hour)
+			hr.run.Updated = hr.run.Created
+		}
+	})
 }
 
 func (h *queueHub) edit(fn func()) {
@@ -404,11 +420,12 @@ func TestQueueReadFailing(t *testing.T) {
 func TestLongWaitIsConfirmedByOneRead(t *testing.T) {
 	e := queueTest(t, "acme/web")
 	old := e.t0.Add(-12 * time.Minute)
-	// GitHub lists a run that waits for an approval under neither status the
-	// fast read asks for, so only the full sync sees its jobs.
+	// Of runs held for over 72 hours the fast read asks only for the jobs of those
+	// with a long wait, so the full sync sees these first.
 	started := e.hub.add("acme/web", 1, old, "waiting", []string{"self-hosted", "a"}, "queued")
 	e.hub.add("acme/web", 2, old, "waiting", []string{"self-hosted", "b"}, "queued")
 	e.hub.add("acme/web", 3, old, "waiting", []string{"self-hosted", "c"}, "queued")
+	e.hub.heldLong("acme/web", e.t0)
 	e.full()
 	if q := e.queue(); len(q.Waiting) != 3 {
 		t.Fatalf("after the full sync: %+v", q)
@@ -547,7 +564,7 @@ func TestQueueReadUnchangedCostsNothing(t *testing.T) {
 	e.read(130 * time.Second)
 	ok2, same2, _ := e.hub.counts()
 	// The lists of each repository and the jobs of both open runs.
-	if ok2 != ok || same2-same != 2*len(queueLists)+2 || e.fastCount() != counted {
+	if ok2 != ok || same2-same != 2*queueListCount+2 || e.fastCount() != counted {
 		t.Fatalf("second read: %d answers with a body, %d not modified, %d counted (was %d)", ok2-ok, same2-same, e.fastCount(), counted)
 	}
 	if q := e.queue(); len(q.Waiting) != 2 || !q.ReadAt.Equal(e.now) || q.Waiting[0].EarlierRead {
@@ -671,7 +688,7 @@ func TestFastReadDuringAFullSync(t *testing.T) {
 		}
 	}
 	gh := e.status()
-	if fast != 2*len(queueLists) || !gh.LastSuccessAt.Equal(start) || gh.LastError != "" {
+	if fast != 2*queueListCount || !gh.LastSuccessAt.Equal(start) || gh.LastError != "" {
 		t.Fatalf("%d status listings, want one read of 2 repositories; %+v", fast, gh)
 	}
 	if want := start.Add(2 * time.Second); !gh.Queue.ReadAt.Equal(want) || gh.Queue.Failed {
@@ -724,7 +741,7 @@ func TestCutReadInAFullSyncConfirmsNothing(t *testing.T) {
 			run.run.Status, run.run.Conclusion, run.run.Updated = "completed", "cancelled", e.now
 			run.jobs[0].Status, run.jobs[0].Conclusion = "completed", "cancelled"
 		}
-		e.now = e.now.Add(14 * time.Second) // the listings use up the read's time
+		e.pass(4 * time.Second) // with slowFull's one, six listings use up the read's 25 s
 	})
 	q := e.queue()
 	if !cut || !q.ReadAt.After(start) || q.Stale || len(q.Ready) != 1 {
@@ -809,6 +826,7 @@ func TestBurstWantsOnlyJobsTheReadSaw(t *testing.T) {
 	old := e.t0.Add(-20 * time.Minute)
 	e.hub.add("acme/web", 1, old, "waiting", b.Pools[0].Labels, "queued")
 	e.hub.add("acme/web", 2, old, "waiting", b.Pools[0].Labels, "queued")
+	e.hub.heldLong("acme/web", e.t0)
 	e.full()
 	want := func(wanted int, earlier bool) {
 		t.Helper()
@@ -1168,7 +1186,7 @@ func TestSyncNowIsTheFastRead(t *testing.T) {
 		t.Fatalf("without a body: %d, pending %q, full %v", code, e.s.jobs.retry.pending(), e.s.jobs.retry.wantsFull())
 	}
 	e.read(time.Minute)
-	if fast, full := listings(); fast != len(queueLists) || full != 0 || e.s.jobs.retry.pending() != "" {
+	if fast, full := listings(); fast != queueListCount || full != 0 || e.s.jobs.retry.pending() != "" {
 		t.Fatalf("the read it started: %d status listings, %d full ones", fast, full)
 	}
 	// Within the 30 s: neither kind starts.
