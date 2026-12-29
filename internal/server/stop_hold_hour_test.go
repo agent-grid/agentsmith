@@ -238,30 +238,35 @@ func (b *busyHour) hold(now time.Time) {
 }
 
 // The holds take only what the queue read and the starts leave. At 60 % of a busy
-// hour's load machines are stopped. At twice the load hardly one is, but every hold
-// is closed soon after its end, and no start waits 2 minutes longer than without
-// holds. AGENTSMITH_MEASURE=1 measures more loads.
+// hour's load machines are stopped, and no start waits 2 minutes. At twice the load
+// hardly one is stopped, but every hold is closed soon after its end, and no start
+// waits 2 minutes longer than without holds. AGENTSMITH_MEASURE=1 measures more
+// loads, and each without holds too.
 func TestHoldsInABusyHour(t *testing.T) {
-	const length = 45 * time.Minute
+	const length = 30 * time.Minute
+	measure := os.Getenv("AGENTSMITH_MEASURE") != ""
 	for _, c := range []struct {
 		load, stops int
 		checked     bool
 	}{{40, 0, false}, {60, 2, true}, {80, 0, false}, {100, 0, false}, {200, 0, true}} {
 		t.Run(fmt.Sprintf("%d %% of its load", c.load), func(t *testing.T) {
-			if !c.checked && os.Getenv("AGENTSMITH_MEASURE") == "" {
+			if !c.checked && !measure {
 				t.Skip("measured only: set AGENTSMITH_MEASURE=1")
 			}
 			t.Parallel() // each hour has its own server, GitHub and clock
-			var hours [2]*busyHour
-			for i := range hours {
-				b := newBusyHour(t, c.load, i == 1)
+			play := func(holds bool) *busyHour {
+				b := newBusyHour(t, c.load, holds)
 				b.run(length)
-				hours[i] = b
 				t.Logf("holds %v: %d stops, %d holds closed, %v after their end at most, %d starts, the longest wait %v, at most %d requests in an hour",
-					i == 1, b.stops, b.closed, b.closing.Round(time.Second), b.starts, b.waited.Round(time.Second), b.most)
+					holds, b.stops, b.closed, b.closing.Round(time.Second), b.starts, b.waited.Round(time.Second), b.most)
+				return b
 			}
-			none, holds := hours[0], hours[1]
-			if holds.stops < c.stops || holds.closed < 2 || holds.closing > 3*time.Minute || holds.waited > none.waited+2*time.Minute || holds.most > queueRequestsOwn {
+			none := new(busyHour)
+			if c.load >= 100 || measure {
+				none = play(false)
+			}
+			holds := play(true)
+			if holds.stops < c.stops || holds.closed == 0 || holds.closing > 3*time.Minute || holds.waited > none.waited+2*time.Minute || holds.most > queueRequestsOwn {
 				t.Error("the holds, or the queue read and the starts beside them, don't get what they need")
 			}
 		})

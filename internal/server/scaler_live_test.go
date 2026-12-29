@@ -195,6 +195,7 @@ type liveFixture struct {
 		hang     map[int]chan struct{}                    // reads that wait, by number
 		groups   func(http.ResponseWriter, *http.Request) // answers for the runner groups
 		own      map[int64]bool                           // runners with labels that GitHub gave them itself
+		group    map[int64]int64                          // runners whose group the list names
 	}
 }
 
@@ -352,7 +353,7 @@ func (l *liveFixture) github(w http.ResponseWriter, r *http.Request) {
 			for _, x := range names {
 				labels = append(labels, map[string]string{"name": x, "type": map[bool]string{false: "custom", true: github.OwnLabel}[l.gh.own[id]]})
 			}
-			list = append(list, map[string]any{"id": id, "name": n, "status": status, "busy": l.runner[i].Busy || l.gh.busy[id], "labels": labels})
+			list = append(list, map[string]any{"id": id, "name": n, "status": status, "busy": l.runner[i].Busy || l.gh.busy[id], "labels": labels, "runner_group_id": l.gh.group[id]})
 		}
 		if id := cmp.Or(l.listed, secondID); l.second != nil && id > 0 {
 			labels := []map[string]string{}

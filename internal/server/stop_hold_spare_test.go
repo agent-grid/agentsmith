@@ -5,6 +5,9 @@ package server
 import (
 	"fmt"
 	"maps"
+	"net/http"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -206,6 +209,61 @@ func TestHoldReadsNoMoreThanItMay(t *testing.T) {
 	}
 	if most != holdReads {
 		t.Errorf("%d requests in one read", most)
+	}
+}
+
+// A read that ends because no request can be spared was cut like one that is too
+// long. From it no other machine is held while one waits, and until that one's wait
+// is over none is read beside it. A hold that runs out of time for that doesn't
+// count against its machine. Then the other one is read alone, and held.
+func TestHoldReadCutByTheHour(t *testing.T) {
+	h := newHeldFixtureN(t, 3)
+	h.admit(holdWeb, "acme/api")
+	h.hub(func() {
+		h.gh.group = map[int64]int64{101: 8, 102: 7} // only machine 1's runner takes jobs of acme/api
+		h.gh.groups = func(w http.ResponseWriter, r *http.Request) {
+			group := func(id int) any {
+				return map[string]any{"id": id, "name": "ci", "visibility": "selected", "inherited": false}
+			}
+			body := map[string]any{"total_count": 2, "runner_groups": []any{group(7), group(8)}}
+			for id, repo := range map[string]string{"7": holdWeb, "8": "acme/api"} {
+				if strings.HasSuffix(r.URL.Path, "/"+id+"/repositories") {
+					body = map[string]any{"total_count": 1, "repositories": []any{map[string]any{"id": 1, "full_name": repo}}}
+				}
+			}
+			testJSON(t, w, body)
+		}
+	})
+	c := &h.e.srv.scaler.holds
+	read := func(ask, used int) {
+		h.wanted(h.id[0], h.id[1])
+		h.e.srv.wantHold(h.id[ask], holdWanted{vm: testVM(ask)})
+		h.spent(used, -1, time.Hour)
+		h.follow()
+	}
+	read(0, 0)
+	for i := range 120 { // more than an hour can spare, fewer than one read may ask for
+		h.q.add("acme/api", int64(1000+i), h.e.now().Add(-24*time.Hour), []string{"queued", "in_progress", "waiting"}[i%3], []string{"docs"}, "queued")
+	}
+	h.quiet(holdEvery)
+	read(1, 0)
+	if got := c.refused[h.id[1]].why; !slices.Equal(h.open(), h.id[:1]) || got != (holdWhy{refusedTooMuch, ""}) || !c.tried[h.id[1]].alone {
+		t.Fatalf("after a read that was cut: held %q, refused for %+v, tried %+v", h.open(), got, c.tried)
+	}
+	for n := range 14 {
+		h.quiet(holdEvery)
+		read(1, map[bool]int{true: 106}[n > 3]) // the first ones are whole
+		if got := h.open(); !slices.Equal(got, h.id[:1]) {
+			t.Fatalf("read %d while machine 1 waits: held %q", n, got)
+		}
+	}
+	h.wantHold(store.HoldRelease, holdWhy{holdTooLong, refusedTooMuch})
+	if got := c.tried[h.id[0]]; got.slow || got.other.IsZero() {
+		t.Errorf("a hold that no read could prove: %+v", got)
+	}
+	h.quiet(refusedPause)
+	if read(1, 0); !slices.Contains(h.open(), h.id[1]) {
+		t.Errorf("held %q, refused %+v", h.open(), c.refused)
 	}
 }
 
