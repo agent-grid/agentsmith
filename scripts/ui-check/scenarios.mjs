@@ -42,6 +42,7 @@ const SCALER_STATES = [
   ['scalerdry', 'Dry run · nothing is started or stopped · 3 machines on, at most 3', [OFF, ...TURN_ON], ...VIEWS.map(v => v.name)],
   ['scaleron', 'On · stops only · 3 machines on, at most 3', [OFF, 'Turn off stops', TURN_ON[1]], 'phone-dark'],
   ['scalerboth', 'On · starts and stops · 3 machines on, at most 3', [OFF, 'Turn off stops', 'Turn off starts'], ...VIEWS.map(v => v.name)],
+  ['scalerremoved', 'VM stopped but allocated at last check.', [OFF, 'Turn off stops', 'Turn off starts'], 'desktop-light', 'phone-dark'],
   ['scalerlimit', 'Jobs wait and no machine is started: the daily limit is reached.', [OFF, 'Turn off stops', 'Turn off starts'], 'phone-light'],
   ['scalerstale', 'GitHub\'s list is too old, nothing is started or stopped.', [OFF, 'Turn off stops', TURN_ON[1]], 'desktop-dark'],
   ['scalerfail', 'Not known now', ['Try again', OFF, 'Turn off stops', 'Turn off starts'], 'phone-dark'],
@@ -661,6 +662,8 @@ export const SCENARIOS = [
     same(await page.run(s => [...document.querySelectorAll(`${s} button[id^=scaler-]`)].filter(b => b.checkVisibility()).map(b => b.textContent + (b.disabled ? ' (off)' : '')), SCALER), buttons);
     await page.click(`${SCALER} .fold-toggle`);
     await page.see(`${SCALER} [data-scope=scaler-wait]`, 'Wait before a start');
+    // Removed machines are called by their last name, each by itself.
+    if (mock === 'scalerremoved') same(await page.run(s => [...document.querySelectorAll(`${s} [data-scope=scaler-alerts] strong`)].filter(e => e.checkVisibility()).map(e => e.textContent), SCALER), ['build-5 (removed): ', 'build-5 (removed): ']);
     // No table is cut off at the side: on a phone its rows stack.
     same(await page.run(s => [...document.querySelectorAll(`${s} .table-wrap`)].filter(w => w.scrollWidth > w.clientWidth + 1).length, SCALER), 0);
     // Actions from yesterday show their date visibly.

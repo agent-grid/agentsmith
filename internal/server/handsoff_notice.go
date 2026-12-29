@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -48,18 +49,26 @@ func (s *Server) exclusionAlerts(ctx context.Context, now time.Time, private boo
 		return nil
 	}
 	names := make(map[string]string)
-	if machines, err := s.Store.ListMachines(ctx); err == nil {
-		for _, m := range machines {
-			names[m.ID] = m.DisplayName
-		}
+	var ids []string
+	for _, n := range rows {
+		ids = append(ids, n.MachineID)
+	}
+	machines, err := s.Store.ListMachines(ctx)
+	for _, m := range machines {
+		names[m.ID] = m.DisplayName
+	}
+	var removed map[string]string
+	if err == nil {
+		removed, err = s.removedMachines(ctx, names, ids)
 	}
 	out := make([]api.ScalerAlert, 0, len(rows))
 	for _, n := range rows {
 		at := store.Time(n.Recorded)
-		name := names[n.MachineID]
-		if name == "" {
-			name = n.MachineID
+		name := cmp.Or(names[n.MachineID], removed[n.MachineID])
+		if name == "" && err != nil {
+			name = n.MachineID // it isn't known that it has none
 		}
+		name = cmp.Or(name, "Removed machine")
 		text := "A hands-off exclusion was added. Check Settings for details."
 		if private {
 			text = noticeText(n, at)

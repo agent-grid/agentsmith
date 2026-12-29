@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -38,7 +37,8 @@ const (
 	alarmRoundMax   = 15               // messages; Telegram takes 20 a minute in a group
 	alarmSetupFor   = 10 * time.Minute
 	alarmSetupEvery = 3 * time.Second
-	alarmTestLimit  = time.Minute // of a test message with its check
+	alarmSilent     = 24 * time.Hour // of a machine: the alarms about its state aren't repeated any more
+	alarmTestLimit  = time.Minute    // of a test message with its check
 )
 
 // alarmChannel brings messages to a person. nil means that it was confirmed.
@@ -55,11 +55,14 @@ type alarmChannel interface {
 // address of the group never leaves the server.
 type alarmSettings struct {
 	Enabled bool              `json:"enabled,omitempty"`
-	Names   map[string]string `json:"names,omitempty"` // short ones, by machine id
-	BotID   int64             `json:"bot_id,omitempty"`
-	Bot     string            `json:"bot,omitempty"`
-	Address string            `json:"address,omitempty"`
-	Group   string            `json:"group,omitempty"`
+	Names   map[string]string `json:"names,omitempty"` // short ones, by machine id, also of removed machines
+	// NamesSince is since when Names keeps those of removed machines. One that was
+	// removed before may have had a name that is forgotten now. Zero: not known.
+	NamesSince time.Time `json:"names_since,omitzero"`
+	BotID      int64     `json:"bot_id,omitempty"`
+	Bot        string    `json:"bot,omitempty"`
+	Address    string    `json:"address,omitempty"`
+	Group      string    `json:"group,omitempty"`
 }
 
 // alarmChannelState is what is known of the channel, in the state table.
@@ -85,6 +88,7 @@ type alarmSetup struct {
 type alarmState struct {
 	rt    http.RoundTripper // for tests; nil is the network
 	read  func(context.Context) (mcp.Attention, error)
+	fleet func(context.Context, alarmSettings) (alarmFleet, error)
 	pause func(context.Context) // between two messages
 	wake  chan struct{}
 	began time.Time // the server's start
@@ -131,7 +135,7 @@ func (s *Server) alarmLate() string {
 }
 
 func (s *Server) initAlarms() {
-	s.alarms.read, s.alarms.wake, s.alarms.began = s.attentionAll, make(chan struct{}, 1), s.Now()
+	s.alarms.read, s.alarms.fleet, s.alarms.wake, s.alarms.began = s.attentionAll, s.alarmFleet, make(chan struct{}, 1), s.Now()
 	s.alarms.pause = func(ctx context.Context) {
 		select {
 		case <-ctx.Done():
@@ -218,6 +222,13 @@ func (s *Server) alarmRound(ctx context.Context) {
 	if failed(api.AlarmLookStore, "read the settings", err) || !ready {
 		return
 	}
+	if set.NamesSince.IsZero() {
+		set.NamesSince = now
+		if err := s.Store.PutSetting(ctx, store.SettingAlarms, set); err != nil {
+			set.NamesSince = time.Time{} // no real name of a removed machine is said
+			s.logAlarms(ctx, "keep the names of removed machines", err)
+		}
+	}
 	ch := s.alarmChannel(token, set)
 	if c := st.Check; c == nil || now.Sub(c.At) >= alarmCheckEvery || c.At.After(now) {
 		s.checkAlarms(ctx, ch, &set, &st)
@@ -225,8 +236,7 @@ func (s *Server) alarmRound(ctx context.Context) {
 	if !looked || !set.Enabled {
 		return
 	}
-	names, err := s.alarmNames(ctx, set)
-	if failed(api.AlarmLookStore, "read the names", err) {
+	if judge.fleet, err = a.fleet(ctx, set); failed(api.AlarmLookStore, "read the machines", err) {
 		return
 	}
 	rows, err := s.Store.Alarms(ctx, now.Add(-alarmOnceKept))
@@ -234,7 +244,7 @@ func (s *Server) alarmRound(ctx context.Context) {
 		return
 	}
 	judge.learning = now.Sub(a.began) < alarmLearnStart
-	seen := alarmsSeen(judge.look)
+	seen := alarmsSeen(judge.look, judge.fleet)
 	rows = stepAlarms(rows, seen, judge, now)
 	// Without a memory of what was sent, nothing is.
 	if failed(api.AlarmLookStore, "store the alarms", s.Store.SaveAlarms(ctx, rows)) {
@@ -247,12 +257,42 @@ func (s *Server) alarmRound(ctx context.Context) {
 	default:
 		s.alarmLooks(now, "")
 	}
-	s.sendAlarms(ctx, ch, &set, &st, names, rows, seen, judge)
+	var gone []string
+	for _, r := range rows {
+		for _, it := range r.Items {
+			if _, there := judge.fleet.names[it.Machine]; r.Pending != "" && it.Machine != "" && !there {
+				gone = append(gone, it.Machine)
+			}
+		}
+	}
+	// Without the names the messages go out all the same.
+	left, err := s.Store.RemovedMachines(ctx, gone)
+	s.logAlarms(ctx, "read the names of removed machines", err)
+	judge.fleet.removed = map[string]string{}
+	for id, m := range left {
+		name := set.Names[id]
+		// Its real name only where no other one can have been forgotten.
+		if since := set.NamesSince; name == "" && !since.IsZero() && m.At.After(since) && !m.At.After(now) {
+			name = alarmShort(m.Name)
+		}
+		judge.fleet.removed[id] = name
+	}
+	s.sendAlarms(ctx, ch, &set, &st, rows, seen, judge)
+}
+
+// alarmFleet is what the alarms know of the machines. It is read by itself, not
+// with the alerts, which may fail as a whole.
+type alarmFleet struct {
+	names   map[string]api.AlarmMachine // the machines that there are
+	stopped map[string]bool             // the same, true for one shut down on purpose; nil: not said
+	silent  map[string]bool             // nothing was heard of it for alarmSilent
+	removed map[string]string           // short names of removed ones, "" when it can't be said
 }
 
 // alarmJudge says what it means that an alert is not among those of a look.
 type alarmJudge struct {
 	look     mcp.Attention
+	fleet    alarmFleet
 	failed   bool // there was none
 	learning bool // the server has just started
 }
@@ -263,21 +303,21 @@ type alarmJudge struct {
 // machine: it says what happened, or what can still cost money or cut off work.
 var machineKinds = []string{mcp.KindMachineOffline, mcp.KindRunnerFailing, mcp.KindAgentBehind, mcp.KindDiskFull, mcp.KindMemoryPressure}
 
-// alarmLeft: the machine was removed or shut down on purpose, which ends what an
+// left: the machine was removed or shut down on purpose, which ends what an
 // alert with this code says of its state.
-func alarmLeft(look mcp.Attention, code, machine string) bool {
-	stopped, there := look.Machines[machine]
-	return machine != "" && look.Machines != nil && (!there || stopped) && slices.Contains(machineKinds, code)
+func (f alarmFleet) left(code, machine string) bool {
+	stopped, there := f.stopped[machine]
+	return machine != "" && f.stopped != nil && (!there || stopped) && slices.Contains(machineKinds, code)
 }
 
 // absent is about one thing that an open alarm is about. Only what the look
 // could judge is over (SPEC.md §3.11).
 func (j alarmJudge) absent(event string, it store.AlarmItem) alarmAbsence {
+	if j.fleet.left(it.Code, it.Machine) { // known also when the alerts can't be read
+		return absentGone
+	}
 	if j.failed {
 		return absentUnknown
-	}
-	if alarmLeft(j.look, it.Code, it.Machine) {
-		return absentGone
 	}
 	for _, u := range j.look.Unjudged {
 		if (u.Code == it.Code || u.Code == event || u.Code == mcp.KindScaler && !slices.Contains(mcp.AttentionKinds, it.Code)) &&
@@ -359,7 +399,7 @@ func signInFails(seen map[alarmKey]*alarmSeen) bool {
 
 // alarmsSeen sorts the alerts into events, but for those that were ended on
 // purpose, as by shutting their machine down.
-func alarmsSeen(look mcp.Attention) map[alarmKey]*alarmSeen {
+func alarmsSeen(look mcp.Attention, fleet alarmFleet) map[alarmKey]*alarmSeen {
 	out := map[alarmKey]*alarmSeen{}
 	for _, it := range look.Items {
 		x, machine := &alarmSeen{code: it.Kind, due: it.DueAt.Truncate(time.Second)}, ""
@@ -369,7 +409,7 @@ func alarmsSeen(look mcp.Attention) map[alarmKey]*alarmSeen {
 		if m := it.Subject.Machine; m != nil {
 			machine = m.ID
 		}
-		if it.Ended || it.Silent || alarmLeft(look, x.code, machine) {
+		if it.Ended || it.Silent || fleet.left(x.code, machine) {
 			continue
 		}
 		x.rule = ruleOf(x.code, it.Severity)
@@ -544,7 +584,7 @@ func stepAlarm(a *store.Alarm, x *alarmSeen, judge alarmJudge, signIn bool, now 
 	case near:
 		next = store.AlarmDue
 	case !a.Act || now.Sub(a.LastSent) < alarmRepeat && !a.LastSent.After(now):
-	case judge.look.Silent[a.MachineID] && slices.Contains(machineKinds, a.Event):
+	case judge.fleet.silent[a.MachineID] && slices.Contains(machineKinds, a.Event):
 	case signIn && a.Event == alarmGuard && toldAs(cmp.Or(codeOf(x, act), a.Code), true).azure:
 	case act, a.Gone, unknown: // not while only an unsent warning is left of it
 		next = store.AlarmRepeat
@@ -563,7 +603,7 @@ func codeOf(x *alarmSeen, act bool) string {
 
 // sendAlarms sends what is due, what sounds first. It stops at the first
 // message that is not confirmed.
-func (s *Server) sendAlarms(ctx context.Context, ch alarmChannel, set *alarmSettings, st *alarmChannelState, names map[string]api.AlarmMachine, rows []*store.Alarm, seen map[alarmKey]*alarmSeen, judge alarmJudge) {
+func (s *Server) sendAlarms(ctx context.Context, ch alarmChannel, set *alarmSettings, st *alarmChannelState, rows []*store.Alarm, seen map[alarmKey]*alarmSeen, judge alarmJudge) {
 	// A message says what is so now, else what was told before.
 	current := func(a *store.Alarm) *alarmSeen {
 		if x := seen[keyOf(a)]; x != nil && a.OverAt.IsZero() && (x.rule.level == alarmAct || x.rule.level == alarmInfo && !a.Act) {
@@ -584,7 +624,7 @@ func (s *Server) sendAlarms(ctx context.Context, ch alarmChannel, set *alarmSett
 	}
 	note := func(a *store.Alarm) string {
 		switch x := seen[keyOf(a)]; {
-		case a.Pending == store.AlarmOver && alarmLeft(judge.look, a.Code, a.MachineID):
+		case a.Pending == store.AlarmOver && judge.fleet.left(a.Code, a.MachineID):
 			return alarmNoteLeft
 		case a.Pending == store.AlarmRepeat && !a.Gone && !slices.ContainsFunc(about(a), func(it store.AlarmItem) bool {
 			return x.says(it.ID) || judge.absent(a.Event, it) == absentStill
@@ -600,14 +640,6 @@ func (s *Server) sendAlarms(ctx context.Context, ch alarmChannel, set *alarmSett
 		}
 		if left--; left < 0 {
 			return false
-		}
-		short := func(items []store.AlarmItem) (out []string) {
-			for _, it := range items {
-				if it.Machine != "" {
-					out = append(out, cmp.Or(names[it.Machine].Short, alarmRemoved))
-				}
-			}
-			return out
 		}
 		// One text for each alarm, or for all that happened once and are alike.
 		var texts []string
@@ -627,26 +659,16 @@ func (s *Server) sendAlarms(ctx context.Context, ch alarmChannel, set *alarmSett
 			a := list[0]
 			x := current(a)
 			if len(list) > 1 {
-				var machines []string
+				var items []store.AlarmItem
 				for _, b := range list {
-					machines = append(machines, short(about(b))...)
+					items = append(items, about(b)...)
 				}
-				texts[i] = alarmSeveral(list, x.code, machines)
+				texts[i] = alarmSeveral(list, x.code, judge.fleet.affected(items, true))
 				continue
 			}
 			b, items := *a, about(a)
 			b.Act = x.rule.level == alarmAct
-			removed := map[string]bool{}
-			for _, it := range items {
-				if _, there := names[it.Machine]; it.Machine != "" && !there {
-					removed[it.Machine] = true
-				}
-			}
-			machines := slices.Compact(slices.Sorted(slices.Values(short(items))))
-			if n := len(removed); n > 1 {
-				machines[slices.Index(machines, alarmRemoved)] = fmt.Sprintf("%d removed machines", n)
-			}
-			texts[i] = alarmText(&b, x.code, machines, len(items), note(a))
+			texts[i] = alarmText(&b, x.code, judge.fleet.affected(items, false), len(items), note(a))
 		}
 		// What doesn't fit stays due, for the next round.
 		text, fit := alarmSummary(texts)

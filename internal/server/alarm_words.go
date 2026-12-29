@@ -1,10 +1,12 @@
 package server
 
 import (
+	"cmp"
 	"fmt"
 	"net"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -24,6 +26,7 @@ type alarmRule struct {
 	text  string // what is wrong, what it affects, what to do
 	ended string // when it is no longer raised; "": made from text
 	due   string // the extra message before a due time, with {time} and {affected}
+	gone  string // said too when one of the affected machines was removed
 	alone bool   // never in one message with others
 	// once: it happened, and doesn't last. Each is told one time, without repeats
 	// and without an end.
@@ -56,10 +59,11 @@ var alarmRules = func() map[alarmCode]alarmRule {
 	act := func(text string) alarmRule { return alarmRule{level: alarmAct, text: text} }
 	many := func(text, several string) alarmRule { return alarmRule{level: alarmAct, text: text, several: several} }
 	info := func(text string) alarmRule { return alarmRule{level: alarmInfo, text: text} }
+	const offList = "Once a removed machine is off in Azure, take it off the scaler's list."
 	guard := func(rank int, text string) alarmRule {
 		return alarmRule{level: alarmAct, event: alarmGuard, rank: rank, fleet: true, text: text, alone: true,
 			// The watch can also have been turned off.
-			ended: "The alarm about shutdown times is no longer raised."}
+			ended: "The alarm about shutdown times is no longer raised.", gone: offList}
 	}
 	ends := guard(3, "Shutdown times aren't being renewed, or are too close. {affected}Azure turns off those that are on, with their jobs. Repair the job that renews them; for a machine set aside, whoever holds it moves its time on.")
 	ends.due = "At {time} Azure turns off those that are on, with their jobs. {affected}Repair the job that renews their shutdown times, or move the time on in Azure now."
@@ -72,7 +76,7 @@ var alarmRules = func() map[alarmCode]alarmRule {
 		{"guard_unread", crit}: unread,
 		{"guard_unread", warn}: {event: alarmGuard, rank: 1, fleet: true},
 
-		{"guard_missing", crit}: {level: alarmAct, fleet: true, text: "Machines have no working shutdown time in Azure, so nothing turns them off if AgentSmith stops. {affected}"},
+		{"guard_missing", crit}: {level: alarmAct, fleet: true, text: "Machines have no working shutdown time in Azure, so nothing turns them off if AgentSmith stops. {affected}Set one in Azure for each.", gone: offList},
 		{"guard_missing", warn}: {fleet: true},
 
 		{mcp.KindMachineOffline, crit}: act("It no longer reports, and its runners take no jobs. Check that it is on and has a network."),
@@ -175,9 +179,14 @@ var (
 	addressRE   = regexp.MustCompile(`^[0-9]*$|[0-9]+([-_.][0-9]+){3}|([0-9A-Fa-f]{2}[-_:]){5}|([0-9A-Fa-f]{4}\.){2}|:.*:`)
 )
 
-// alarmName is the first part of a machine's name, or a neutral one where that
-// could be an address, a user or nothing readable.
+// alarmName is alarmShort of a machine's name, or a neutral one.
 func alarmName(id, display string) string {
+	return cmp.Or(alarmShort(display), "machine-"+shortHash(id)[:4])
+}
+
+// alarmShort is the first part of a machine's name, "" where that could be an
+// address, a user or nothing readable.
+func alarmShort(display string) string {
 	s := redact.String(strings.TrimSpace(display))
 	_, ipErr := netip.ParseAddr(strings.Trim(s, "[]"))
 	_, macErr := net.ParseMAC(s)
@@ -189,7 +198,7 @@ func alarmName(id, display string) string {
 		s = s[:i]
 	}
 	if s = strings.Trim(s[:min(len(s), alarmNameMax)], "-_"); s == "" || address || ipErr == nil || macErr == nil || addressRE.MatchString(s) {
-		return "machine-" + shortHash(id)[:4]
+		return ""
 	}
 	return s
 }
@@ -202,14 +211,82 @@ func isAlnum(c byte) bool {
 const (
 	alarmNoteLeft   = "The machine was removed from AgentSmith or shut down on purpose."
 	alarmNoteUnseen = "Whether it is still so can't be checked right now."
-	alarmRemoved    = "a removed machine" // in place of its name, as on the dashboard
+	alarmRemoved    = "a removed machine" // whose name can't be said
 )
 
+// alarmWho are machines as a message names them.
+type alarmWho struct {
+	names   []string
+	removed bool // one of them was removed
+	// several is how many machines a name stands for, where it is more than one.
+	several map[string]int
+}
+
+// affected are the machines of items, sorted, those of one name together. count:
+// with how many of the items are about them, where that is more than one each.
+func (f alarmFleet) affected(items []store.AlarmItem, count bool) (who alarmWho) {
+	type called struct {
+		name    string // "": none that can be said
+		removed bool
+	}
+	ids, about := map[called]map[string]bool{}, map[called]int{}
+	for _, it := range items {
+		if it.Machine == "" {
+			continue
+		}
+		m, there := f.names[it.Machine]
+		c := called{m.Short, false}
+		if !there {
+			c = called{f.removed[it.Machine], true}
+		}
+		if ids[c] == nil {
+			ids[c] = map[string]bool{}
+		}
+		ids[c][it.Machine] = true
+		about[c]++
+	}
+	for c, n := range about {
+		who.removed = who.removed || c.removed
+		machines := len(ids[c])
+		s, more := c.name, "" // more goes behind the name, in brackets
+		switch {
+		case s == "" && machines == 1:
+			s = alarmRemoved
+		case s == "":
+			s = fmt.Sprintf("%d removed machines", machines)
+		case machines > 1 && c.removed:
+			more = fmt.Sprintf("%d removed machines", machines)
+		case machines > 1:
+			more = fmt.Sprintf("%d machines", machines)
+		case c.removed:
+			more = "removed"
+		}
+		if count && n > machines {
+			more = strings.TrimPrefix(fmt.Sprintf("%s, %d", more, n), ", ")
+			if machines > 1 { // two numbers: say what this one is, never 1 here
+				more += " alerts"
+			}
+		}
+		if more != "" {
+			s += " (" + more + ")"
+		}
+		who.names = append(who.names, s)
+		if machines > 1 {
+			if who.several == nil {
+				who.several = map[string]int{}
+			}
+			who.several[s] = machines
+		}
+	}
+	slices.Sort(who.names)
+	return who
+}
+
 // alarmText is the message that waits about a, in words of the table alone.
-// machines are the affected ones, short, n is how many things it is about, and
+// who are the affected machines, n is how many things it is about, and
 // note is "" or an alarmNote.
-func alarmText(a *store.Alarm, code string, machines []string, n int, note string) string {
-	r, affected := toldAs(code, a.Act), alarmNamesText(machines)
+func alarmText(a *store.Alarm, code string, who alarmWho, n int, note string) string {
+	r, affected := toldAs(code, a.Act), who.text()
 	head, text, tail := "ACT NOW", r.text, ""
 	if n > 1 && !r.once && !r.fleet {
 		if text = strings.Replace(r.several, "{n}", fmt.Sprint(n), 1); text == "" {
@@ -242,48 +319,44 @@ func alarmText(a *store.Alarm, code string, machines []string, n int, note strin
 	case a.Flapping:
 		tail = " It keeps coming and going, so its end is told only after an hour of quiet."
 	}
+	if r.gone != "" && a.Pending != store.AlarmOver && who.removed {
+		text += " " + r.gone
+	}
 	if strings.Contains(text, "{affected}") {
 		text = strings.TrimSpace(strings.Replace(text, "{affected}", "Affected: "+affected+". ", 1))
-	} else if a.MachineID != "" && len(machines) > 0 {
+	} else if a.MachineID != "" && len(who.names) > 0 {
 		text = strings.Replace(affected, "a removed", "A removed", 1) + ": " + text
 	}
 	return fmt.Sprintf("%s · No. %d\n%s%s", head, a.ID, text, tail)
 }
 
 // alarmSeveral is one message about all of rows, which happened once each.
-// machines are theirs, short, one for each row.
-func alarmSeveral(rows []*store.Alarm, code string, machines []string) string {
+// who are their machines.
+func alarmSeveral(rows []*store.Alarm, code string, who alarmWho) string {
 	r, head := toldAs(code, rows[0].Act), "FOR INFORMATION"
 	if rows[0].Act {
 		head = "ACT NOW"
 	}
-	var ids, names []string
+	var ids []string
 	for _, a := range rows {
 		ids = append(ids, fmt.Sprint(a.ID))
 	}
-	count := map[string]int{}
-	for _, m := range machines {
-		if count[m]++; count[m] == 1 {
-			names = append(names, m)
-		}
-	}
-	for i, m := range names {
-		if count[m] > 1 {
-			names[i] = fmt.Sprintf("%s (%d)", m, count[m])
-		}
-	}
-	text := strings.NewReplacer("{n}", fmt.Sprint(len(rows)), "{affected}", alarmNamesText(names)).Replace(r.several)
+	text := strings.NewReplacer("{n}", fmt.Sprint(len(rows)), "{affected}", who.text()).Replace(r.several)
 	return fmt.Sprintf("%s · No. %s\n%s", head, strings.Join(ids, ", "), text)
 }
 
-// alarmNamesText lists names, as many as fit.
-func alarmNamesText(names []string) string {
-	if len(names) == 0 {
+// text lists the names, as many as fit, and how many machines the rest are.
+func (who alarmWho) text() string {
+	if len(who.names) == 0 {
 		return "several machines"
 	}
-	out := strings.Join(names[:min(len(names), alarmAffected)], ", ")
-	if n := len(names) - alarmAffected; n > 0 {
-		out += fmt.Sprintf(" and %d more", n)
+	fit := min(len(who.names), alarmAffected)
+	out, more := strings.Join(who.names[:fit], ", "), 0
+	for _, s := range who.names[fit:] {
+		more += max(1, who.several[s])
+	}
+	if more > 0 {
+		out += fmt.Sprintf(" and %d more", more)
 	}
 	return out
 }
