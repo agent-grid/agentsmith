@@ -24,7 +24,7 @@ func TestRejectUnsafeLabels(t *testing.T) {
 		t.Error("accepted two extra labels")
 	}
 	if err := validateLabels(api.RunnerSpec{NoDefaultLabels: true, Labels: []string{"as-gpu"}}); err == nil {
-		t.Error("accepted --no-default-labels")
+		t.Error("accepted --no-default-labels without a role")
 	}
 	labels := splitLabels(" as-gpu, overflow-ci, agentsmith ")
 	if strings.Join(labels, ",") != "as-gpu,overflow-ci,agentsmith" {

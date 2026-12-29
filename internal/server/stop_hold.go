@@ -697,12 +697,13 @@ func openHolds(machines []heldMachine) (n int) {
 // dropHolds lets go the machines that d, a decision which had read all it needs,
 // does not want to stop any more. First those for which a hold is only asked for:
 // askHold looks at them again before and after it writes one down, so none slips
-// through between the two.
+// through between the two. One from before the clock was set back ends for that
+// (followHolds).
 func (s *Server) dropHolds(ctx context.Context, d scaler.Decision) error {
 	s.stopsDue(d, true)
 	holds, err := s.Store.ScalerHolds(ctx)
 	for _, h := range holds {
-		if h.Phase != store.HoldWanted || slices.ContainsFunc(d.Actions, func(a scaler.Action) bool { return a.Stop && a.Machine == h.MachineID }) {
+		if h.Phase != store.HoldWanted || store.Ahead(h.Since, s.Now()) || slices.ContainsFunc(d.Actions, func(a scaler.Action) bool { return a.Stop && a.Machine == h.MachineID }) {
 			continue
 		}
 		why := holdWhy{holdNotWanted, ""}

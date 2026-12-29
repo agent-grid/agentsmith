@@ -52,11 +52,15 @@ func TestTestWorkflow(t *testing.T) {
 	e.login()
 	tw := decode[api.TestWorkflow](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/repos/acme/web/test-workflow", nil))
 	if tw.Exists || tw.Path != helloPath || tw.RunURL != "https://github.com/acme/web/actions/workflows/agentsmith-hello.yml" ||
-		!strings.Contains(tw.YAML, "runs-on: [self-hosted, ci]") || strings.Contains(tw.YAML, "agentsmith]") || !strings.Contains(tw.YAML, "on: workflow_dispatch") || strings.Contains(tw.YAML, "push") ||
+		tw.YAML != "" || // no runner, no line that would reach one
 		tw.RunsOn == nil || len(tw.RunsOn) != 0 || tw.Busiest != nil {
 		t.Fatalf("%+v", tw)
 	}
-	if n := strings.Count(strings.TrimSpace(tw.YAML), "\n") + 1; n > 10 {
+	yaml := helloYAML("[size-s]")
+	if !strings.Contains(yaml, "runs-on: [size-s]") || !strings.Contains(yaml, "on: workflow_dispatch") || strings.Contains(yaml, "push") {
+		t.Fatalf("hello workflow:\n%s", yaml)
+	}
+	if n := strings.Count(strings.TrimSpace(yaml), "\n") + 1; n > 10 {
 		t.Fatalf("hello workflow is %d lines", n)
 	}
 	e.mustStatus(http.StatusNotFound, "GET", "/api/ui/repos/..%2F/x/test-workflow", nil)

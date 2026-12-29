@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/runnername"
 )
 
 func validSettings() api.Settings {
@@ -185,6 +186,15 @@ func TestJoinTokens(t *testing.T) {
 		if resp, out := e.do("POST", "/api/ui/join-tokens", req); resp.StatusCode != http.StatusBadRequest {
 			t.Errorf("%s: %d %s", name, resp.StatusCode, out)
 		}
+	}
+	// A valid role does not make it acceptable, and the answer says where it works.
+	own := api.JoinTokenRequest{Runner: &api.RunnerSpec{Repo: "acme/web", Labels: []string{"size-s"}, NoDefaultLabels: true}}
+	if resp, out := e.do("POST", "/api/ui/join-tokens", own); resp.StatusCode != http.StatusBadRequest || !strings.Contains(decode[api.ErrorResponse](t, out).Error.Message, runnername.NoDefaultLabelsRefused) {
+		t.Errorf("no defaults with a role: %d %s", resp.StatusCode, out)
+	}
+	// Refused already before the database is asked.
+	if err := checkRunnerLabels(*own.Runner); err == nil || err.Error() != runnername.NoDefaultLabelsRefused {
+		t.Errorf("format check: %v", err)
 	}
 	// Without a runner spec the wide limits still apply.
 	e.mustStatus(http.StatusOK, "POST", "/api/ui/join-tokens", api.JoinTokenRequest{TTLMinutes: 10080, Uses: 50})

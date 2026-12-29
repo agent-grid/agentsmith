@@ -269,7 +269,7 @@ func (s *Store) listRunners(ctx context.Context, q queryer, machineID string) ([
 	now := s.now()
 	rows, err := q.QueryContext(ctx, windowsServiceRunners(windowsMachineScope)+`
 		SELECT r.root_hash, r.name, r.scope, r.github_runner_id, r.listener, r.busy, r.managed, r.failing,
-		       r.version, r.labels_json, r.last_seen_at, r.identity_source, r.service_scope_hint, r.exposed, r.service_state,
+		       r.version, r.labels_json, r.last_seen_at, r.identity_source, r.service_scope_hint, r.exposed, r.service_state, r.no_default_labels,
 		       g.labels_json, g.status
 		FROM runners r
 		LEFT JOIN resolved w ON w.machine_id=r.machine_id AND w.root_hash=r.root_hash
@@ -289,7 +289,7 @@ func (s *Store) listRunners(ctx context.Context, q queryer, machineID string) ([
 		var seen int64
 		var exposed string
 		if err := rows.Scan(&r.RootHash, &r.Name, &r.Scope, &gid, &r.Listener, &r.Busy, &r.Managed, &r.Failing,
-			&r.Version, &labels, &seen, &r.IdentitySource, &r.ServiceScopeHint, &exposed, &r.ServiceState, &ghLabels, &ghStatus); err != nil {
+			&r.Version, &labels, &seen, &r.IdentitySource, &r.ServiceScopeHint, &exposed, &r.ServiceState, &r.NoDefaultLabels, &ghLabels, &ghStatus); err != nil {
 			return nil, err
 		}
 		r.GitHubRunnerID = gid.Int64

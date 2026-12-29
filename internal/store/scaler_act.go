@@ -371,8 +371,9 @@ const maybeJobsRunner = `LOWER(r.scope) IN ('', LOWER(j.repo), LOWER(SUBSTR(j.re
 					OR r.name = '' AND r.github_runner_id = j.runner_id)`
 
 // MarkScalerLostJobs finds the jobs that began on a machine between the last
-// look at GitHub before its stop and its end, and did not succeed before that.
-// The 30 s are for GitHub's clock.
+// look at GitHub before its stop and its end. One that succeeded or was skipped
+// is never lost, whenever GitHub says it ended. The 30 s are for GitHub's clock at
+// the start.
 //
 // A job without a machine is the stop's when the machine has its runner: by the
 // name, the scope and, where both are known, GitHub's id. A machine that was
@@ -395,7 +396,7 @@ func (s *Store) MarkScalerLostJobs(ctx context.Context, now time.Time) (found in
 		SELECT a.id AS row, MIN(j.repo || '#' || j.id) AS job FROM scaler_actions a
 		JOIN jobs j ON j.started_at >= a.tried_at - 30 AND j.started_at <= a.ended_at
 		WHERE a.ended_at >= ? AND a.kind = 'auto' AND a.action = 'stop' AND a.ended = 'off' AND a.lost_job = ''
-		AND NOT (j.status = 'completed' AND j.conclusion IN ('success', 'skipped') AND j.completed_at <= a.ended_at)
+		AND NOT (j.status = 'completed' AND j.conclusion IN ('success', 'skipped'))
 		AND (j.machine_id = a.machine_id OR j.machine_id IS NULL AND j.runner_name <> '' AND (EXISTS (
 				SELECT 1 FROM runners r WHERE r.machine_id = a.machine_id AND `+jobsRunner+`
 				AND (COALESCE(r.github_runner_id, 0) = 0 OR COALESCE(j.runner_id, 0) IN (0, r.github_runner_id)))

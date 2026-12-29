@@ -19,6 +19,7 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/agent-grid/agentsmith/internal/runnername"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
@@ -236,6 +237,12 @@ func TestTokenCreateOutput(t *testing.T) {
 		{"--runner-labels", "overflow-ci,spare-ci"}, {"--runner-labels", "release-mac"}, {"--runner-labels", "self-hosted"}} {
 		if err := newTestCLI("").main(append([]string{"token", "create", "--data-dir", dir, "--runner-repo", "acme/web"}, args...)); err == nil {
 			t.Fatalf("accepted %v", args)
+		}
+	}
+	for _, args := range [][]string{{"--no-default-labels"}, {"--no-default-labels", "--runner-repo", "acme/web", "--runner-labels", "size-s"}} {
+		err := newTestCLI("").main(append([]string{"token", "create", "--data-dir", dir}, args...))
+		if err == nil || !strings.Contains(err.Error(), runnername.NoDefaultLabelsRefused) {
+			t.Errorf("%v: %v", args, err)
 		}
 	}
 	// Runner-spec tokens are single-use and last at most an hour (issue #12).

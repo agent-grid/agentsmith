@@ -189,9 +189,9 @@ type TestWorkflow struct {
 	Path    string       `json:"path"`    // .github/workflows/agentsmith-hello.yml
 	Exists  bool         `json:"exists"`  // a run of it was seen
 	RunURL  string       `json:"run_url"` // GitHub's page for the workflow, with its Run workflow button
-	YAML    string       `json:"yaml"`
+	YAML    string       `json:"yaml"`    // "" when RunsOn is empty
 	Busiest *BusiestJob  `json:"busiest,omitempty"`
-	RunsOn  []string     `json:"runs_on"` // as in ProvisionRequestState
+	RunsOn  []string     `json:"runs_on"` // each reaches at least one of the repo's runners, an online one first; empty when none can be named
 	Pools   []RunnerPool `json:"pools"`
 }
 

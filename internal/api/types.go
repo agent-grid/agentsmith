@@ -90,7 +90,7 @@ type EnrollResponse struct {
 type RunnerSpec struct {
 	Repo            string   `json:"repo"`                        // "owner/repo"; must be on the watch list
 	Labels          []string `json:"labels,omitempty"`            // as-<slug> rule labels and at most one role label ("agentsmith" still accepted); added to GitHub's defaults
-	NoDefaultLabels bool     `json:"no_default_labels,omitempty"` // refused: new runners keep self-hosted/OS/arch (SPEC.md §3.2)
+	NoDefaultLabels bool     `json:"no_default_labels,omitempty"` // only for `runner add` on the machine itself; a join token with it is refused (SPEC.md §3.2)
 	Count           int      `json:"count,omitempty"`             // default 1, max 8
 }
 
@@ -219,6 +219,9 @@ type RunnerState struct {
 	ServiceState     string   `json:"service_state,omitempty"`      // Service*: observed runner without a listener; empty when not known (SPEC.md §3.2)
 	Version          string   `json:"version,omitempty"`            // managed runners only
 	Labels           []string `json:"labels,omitempty"`             // managed runners only (agent knows what it set)
+	// NoDefaultLabels: a managed runner registered without GitHub's default
+	// labels, so Labels are all it has. Absent from an older agent.
+	NoDefaultLabels bool `json:"no_default_labels,omitempty"`
 	// Set only while the agent holds a drain instruction (SPEC.md §3.4).
 	Drain       string     `json:"drain,omitempty"`        // RunnerJob … RunnerWrapper
 	SignalledAt *time.Time `json:"signalled_at,omitempty"` // time of the stop reservation
@@ -2531,6 +2534,8 @@ type AddedRunner struct {
 	Repo    string   `json:"repo"`
 	Labels  []string `json:"labels,omitempty"`
 	Version string   `json:"version"`
+	// NoDefaultLabels: Labels are all it has, without GitHub's default labels.
+	NoDefaultLabels bool `json:"no_default_labels,omitempty"`
 }
 
 // RunnerAddResult is `agentsmith runner add --json`.

@@ -49,7 +49,9 @@ type Managed struct {
 	Repo    string   `json:"repo"`
 	Version string   `json:"version"`
 	Labels  []string `json:"labels,omitempty"`
-	State   string   `json:"state,omitempty"`
+	// NoDefaultLabels: registered without GitHub's own labels, so Labels are all it has.
+	NoDefaultLabels bool   `json:"no_default_labels,omitempty"`
+	State           string `json:"state,omitempty"`
 }
 
 type Observed struct {
