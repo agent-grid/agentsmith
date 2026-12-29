@@ -438,10 +438,8 @@ func (l *liveFixture) refusedWhy() []string {
 	return why
 }
 
-// Two stops are being checked at the same moment, each found right without the
-// other, and only one may go. meet waits for the other one: it always comes
-// before the lock, so none has seen the other's row in what it read; and never
-// while the lock is held, so the second one looks again.
+// Two machines are held at once and only one may go: a held one is no capacity
+// for the other, so neither goes.
 func TestScalerTwoStopsAtOnce(t *testing.T) {
 	for want, change := range map[string]func(*liveFixture){
 		"last_on": func(*liveFixture) {},
@@ -457,7 +455,17 @@ func TestScalerTwoStopsAtOnce(t *testing.T) {
 			t.Parallel()
 			l, rows := lastTwo(t)
 			change(l)
-			twoAtOnce(l, rows, want)
+			for _, id := range l.id {
+				if _, err := l.heldID(t.Context(), id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			l.e.srv.act(rows)
+			l.e.srv.Wait()
+			l.wantSent()
+			if why := l.refusedWhy(); len(why) != 2 || !slices.Contains(why, want) {
+				t.Errorf("refused %q", why)
+			}
 		})
 	}
 }
