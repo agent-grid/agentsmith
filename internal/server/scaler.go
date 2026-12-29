@@ -418,6 +418,10 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 		in.Returned = map[int64]bool{}
 	}
 	maps.Copy(in.Returned, last.Returned)
+	held, err := s.heldLabels(ctx, p)
+	if err != nil {
+		return in, err
+	}
 	needs := map[string]need{}
 	ambiguous := map[string]bool{}
 	add := func(n need) string {
@@ -553,7 +557,7 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 	runners := map[string][]routing.Runner{} // machine id → runners, as its Slots
 	for _, rm := range p.machines {
 		m, pending := f.machine(rm, listed[rm.row.ID]).After(in.Known[rm.row.ID])
-		m.WakeLabels = wake[m.ID]
+		m.WakeLabels, m.Leaving = wake[m.ID], held[m.ID]
 		if m.Listed && in.Settings.Starts && len(in.Demand) > 0 {
 			m.RoomUnknown = roomUncertain || !roomRoutes(now, rm, in.Demand, needs, ambiguous)
 			m.RoomServes = roomServes(now, rm, in.Demand, needs, ambiguous)
@@ -644,7 +648,7 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 		for j := range m.Slots {
 			m.Slots[j].Kind = newNeed("", runners[m.ID][j].Labels).String()
 			m.Slots[j].Serves, m.Slots[j].Near = map[string]bool{}, map[string]bool{}
-			if m.Slots[j].Disabled {
+			if m.Slots[j].Disabled || onlyStopHold(runners[m.ID][j].Labels) {
 				continue // still in the roster and every stop check, but cannot take work
 			}
 			for k, n := range needs {

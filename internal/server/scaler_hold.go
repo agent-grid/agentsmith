@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/mcp"
@@ -23,6 +24,40 @@ func (s *Server) openHold(ctx context.Context, machine string) (int64, error) {
 		}
 	}
 	return 0, err
+}
+
+// heldLabels puts the labels from before their hold back on p's runners, and
+// returns the machines that are held: what waits for one, or needs it, is judged
+// by the jobs that it is there for. Once a hold is let go, or its stop is over,
+// what GitHub says counts again.
+func (s *Server) heldLabels(ctx context.Context, p waitPicture) (map[string]bool, error) {
+	holds, err := s.Store.ScalerHolds(ctx)
+	held := map[string]bool{}
+	for _, h := range holds {
+		if h.Phase == store.HoldRelease {
+			continue
+		}
+		held[h.MachineID] = true
+		for i := range p.machines {
+			if p.machines[i].row.ID != h.MachineID {
+				continue
+			}
+			for j := range p.machines[i].runners {
+				r := &p.machines[i].runners[j]
+				for _, l := range h.Roster {
+					if l.Labels != nil && strings.EqualFold(l.Scope, r.scope) && (l.ID == r.githubID || r.githubID == 0 && strings.EqualFold(l.Name, r.name)) {
+						r.labels, r.unknown = l.Labels, ""
+					}
+				}
+			}
+		}
+	}
+	return held, err
+}
+
+// onlyStopHold: it is held and there for no job, not even one without labels.
+func onlyStopHold(labels []string) bool {
+	return len(labels) == 1 && strings.EqualFold(labels[0], scaler.StopHoldLabel)
 }
 
 // mcpHoldsTool tells the program that changes the labels which machines are held

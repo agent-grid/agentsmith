@@ -145,8 +145,11 @@ type Machine struct {
 	AgentIdle time.Time
 	AgentBusy bool // its agent alone shows it at work
 	Draining  bool
-	Hold      string // what holds it, "" for nothing
-	Reserved  bool
+	// Leaving: its runners are held for a stop, or that stop was sent. It is no
+	// capacity for anyone else, but what needs it still holds its own stop.
+	Leaving  bool
+	Hold     string // what holds it, "" for nothing
+	Reserved bool
 	// CantStart and CantStop: why the last try was refused, until it is tried
 	// again.
 	CantStart, CantStop string
@@ -1013,7 +1016,7 @@ func (d *decider) start() {
 			continue
 		}
 		for _, s := range m.Slots {
-			if m.Power == On && !m.Draining && s.Free && !s.Gone && !d.stopping[m.ID] {
+			if m.Power == On && !m.Draining && !m.Leaving && s.Free && !s.Gone && !d.stopping[m.ID] {
 				free = append(free, &spare{Slot: s})
 			}
 		}
@@ -1052,7 +1055,7 @@ func (d *decider) mismatch() map[string]bool {
 	var free []*spare
 	for _, m := range d.in.Machines {
 		for _, s := range m.Slots {
-			if m.Power == On && !m.HandsOff && !m.Draining && s.Free && !d.stopping[m.ID] {
+			if m.Power == On && !m.HandsOff && !m.Draining && !m.Leaving && s.Free && !d.stopping[m.ID] {
 				free = append(free, &spare{Slot: s})
 			}
 		}
@@ -1069,7 +1072,7 @@ func (d *decider) mismatch() map[string]bool {
 		}
 		mm := Mismatch{Requires: w.Requires, Demand: []string{w.ID}}
 		for _, m := range d.in.Machines {
-			if m.ID != "" && m.Power == On && !m.HandsOff && !m.Draining && !d.stopping[m.ID] && slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.Free && s.Near[w.Requires] }) {
+			if m.ID != "" && m.Power == On && !m.HandsOff && !m.Draining && !m.Leaving && !d.stopping[m.ID] && slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.Free && s.Near[w.Requires] }) {
 				mm.Machines = append(mm.Machines, m.ID)
 			}
 		}
@@ -1235,7 +1238,7 @@ func (d *decider) peerHoldAfter(candidate Machine, req, stopping string) string 
 		return ""
 	}
 	for _, m := range d.in.Machines {
-		if m.ID == candidate.ID || m.HandsOff || m.Draining || d.stopping[m.ID] || !m.serves(req) ||
+		if m.ID == candidate.ID || m.HandsOff || m.Draining || m.Leaving || d.stopping[m.ID] || !m.serves(req) ||
 			stopping != "" && (m.ID == stopping || d.stopped[m.ID]) {
 			continue
 		}
@@ -1434,8 +1437,9 @@ func stopOrder(machines []Machine) []Machine {
 	return order
 }
 
-// hold normally keeps one free slot per job, preferring machines that
-// would stay on anyway. An overdue job can no longer rely on a spare.
+// hold normally keeps one free slot per job, preferring machines that would
+// stay on anyway, and last one that is on its way off. An overdue job can no
+// longer rely on a spare.
 func (d *decider) hold() {
 	d.held = map[string]bool{}
 	type place struct {
@@ -1446,9 +1450,18 @@ func (d *decider) hold() {
 	var places []place
 	order := stopOrder(d.in.Machines)
 	slices.Reverse(order)
-	for _, due := range []bool{false, true} {
+	rank := func(m Machine) int {
+		if m.Leaving {
+			return 2
+		}
+		if can, _ := CantStop(m, d.in.Settings, d.in.Now); m.Listed && can {
+			return 1
+		}
+		return 0
+	}
+	for r := range 3 {
 		for _, m := range order {
-			if can, _ := CantStop(m, d.in.Settings, d.in.Now); (m.Listed && can) != due || m.Power != On || m.HandsOff || m.Draining || d.stopping[m.ID] {
+			if rank(m) != r || m.Power != On || m.HandsOff || m.Draining || d.stopping[m.ID] {
 				continue
 			}
 			for _, s := range m.Slots {
@@ -1533,7 +1546,7 @@ func (d *decider) stopGuard(m Machine) (why, req, detail string) {
 func (d *decider) needed(m Machine) (why, req, detail string) {
 	on := func(req string) (n int) {
 		for _, o := range d.in.Machines {
-			if o.ID != m.ID && !d.stopped[o.ID] && o.serving(req) {
+			if o.ID != m.ID && !o.Leaving && !d.stopped[o.ID] && o.serving(req) {
 				n++
 			}
 		}

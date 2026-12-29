@@ -1,0 +1,79 @@
+package scaler
+
+import (
+	"slices"
+	"testing"
+	"time"
+)
+
+func leaving(m Machine) Machine { m.Leaving = true; return m }
+
+// A machine whose runners are held takes no job any more: it is no capacity for
+// anyone else. Its own stop goes on being wanted, and what only it could do still
+// holds that stop.
+func TestLeavingIsNoCapacity(t *testing.T) {
+	hour, other := time.Hour, "acme/web: other"
+	serves := func(m Machine, reqs ...string) Machine {
+		m.Slots[0].Serves = map[string]bool{}
+		for _, r := range reqs {
+			m.Slots[0].Serves[r] = true
+		}
+		m.Covers = reqs
+		return m
+	}
+	for name, c := range map[string]struct {
+		machines []Machine
+		demand   []Demand
+		change   func(*Settings)
+		want     []string
+	}{
+		"it goes, the one that works stays": {machines: []Machine{leaving(idle("a", 1, hour)), busy("b", 1)}, want: []string{"stop a"}},
+		"the last one beside it stays": {machines: []Machine{leaving(idle("a", 1, hour)), idle("b", 1, hour)},
+			change: func(s *Settings) { s.Starts = false }, want: []string{"no stop b last_on", "stop a"}},
+		"the set minimum does not count it": {machines: []Machine{leaving(idle("a", 1, hour)), idle("b", 1, hour)},
+			change: func(s *Settings) { s.MinOn = map[string]int{ci: 1} }, want: []string{"no stop b min_on", "stop a"}},
+		"work that another can take holds that one": {machines: []Machine{leaving(idle("a", 1, hour)), idle("b", 9, hour)},
+			demand: []Demand{waits("1", 90*time.Second)}, want: []string{"stop a"}},
+		"work that only it can take holds it": {machines: []Machine{leaving(idle("a", 1, hour)), serves(idle("b", 9, hour), other), busy("c", 1)},
+			demand: []Demand{waits("1", 90*time.Second)}, want: []string{"stop b"}},
+		"no spare listener for a shared machine": {machines: []Machine{leaving(shared(idle("a", 1, 0), false)), shared(off("b", 1), true)},
+			demand: []Demand{waits("1", hour)}, want: []string{"start b"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := Input{Now: t0, Settings: rules(), Machines: c.machines, Demand: c.demand}
+			in.Settings.Starts, in.Settings.Stops = true, true
+			if c.change != nil {
+				c.change(&in.Settings)
+			}
+			got := did(Decide(in))
+			if slices.Sort(got); !slices.Equal(got, c.want) {
+				t.Errorf("%q, want %q", got, c.want)
+			}
+		})
+	}
+
+	// Nor is it one that only its labels keep from the work.
+	near := leaving(idle("a", 1, 0))
+	near.Slots[0].Serves, near.Slots[0].Near, near.Covers = nil, map[string]bool{ci: true}, nil
+	in := Input{Now: t0, Settings: rules(), Machines: []Machine{near}, Demand: []Demand{waits("1", hour)}}
+	if got := Decide(in).Mismatch; len(got) != 0 {
+		t.Errorf("reported as the wrong pool: %+v", got)
+	}
+}
+
+// Without work to do nothing is started for a machine that is held, and once it
+// is let go without a stop everything is as it was before.
+func TestLeavingStartsNothing(t *testing.T) {
+	in := Input{Now: t0, Settings: rules(), Machines: []Machine{idle("a", 1, time.Hour), off("b", 1), busy("c", 1)}}
+	in.Settings.Starts, in.Settings.Stops, in.Settings.MinOn = true, true, map[string]int{ci: 2}
+	before := did(Decide(in))
+	held := in
+	held.Machines = slices.Clone(in.Machines)
+	held.Machines[0].Leaving = true
+	if got := did(Decide(held)); slices.ContainsFunc(got, func(s string) bool { return s[:5] == "start" }) {
+		t.Errorf("held: %q", got)
+	}
+	if got := did(Decide(in)); !slices.Equal(got, before) {
+		t.Errorf("let go again: %q, before %q", got, before)
+	}
+}
