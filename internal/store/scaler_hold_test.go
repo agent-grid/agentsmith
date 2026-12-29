@@ -29,14 +29,14 @@ func TestScalerHold(t *testing.T) {
 	s := openTokens(t)
 	ctx, now := t.Context(), time.Unix(1_750_000_000, 0)
 	roster := []scaler.Listener{{Scope: "acme", ID: 1, Name: "build-1-a", Labels: []string{"Docs", "linux"}}}
-	if _, err := s.AskHold(ctx, "m1", nil, now); err == nil {
+	if _, err := s.AskHold(ctx, "m1", nil, now, nil); err == nil {
 		t.Error("a hold without runners was asked for")
 	}
-	h, err := s.AskHold(ctx, "m1", roster, now)
+	h, err := s.AskHold(ctx, "m1", roster, now, nil)
 	if err != nil {
 		t.Fatal(h, err)
 	}
-	if _, err := s.AskHold(ctx, "m1", roster, now); !errors.Is(err, ErrHoldOpen) {
+	if _, err := s.AskHold(ctx, "m1", roster, now, nil); !errors.Is(err, ErrHoldOpen) {
 		t.Errorf("a second hold of the machine: %v", err)
 	}
 	if got, err := s.ScalerHolds(ctx); err != nil || len(got) != 1 || !reflect.DeepEqual(got[0], h) {
@@ -104,7 +104,7 @@ func TestScalerHold(t *testing.T) {
 	if ended, err := s.EndedHolds(ctx, now.Add(time.Minute+time.Second)); err != nil || len(ended) != 0 {
 		t.Errorf("let go before that: %+v, %v", ended, err)
 	}
-	next, err := s.AskHold(ctx, "m1", roster, now)
+	next, err := s.AskHold(ctx, "m1", roster, now, nil)
 	if err != nil || next.ID <= h.ID {
 		t.Fatalf("the number was used again: %+v, %v", next, err)
 	}
@@ -115,7 +115,7 @@ func TestScalerHold(t *testing.T) {
 		t.Errorf("sent under one that was let go without a stop: %v", err)
 	}
 	addStop(t, s, "m2", now)
-	if _, err := s.AskHold(ctx, "m2", roster, now); !errors.Is(err, ErrHoldOpen) {
+	if _, err := s.AskHold(ctx, "m2", roster, now, nil); !errors.Is(err, ErrHoldOpen) {
 		t.Errorf("asked for while a stop is under way: %v", err)
 	}
 	if err := s.ReleaseHold(ctx, 99, now, ""); !errors.Is(err, sql.ErrNoRows) {
@@ -214,4 +214,43 @@ func addStop(t *testing.T, s *Store, machine string, now time.Time) int64 {
 		t.Fatal(err)
 	}
 	return id
+}
+
+// What allow says is said of the settings and the open holds of all machines at
+// that moment, and nothing is written against it.
+func TestAskHoldAllowed(t *testing.T) {
+	s := openTokens(t)
+	ctx, now := t.Context(), time.Unix(1_750_000_000, 0)
+	roster := []scaler.Listener{{Scope: "acme", ID: 1, Name: "build-1-a", Labels: []string{"docs"}}}
+	full := errors.New("full")
+	ask := func(machine string) error {
+		_, err := s.AskHold(ctx, machine, roster, now, func(set api.ScalerSettings, open int) error {
+			if open >= set.MaxHeld+1 {
+				return full
+			}
+			return nil
+		})
+		return err
+	}
+	for i, want := range []error{nil, nil, full} { // max_held is 1 by default
+		if err := ask([]string{"m1", "m2", "m3"}[i]); !errors.Is(err, want) {
+			t.Errorf("hold %d: %v, want %v", i+1, err, want)
+		}
+	}
+	holds, err := s.ScalerHolds(ctx)
+	if err != nil || len(holds) != 2 {
+		t.Fatalf("%+v, %v", holds, err)
+	}
+	if err := s.ReleaseHold(ctx, holds[0].ID, now, "work"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ask("m3"); !errors.Is(err, full) {
+		t.Errorf("with one let go, but not closed: %v", err)
+	}
+	if err := s.CloseHold(ctx, holds[0].ID, now.Add(time.Hour), ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := ask("m3"); err != nil {
+		t.Errorf("with one closed: %v", err)
+	}
 }

@@ -306,3 +306,6 @@ func (s *Server) scalerGates(ctx context.Context, next api.ScalerSettings) error
 	}
 	return first.no
 }
+
+// validVMID: id is the resource id of one VM that Azure can be asked about.
+func validVMID(id string) bool { return azurepower.ValidVMID(id) }

@@ -71,7 +71,7 @@ A keeper that is dead can't tell you. Use a service that expects a regular reque
 - `hold_label` is always `stop-hold`; any other is refused.
 - While the keeper runs with `act`, nobody else edits the shutdown schedules of these machines: stop it before you change, turn off or delete one. Azure would lose an edit made in the moment between its read and its write. There are two exceptions: a time may be moved on by hand, by the first rule above, and one that doesn't fit may be repaired (`shutdown_unfit` below).
 - List **every** runner of a machine. Count them on the machine itself: a runner that is missing in this list and in the dashboard shows up nowhere as missing, and goes on taking jobs while its machine is "held".
-- A runner whose labels include GitHub's own (`self-hosted`, `Linux`, `X64`) can't be held, because GitHub doesn't let anyone take those off. Register a repository's runner with `agentsmith runner add --no-default-labels --labels …`, and an organization's with GitHub's own `config.sh --no-default-labels --labels …`, because `runner add` only does repositories. Jobs then reach it only when their `runs-on` names nothing beyond those labels, so not `self-hosted`.
+- A runner whose labels include GitHub's own (`self-hosted`, `Linux`, `X64`) can't be held, because GitHub doesn't let anyone take those off. Register it for the organization with GitHub's own `config.sh --no-default-labels --labels …`: `agentsmith runner add` only does repositories, and their runners can't be held. Jobs then reach it only when their `runs-on` names nothing beyond those labels, so not `self-hosted`.
 - Nobody else may use the hold label, also not to set a runner aside by hand: the keeper would put that runner back after 20 minutes. No workflow may ask for it, or for a runner group without a label: such jobs would still reach a held runner.
 - Each VM needs a daily shutdown in UTC in Azure. The keeper never makes one.
 
@@ -168,7 +168,7 @@ One line when something begins, one when it is over.
 | `not_listed`, `still_held` | something is held that is not in the list | `agentsmith keeper check --online` names the hold or the runner; put its machine back into the list |
 | `held_alone` | a machine is held and no hold explains it | nothing at first: it is released after 20 minutes, when Azure said for at least a minute that it is running or deallocated. One that is stopped but not deallocated waits for ever: start or deallocate it. After 25 minutes the outside alarm hears nothing more, whatever changed in the list meanwhile |
 | `cloud_not_read` | the same, but Azure can't be read | look at the Azure sign-in |
-| `held_enough`, `hold_old` | a hold waits for its turn, or came too late | nothing |
+| `held_enough`, `hold_old` | a hold waits for its turn, or came too late | nothing. If `held_enough` comes again and again, set the same `max_held` here and in the dashboard's scaler settings |
 | `shutdown_unfit` | a VM has no daily shutdown in UTC, or it is off, or something else in its schedule doesn't fit: its target, its task, its time or a second recurrence | see what Azure has now; a save that is still under way settles by itself. Otherwise set it right there, in one edit: daily, UTC, on, at a time some hours ahead. The next try comes within minutes. The keeper may go on running, because it never writes one that doesn't fit |
 | `shutdown_failed`, `write_failed` | a change was not confirmed; it is tried again | look when it stays |
 | `list_refused` | the list can't be used, nothing is changed | `agentsmith keeper check` says why |

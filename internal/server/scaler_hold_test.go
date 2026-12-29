@@ -20,10 +20,17 @@ func TestOpenHold(t *testing.T) {
 		with func(l *liveFixture, now time.Time)
 		want string
 	}{
-		"no hold":            {func(*liveFixture, time.Time) {}, ask},
-		"of another machine": {func(l *liveFixture, now time.Time) { l.proven(l.ask(1), now) }, ask},
-		"proven":             {func(l *liveFixture, now time.Time) { l.proven(l.ask(0), now) }, open},
-		"nobody watched it":  {func(l *liveFixture, _ time.Time) { l.ask(0) }, none},
+		"no hold": {func(*liveFixture, time.Time) {}, ask},
+		"of another machine": {func(l *liveFixture, now time.Time) {
+			l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.MaxHeld = 2 })
+			l.proven(l.ask(1), now)
+		}, ask},
+		"another machine has the only place": {func(l *liveFixture, now time.Time) { l.proven(l.ask(1), now) }, none},
+		"it found no place just now": {func(l *liveFixture, now time.Time) {
+			l.e.srv.scaler.holds.refused[l.id[0]] = holdRefused{at: now, why: holdWhy{holdEnough, ""}}
+		}, ask},
+		"proven":            {func(l *liveFixture, now time.Time) { l.proven(l.ask(0), now) }, open},
+		"nobody watched it": {func(l *liveFixture, _ time.Time) { l.ask(0) }, none},
 		"the wait is not over": {func(l *liveFixture, now time.Time) {
 			l.proven(l.ask(0), now).off = now.Add(time.Second - scaler.StopHoldWait)
 		}, none},

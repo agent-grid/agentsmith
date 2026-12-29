@@ -35,6 +35,8 @@ const (
 	holdRunDeleted   = "run_deleted"      // since the read before, and nobody can say which jobs it had
 	holdRunnerBusy   = "runner_busy"      // it has a job, or had one since
 	holdRunnerNew    = "runner_changed"   // it is new, gone or registered again
+	holdRepoRunner   = "repo_runner"      // it belongs to a repository, and the keeper changes only those of an organization
+	holdEnough       = "held_enough"      // max_held others are held
 	holdRunnerLost   = "runner_unknown"   // GitHub does not list it where its agent says it is
 	holdOwnLabels    = "own_labels"       // GitHub gave it some itself
 	holdGroupOpen    = "group_open"       // detail: the group, which is not limited to selected repositories
@@ -49,9 +51,11 @@ const (
 
 // holdVerdict is what one read says of one machine.
 type holdVerdict struct {
-	end   holdWhy // it must not be stopped under this hold
-	on    holdWhy // the read does not show whole that the labels are off: the wait begins again
-	block holdWhy // the wait goes on, but there is no stop now
+	end holdWhy // it must not be stopped under this hold
+	on  holdWhy // the read does not show whole that the labels are off: the wait begins again
+	// labels: GitHub shows a runner that isn't held, whatever else could not be read.
+	labels bool
+	block  holdWhy // the wait goes on, but there is no stop now
 	// listeners are its runners with the jobs that each could get: by the labels
 	// from before, by those it has now, and by both together.
 	listeners []store.StopListener
@@ -101,6 +105,8 @@ func (m heldMachine) judge(r *holdRead, watched map[string]bool) (v holdVerdict)
 			v.end.set(holdRunnerNew, l.Name)
 		case n.busy:
 			v.end.set(holdRunnerBusy, l.Name)
+		case m.ID == 0 && strings.Contains(scope, "/"):
+			v.end.set(holdRepoRunner, l.Name)
 		case n.own:
 			v.end.set(holdOwnLabels, l.Name)
 		case m.ID == 0:
@@ -109,8 +115,10 @@ func (m heldMachine) judge(r *holdRead, watched map[string]bool) (v holdVerdict)
 			v.on.set(scaler.LabelsUnknown, l.Name)
 		case len(n.labels) == 0:
 			v.on.set(holdNoLabel, l.Name)
+			v.labels = true
 		case !onlyStopHold(n.labels):
 			v.on.set(holdLabelsOn, l.Name)
+			v.labels = true
 		}
 		if group := m.group(r, l); !strings.Contains(scope, "/") {
 			_, known := r.access[group]

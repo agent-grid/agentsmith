@@ -224,7 +224,7 @@ func TestHandsoffWait(t *testing.T) {
 	l := idling(t)
 	p := l.inventory()
 	st, ctx := l.e.st, t.Context()
-	h, err := st.AskHold(ctx, l.id[0], []scaler.Listener{{ID: 1, Labels: []string{"docs"}}}, l.e.now())
+	h, err := st.AskHold(ctx, l.id[0], []scaler.Listener{{ID: 1, Labels: []string{"docs"}}}, l.e.now(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

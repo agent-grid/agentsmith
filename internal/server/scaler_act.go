@@ -62,7 +62,7 @@ const refusedTurnedOff = "turned_off"
 
 // refusedOnce are not about the machine or can be over at once: the next
 // decision tries again.
-var refusedOnce = []string{refusedJobGone, refusedGitHub, refusedInternal, refusedNoHold, scaler.Stale, scaler.QueueNotRead, scaler.NotIdle, scaler.WorkWaits, scaler.HandsOff}
+var refusedOnce = []string{refusedJobGone, refusedGitHub, refusedInternal, refusedNoHold, scaler.HoldOpen, scaler.Stale, scaler.QueueNotRead, scaler.NotIdle, scaler.WorkWaits, scaler.HandsOff}
 
 func (s *Server) startScaler(ctx context.Context) {
 	s.scaler.actMu.Lock()
@@ -471,7 +471,11 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 	case !ok:
 		return no(refusedGitHub, "")
 	case stop && hold.id == 0: // nothing else speaks against the stop
-		s.wantHold(row.MachineID)
+		due, why, detail := s.holdTooLate(ctx, power, vmID, set)
+		if why != "" {
+			return no(why, detail)
+		}
+		s.wantHold(row.MachineID, holdWanted{vm: vmID, guarded: set.GuardLeadS != 0, due: due})
 		return no(refusedNoHold, "")
 	}
 	keep := 0
@@ -780,6 +784,9 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 	if errors.Is(err, store.ErrScalerWork) {
 		return false, readAt, scaler.Refusal{Reason: scaler.WorkWaits}, nil
 	}
+	if errors.Is(err, store.ErrHoldOpen) {
+		return false, readAt, scaler.Refusal{Reason: scaler.HoldOpen}, nil
+	}
 	if errors.Is(err, store.ErrNoHold) {
 		return false, readAt, scaler.Refusal{Reason: refusedNoHold}, nil
 	}
@@ -1074,6 +1081,15 @@ type refusedTry struct {
 }
 
 func (s *Server) setRefused(row api.ScalerAction, why scaler.Refusal) {
+	if row.Action == "stop" && why.Reason != refusedNoHold {
+		c := &s.scaler.holds
+		c.mu.Lock()
+		c.withdraw(row.MachineID) // an older request: this try got further, or found something against it
+		c.mu.Unlock()
+		if why.Reason != "" && !slices.Contains(refusedOnce, why.Reason) {
+			s.stopTried(row.MachineID, holdWhy{why.Reason, why.Detail}, false)
+		}
+	}
 	s.scaler.actMu.Lock()
 	defer s.scaler.actMu.Unlock()
 	key := refusedKey{row.MachineID, row.Action == "stop"}
@@ -1093,6 +1109,9 @@ func (s *Server) refusedTries(in *scaler.Input, now time.Time) {
 	defer s.scaler.actMu.Unlock()
 	for key, r := range s.scaler.refused {
 		age := now.Sub(r.at)
+		if age < 0 && !r.at.After(s.Now()) {
+			age = 0 // refused since the decision began: the clock was not set back
+		}
 		if age < 0 || age >= refusedKept || key.stop && !in.Settings.Stops || !key.stop && !in.Settings.Starts {
 			delete(s.scaler.refused, key)
 			continue

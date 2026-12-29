@@ -118,6 +118,7 @@ const REASON = {
   // The server's last check before it sends (internal/server/scaler_act.go).
   switched_off: 'switched off',
   no_hold: 'waits until its runners can get no new jobs',
+  hold_open: 'its job labels are not known to be back yet',
   azure_unreadable: 'Azure can\'t be read',
   tag_missing: 'the machine lacks the tag in Azure',
   power_changed: 'its power state changed meanwhile',
@@ -164,6 +165,8 @@ const HOLD = {
   run_deleted: d => `a run${where(d)} was deleted, so nobody can say which jobs it had`,
   runner_busy: d => (d.includes('/') ? `one of its runners has or had a job${where(d)}` : `${runner(d)} has or had a job`),
   runner_changed: d => `${runner(d)} is gone, new or registered again`,
+  repo_runner: d => `${runner(d)} belongs to a repository; only runners of an organization can be held`,
+  held_enough: () => 'as many machines as allowed are held already',
   runner_unknown: d => (d ? `runner ${d} was not found at GitHub` : 'its agent reports no runner'),
   own_labels: d => `${runner(d)} has GitHub's own labels, which can't be taken off; register it again without them`,
   group_open: d => `its runner group${d ? ` ${d}` : ''} is not limited to selected repositories, so a job can come from any`,

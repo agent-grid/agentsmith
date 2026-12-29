@@ -667,6 +667,9 @@ func TestScalerRestsAnHourAfterTheFailure(t *testing.T) {
 	if a := l.auto()[0]; a.Ended != "failed" {
 		t.Fatalf("row %+v", a)
 	}
+	if !l.e.srv.scaler.holds.tried[l.id[0]].slow {
+		t.Error("it doesn't count for whose turn it is")
+	}
 	l.renewTestToken()
 	for range 2 {
 		l.minute()

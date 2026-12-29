@@ -83,7 +83,7 @@ func scalerWidens(cur, next api.ScalerSettings) bool {
 	if next.StartEnabled && next.GuardLeadS < cur.GuardLeadS {
 		return true
 	}
-	return scalerLive(next) && (next.Azure != cur.Azure || next.Tag != cur.Tag || next.MaxOn > cur.MaxOn ||
+	return scalerLive(next) && (next.Azure != cur.Azure || next.Tag != cur.Tag || next.MaxOn > cur.MaxOn || next.MaxHeld > cur.MaxHeld ||
 		slices.ContainsFunc(next.Machines, func(m api.ScalerMachine) bool { return otherVM(cur, m) || moreWakeLabels(cur, m) }) ||
 		slices.ContainsFunc(cur.HoldLabels, func(l string) bool {
 			return !slices.ContainsFunc(next.HoldLabels, func(n string) bool { return strings.EqualFold(n, l) })
@@ -120,6 +120,7 @@ func cleanScalerSettings(in api.ScalerSettings) (api.ScalerSettings, error) {
 		{"step", float64(in.Step), 1, 20},
 		{"assumed_start_s", float64(in.AssumedStart), 0, 3600},
 		{"guard_lead_s", float64(in.GuardLeadS), 0, 72000},
+		{"max_held", float64(in.MaxHeld), 1, 20},
 		{"machines (their number)", float64(len(in.Machines)), 0, 200},
 		{"hold_labels (their number)", float64(len(in.HoldLabels)), 0, 20},
 		{"min_on (its number of entries)", float64(len(in.MinOn)), 0, 50},
@@ -189,7 +190,7 @@ func cleanScalerSettings(in api.ScalerSettings) (api.ScalerSettings, error) {
 		}
 		seen[m.MachineID] = true
 		if m.AzureID = strings.TrimSpace(m.AzureID); m.AzureID != "" {
-			if key := strings.ToLower(m.AzureID); !azureVMID.MatchString(m.AzureID) || seen[key] {
+			if key := strings.ToLower(m.AzureID); !validVMID(m.AzureID) || seen[key] {
 				return in, inputErrorf("scaler machine %d: azure_id must be the full resource id of one VM, listed once", i+1)
 			} else {
 				seen[key] = true
@@ -234,10 +235,7 @@ func cleanScalerSettings(in api.ScalerSettings) (api.ScalerSettings, error) {
 	return in, nil
 }
 
-var (
-	azureUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
-	azureVMID = regexp.MustCompile(`^(?i:/subscriptions/)[0-9a-fA-F-]{36}(?i:/resourceGroups/)[A-Za-z0-9._()-]{1,90}(?i:/providers/Microsoft\.Compute/virtualMachines/)[A-Za-z0-9._-]{1,80}$`)
-)
+var azureUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
 
 var (
 	errScalerConfirm = errors.New("this change needs the admin password")
@@ -370,7 +368,7 @@ func (c *cli) scaler(args []string) error {
 	defer st.Close()
 	set, err := changeScaler(context.Background(), st, "", store.ActorCLI, time.Now(), []byte(raw), nil)
 	if errors.Is(err, errScalerConfirm) {
-		return errors.New("only the dashboard can turn starts or stops on, or, while they are on, add a machine, raise max_on, remove a hold label, widen start labels or change Azure or the tag. Turn them off first")
+		return errors.New("only the dashboard can turn starts or stops on, or, while they are on, add a machine, raise max_on or max_held, remove a hold label, widen start labels or change Azure or the tag. Turn them off first")
 	}
 	if err != nil {
 		return err

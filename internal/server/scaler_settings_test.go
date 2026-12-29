@@ -17,7 +17,7 @@ func TestScalerSettings(t *testing.T) {
 	get := func() api.ScalerSettings {
 		return decode[api.Settings](t, e.mustStatus(200, "GET", "/api/ui/settings", nil)).Scaler
 	}
-	if s := get(); s.Mode != "off" || s.StopEnabled || s.StartEnabled || s.MaxOn != 0 || s.Step != 2 || s.AssumedStart != 0 || len(s.Machines) != 0 {
+	if s := get(); s.Mode != "off" || s.StopEnabled || s.StartEnabled || s.MaxOn != 0 || s.Step != 2 || s.AssumedStart != 0 || s.MaxHeld != 1 || len(s.Machines) != 0 {
 		t.Errorf("defaults %+v", s)
 	}
 	patch := func(want int, scaler string) string {
@@ -36,14 +36,15 @@ func TestScalerSettings(t *testing.T) {
 	}
 	for _, bad := range []string{`{}`, `[]`, `{"mode":"yes"}`, `{"max_onn":3}`, `{"wait_s":29}`, `{"idle_s":60}`, `{"max_on":201}`, `{"step":0}`, `{"step":"2"}`,
 		`{"machines":[{"machine_id":"m_nope"}]}`, `{"machines":[{"machine_id":"` + id + `"},{"machine_id":"` + id + `"}]}`, `{"machines":[{"machine_id":"` + id + `","os":"beos"}]}`,
-		`{"hold_labels":["a b"]}`, `{"min_on":[{"labels":[],"on":1}]}`, `{"min_on":[{"labels":["a"],"on":0}]}`, `{"assumed_start_s":-1}`, `{"guard_lead_s":2699}`, `{"guard_lead_s":72001}`, `{"guard_lead_s":-1}`} {
+		`{"hold_labels":["a b"]}`, `{"min_on":[{"labels":[],"on":1}]}`, `{"min_on":[{"labels":["a"],"on":0}]}`, `{"assumed_start_s":-1}`, `{"guard_lead_s":2699}`, `{"guard_lead_s":72001}`, `{"guard_lead_s":-1}`, `{"max_held":0}`, `{"max_held":21}`} {
 		patch(400, bad)
 	}
 	// "on" is no mode, and mode off starts and stops nothing.
 	patch(400, `{"mode":"on"}`)
 	patch(400, `{"mode":"off","stop_enabled":true}`)
 	for _, bad := range []string{`{"azure":{"tenant_id":"acme"}}`, `{"azure":{"key_file":"key.pem"}}`, `{"azure":{"secret":"x"}}`,
-		`{"machines":[{"machine_id":"` + id + `","azure_id":"vm-1"}]}`, `{"machines":[{"machine_id":"` + id + `","azure_id":"` + testVM(1) + `/extensions/x"}]}`} {
+		`{"machines":[{"machine_id":"` + id + `","azure_id":"vm-1"}]}`, `{"machines":[{"machine_id":"` + id + `","azure_id":"` + testVM(1) + `/extensions/x"}]}`,
+		`{"machines":[{"machine_id":"` + id + `","azure_id":"` + strings.Replace(testVM(1), "subscriptions", "ſubscriptions", 1) + `"}]}`} { // a long s, which is no s to Azure
 		patch(400, bad)
 	}
 	// Turning on needs the password.
