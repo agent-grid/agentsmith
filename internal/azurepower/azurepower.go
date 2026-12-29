@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const (
@@ -264,11 +265,15 @@ func orNil(err *Error) error {
 
 var vmRE = regexp.MustCompile(`(?i)^/subscriptions/([^/]+)/resourceGroups/([^/]+)/providers/Microsoft\.Compute/virtualMachines/([^/]+)$`)
 
+// ValidVMID reports whether id names one VM that this package can ask about.
+func ValidVMID(id string) bool { return validVMID(id) }
+
 // validVMID reports whether id is the full resource id of one VM and safe as
 // a URL path: nothing after the name, so no other resource and no action.
 func validVMID(id string) bool {
 	m := vmRE.FindStringSubmatch(id)
-	return m != nil && uuidRE.MatchString(m[1]) && validSegment(m[2], 90) && validSegment(m[3], 64)
+	// (?i) also takes the long s for an s.
+	return m != nil && !strings.ContainsFunc(id, func(r rune) bool { return r > unicode.MaxASCII }) && uuidRE.MatchString(m[1]) && validSegment(m[2], 90) && validSegment(m[3], 64)
 }
 
 // validSegment reports whether s is safe as one part of a URL path.
