@@ -494,7 +494,7 @@ export const SCENARIOS = [
     await page.click('#alarms-group');
     await page.see(DIALOG, 'and no longer to “CI alarms”.');
     await env.shot('password');
-    await page.press('Escape', 27);
+    await escape(page);
     await page.click('#alarms-remove');
     await page.see(DIALOG, 'The server forgets the token and the group.');
     await page.type('demo');
