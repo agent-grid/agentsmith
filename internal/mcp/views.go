@@ -665,6 +665,9 @@ type MachineDetail struct {
 	RunnersTotal int    `json:"runners_total"`
 	NextCursor   string `json:"next_cursor,omitempty"`
 	RunnerStart  int    `json:"-"`
+	// RunnersAsOf and RunnersCurrent say how old Runners is (store.RunnerList).
+	RunnersAsOf    *Time `json:"runners_as_of,omitempty"`
+	RunnersCurrent bool  `json:"runners_current"`
 }
 
 // Cut implements Pager: it drops runners from the end of the page (the
@@ -974,10 +977,12 @@ var MachineDetailSchema = Obj(map[string]Schema{
 		"proven_labels":      Arr(Untrusted(""), "With labels_unknown: labels of the jobs it ran in the last 30 days."),
 		"idle":               runnerIdleSchema,
 	}, "root_hash", "managed", "listener", "busy", "idle"), ""),
-	"recent_jobs":   Arr(JobRowSchema, "The machine's last 5 jobs."),
-	"runners_total": Int("Every runner on the machine; runners is one page of them."),
-	"next_cursor":   Str("More runners: call get_machine again with this cursor."),
-}, "as_of", "window", "machine", "host", "series", "runners", "recent_jobs", "runners_total")
+	"recent_jobs":     Arr(JobRowSchema, "The machine's last 5 jobs."),
+	"runners_total":   Int("Every runner on the machine; runners is one page of them."),
+	"runners_as_of":   timeS("When the server received the list that runners is from, on the server's clock, like as_of. The agent looked some seconds earlier. Absent when that is not known, as for a machine that never sent a list."),
+	"runners_current": Bool("The machine is online and its last report brought this list. False: runners is only what was last known."),
+	"next_cursor":     Str("More runners: call get_machine again with this cursor."),
+}, "as_of", "window", "machine", "host", "series", "runners", "recent_jobs", "runners_total", "runners_current")
 
 // ---------------------------------------------------------------------------
 // Shared arguments.
