@@ -17,7 +17,7 @@ name: Deploy build
 #
 # There is no manual trigger, so every run is a push to main. Re-run a failed or
 # expired one. A machine has several shared runners, so both copies can land on
-# one machine. The deploy then refuses them and has copy 2 built again.
+# one machine. The deploy then refuses them and has one copy built again.
 
 on:
   push:

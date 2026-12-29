@@ -242,7 +242,7 @@ steps:
 
 ### 3.4 Release builds on a dedicated runner
 
-Run releases on a fresh VM per job that serves nothing else, so nothing left on a persistent runner can reach a release. Here, `release.yml` runs only on the `agentsmith-release` label, and `check-workflows-selfhosted.sh` refuses that label in every other workflow and GitHub-hosted runners in all of them. No runner has the label yet, so a release waits in the queue until one does. The manual benchmark workflow runs on the dedicated self-hosted pool. Release and benchmark jobs carry the fork guard from 3.1.
+Run releases on a fresh VM per job that serves nothing else, so nothing left on a persistent runner can reach a release. Here, `release.yml` runs only on the `agentsmith-release` label, and `check-workflows-selfhosted.sh` refuses that label in every other workflow and GitHub-hosted runners in all of them. No runner has the label yet, so a release waits in the queue until one does. The manual benchmark workflow runs on the same self-hosted runners as CI. Release and benchmark jobs carry the fork guard from 3.1.
 
 ## 🔒&nbsp;4. The maintainer habit
 
