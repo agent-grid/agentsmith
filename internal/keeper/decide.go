@@ -127,6 +127,7 @@ const (
 	NoDecision     = "no_decision"     // the server has not decided for 15 minutes: no shutdown time is moved
 	ShutdownUnfit  = "shutdown_unfit"  // Azure has no daily shutdown in UTC for the VM, or it is off
 	ShutdownFailed = "shutdown_failed" // the shutdown time was not read, or its move not confirmed
+	AlarmFailed    = "alarm_failed"    // the outside alarm did not take the ping
 )
 
 // Report is what somebody should know. It changes nothing.
@@ -483,4 +484,31 @@ func Decide(in Input) Decision {
 		}
 	}
 	return out
+}
+
+// overdue: a machine that is held so long without a hold should be back by now.
+const overdue = aloneFor + 5*time.Minute
+
+// unsettled looks at every listed machine, whatever its hold is and Decide says
+// about it. ok: each was read and is as the file and its hold have it, or on a way
+// there that needs nobody. The reports are what Decide leaves out.
+func unsettled(in Input, d Decision) (more []Report, ok bool) {
+	for _, m := range in.File.Machines {
+		v := in.File.view(m, in.Seen[m.ID])
+		switch {
+		case !v.read:
+			more = append(more, Report{m.ID, NotRead})
+		case v.differs:
+			more = append(more, Report{m.ID, RosterDiffers})
+		case v.taken && len(v.other) > 0: // held, but not by its label alone: it is never put back
+			more = append(more, Report{m.ID, LabelsChanged})
+		}
+	}
+	ok = len(more) == 0 && !slices.ContainsFunc(d.Reports, func(r Report) bool {
+		return r.Code != HeldEnough && r.Code != HoldOld && r.Code != HeldAlone
+	})
+	for _, a := range d.Alone {
+		ok = ok && a.Power != ""
+	}
+	return more, ok
 }

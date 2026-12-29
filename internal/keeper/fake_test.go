@@ -60,6 +60,7 @@ type world struct {
 	fail    map[string]int    // status for "METHOD path", instead of an answer
 	lose    map[string]bool   // done, but the answer is lost
 	before  func(what string)
+	pings   int               // at the outside alarm
 	deaf    bool              // a write is answered with success and changes nothing
 	granted string            // the right the token gets; "" is what was asked for
 	more    map[string]string // and others that nobody asked for
@@ -146,6 +147,13 @@ func newWorld(t *testing.T, act bool) *world {
 	}
 	w.k.times = &renewer{shutdown: &shutdownClient{base: srv.URL, http: newHTTP(requestTimeout), token: func(context.Context, string) (string, error) { return fakeAzure, nil }}}
 	w.share()
+	alarmFile := filepath.Join(t.TempDir(), "alarm")
+	if err := os.WriteFile(alarmFile, []byte("https://alarm.example.com/ping/FAKE-ID"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outside := newHTTP(requestTimeout) // as in the program, but for where it goes
+	outside.Transport = toFake{address, outside.Transport}
+	w.k.alarm = &alarm{file: alarmFile, http: outside}
 	return w
 }
 
@@ -172,6 +180,16 @@ func (w *world) advance(d time.Duration) {
 
 // round is one of each loop, first that for the shutdown times.
 func (w *world) round() bool { w.t.Helper(); w.renew(); return w.k.round(context.Background()) }
+
+// online is the check, with an Azure that knows all power states.
+func (w *world) online() (found, error) {
+	for _, m := range w.k.first.Machines {
+		if w.power[m.AzureID] == "" {
+			w.power[m.AzureID] = "running"
+		}
+	}
+	return w.k.online(context.Background())
+}
 
 // renew is a round for the shutdown times.
 func (w *world) renew() { w.share(); w.k.times.round(context.Background()) }
@@ -249,6 +267,18 @@ func (w *world) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			return
 		}
 		reply(map[string]any{"jsonrpc": "2.0", "id": 1, "result": map[string]any{"isError": false, "structuredContent": w.holds}})
+		return
+	case r.URL.Path == "/ping/FAKE-ID":
+		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "" || len(body) != 0 {
+			w.t.Errorf("a ping by %s, signed in: %t, %d bytes", r.Method, r.Header.Get("Authorization") != "", len(body))
+		}
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.pings++
+		if status := w.fail[what]; status != 0 {
+			rw.Header().Set("Location", testutil.FakeURL(r)+"/elsewhere")
+			rw.WriteHeader(status)
+		}
 		return
 	case strings.HasPrefix(r.URL.Path, "/subscriptions/"):
 		want(fakeAzure)
@@ -471,4 +501,16 @@ func (w *world) checkJWT(jwt string) {
 	if json.Unmarshal(raw, &claims) != nil || claims.Iss != "123" || claims.Exp-claims.Iat > 600 || claims.Iat >= w.now.Unix() {
 		w.t.Errorf("claims %s", raw)
 	}
+}
+
+// toFake sends what is meant for another host to the fake.
+type toFake struct {
+	to  *url.URL
+	via http.RoundTripper
+}
+
+func (f toFake) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.URL.Scheme, r.URL.Host, r.URL.Path = f.to.Scheme, f.to.Host, f.to.Path+r.URL.Path
+	return f.via.RoundTrip(r)
 }

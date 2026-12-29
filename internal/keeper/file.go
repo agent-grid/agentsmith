@@ -59,6 +59,9 @@ type Connection struct {
 	Server ServerAccess  `json:"server"`
 	GitHub GitHubAccess  `json:"github"`
 	Azure  AzureIdentity `json:"azure"`
+	// AlarmFile holds the address of a watcher outside, told after each good
+	// round (alarm.go).
+	AlarmFile string `json:"alarm_url_file"`
 }
 
 type ServerAccess struct {
@@ -126,50 +129,69 @@ var checkPath = func(path string) error {
 
 // Load reads the list. After an error it is empty, and nothing may be touched.
 func Load(path string) (File, error) {
-	if _, err := os.Lstat(path); err != nil {
-		return File{}, err
-	}
-	if err := checkPath(path); err != nil {
-		// The reason names a way out that is only the agent's.
-		reason, _, _ := strings.Cut(err.Error(), ";")
-		return File{}, fmt.Errorf("the list and every folder above it must belong to root and be writable by nobody else: %s", reason)
-	}
-	// Only root can have put it there. A pipe would still hang the open.
-	if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
-		return File{}, errors.New("the list is not a regular file")
-	}
-	f, err := os.Open(path)
+	raw, err := readList(path)
 	if err != nil {
 		return File{}, err
-	}
-	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, maxFileSize+1))
-	if err != nil {
-		return File{}, err
-	}
-	if len(raw) > maxFileSize {
-		return File{}, errors.New("the list is too big")
 	}
 	return parse(raw)
 }
 
+// readList reads a list that only root can have written.
+func readList(path string) ([]byte, error) {
+	if _, err := os.Lstat(path); err != nil {
+		return nil, err
+	}
+	if err := checkPath(path); err != nil {
+		// The reason names a way out that is only the agent's.
+		reason, _, _ := strings.Cut(err.Error(), ";")
+		return nil, fmt.Errorf("the list and every folder above it must belong to root and be writable by nobody else: %s", reason)
+	}
+	// Only root can have put it there. A pipe would still hang the open.
+	if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
+		return nil, errors.New("the list is not a regular file")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxFileSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > maxFileSize {
+		return nil, errors.New("the list is too big")
+	}
+	return raw, nil
+}
+
 func parse(raw []byte) (File, error) {
-	if err := plainKeys(json.NewDecoder(bytes.NewReader(raw)), keyRE.MatchString); err != nil {
-		return File{}, fmt.Errorf("the list is not valid: %w", err)
-	}
 	var f File
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.DisallowUnknownFields()
-	if err := d.Decode(&f); err != nil {
-		return File{}, fmt.Errorf("the list is not valid: %w", err)
+	err := strict(raw, &f)
+	if err == nil {
+		err = f.validate()
 	}
-	if _, err := d.Token(); !errors.Is(err, io.EOF) {
-		return File{}, errors.New("the list is not valid: something follows it")
-	}
-	if err := f.validate(); err != nil {
+	if err != nil {
 		return File{}, fmt.Errorf("the list is not valid: %w", err)
 	}
 	return f, nil
+}
+
+// strict decodes a list that has each key once, only known ones, and nothing
+// after it.
+func strict(raw []byte, dst any) error {
+	if err := plainKeys(json.NewDecoder(bytes.NewReader(raw)), keyRE.MatchString); err != nil {
+		return err
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if err := d.Decode(dst); err != nil {
+		return err
+	}
+	if _, err := d.Token(); !errors.Is(err, io.EOF) {
+		return errors.New("something follows it")
+	}
+	return nil
 }
 
 // plainKeys refuses a key that is there twice, in whatever case, or is not fine,
@@ -229,7 +251,7 @@ func (f File) validate() error {
 	}
 	for i, m := range f.Machines {
 		switch {
-		case !machineRE.MatchString(m.ID):
+		case !machineRE.MatchString(m.ID), strings.EqualFold(m.ID, "none"): // the check says "none"
 			return fmt.Errorf("machine %d has no valid machine_id", i+1)
 		case twice("machine", m.ID):
 			return fmt.Errorf("machine %s is there twice", m.ID)
@@ -280,6 +302,8 @@ func (c Connection) validate() error {
 	switch {
 	case strings.ContainsRune(c.Server.URL, utf8.RuneError):
 		return errors.New("server.url is not valid")
+	case !fullPath(c.AlarmFile):
+		return errors.New("alarm_url_file is not a full path")
 	case !fullPath(c.Server.TokenFile):
 		return errors.New("server.token_file is not a full path")
 	case !appRE.MatchString(c.GitHub.AppID):
@@ -288,9 +312,15 @@ func (c Connection) validate() error {
 		return errors.New("github.installation_id is not valid")
 	case !vaultKeyRE.MatchString(c.GitHub.VaultKeyID):
 		return errors.New("github.vault_key_id is not one version of a key in a vault")
-	case !uuidRE.MatchString(c.Azure.TenantID), !uuidRE.MatchString(c.Azure.ClientID):
+	}
+	return c.Azure.validate()
+}
+
+func (id AzureIdentity) validate() error {
+	switch {
+	case !uuidRE.MatchString(id.TenantID), !uuidRE.MatchString(id.ClientID):
 		return errors.New("azure.tenant_id or azure.client_id is not valid")
-	case !fullPath(c.Azure.CertFile), !fullPath(c.Azure.KeyFile):
+	case !fullPath(id.CertFile), !fullPath(id.KeyFile):
 		return errors.New("azure.cert_file or azure.key_file is not a full path")
 	}
 	return nil

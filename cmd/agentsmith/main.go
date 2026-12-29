@@ -35,6 +35,7 @@ Usage:
   agentsmith server mcp-operate on|off
   agentsmith server drain <machine> --until reboot|undrain [--wait] [--timeout 30m] | undrain <machine>
   agentsmith keeper run [--watch-only] | check [--online] [--json]   # holds the runners of listed machines before a stop
+  agentsmith keeper watch [--once]              # reads only: are listed Azure VMs on, and is their shutdown far enough away
   agentsmith join <server-url> [-] [--token-file F] [--json] [--re-enroll]   # token: stdin, file or AGENTSMITH_JOIN_TOKEN
   agentsmith join --check <server-url> [--allow-http]
   agentsmith mcp <dashboard-url> [--token-file F] [--allow-http]   # stdio bridge for an AI agent (read only)
@@ -42,7 +43,7 @@ Usage:
   agentsmith agent [run]
   agentsmith agent undrain                      # on the CI machine: back in service without the server
   agentsmith runner list [--json] | add [--json] | remove | observe | unobserve ROOT
-  agentsmith service install|uninstall|status server|agent
+  agentsmith service install|uninstall|status server|agent|keeper|watch
   agentsmith status [--json]
   agentsmith doctor [--json]
   agentsmith upgrade [--server URL [--allow-http]] [--check] [--allow-downgrade] [--sha256 HEX] | upgrade --rollback
@@ -57,7 +58,7 @@ stdin or by file.
 
 func usageFor(goos string) string {
 	if goos == "windows" {
-		u := strings.Replace(usage, "agentsmith service install|uninstall|status server|agent",
+		u := strings.Replace(usage, "agentsmith service install|uninstall|status server|agent|keeper|watch",
 			"agentsmith service install|enroll|uninstall|status agent", 1)
 		return strings.Replace(u, "agentsmith join <server-url> [-] [--token-file F] [--json] [--re-enroll]   # token: stdin, file or AGENTSMITH_JOIN_TOKEN",
 			"agentsmith join <server-url> (- | --join-token-file F) [--allow-http]   # elevated: runs service enroll agent", 1)

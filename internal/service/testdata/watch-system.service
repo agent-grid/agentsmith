@@ -1,0 +1,16 @@
+[Unit]
+Description=Agent Smith watch
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=watch
+ExecStart=:"/opt/Agent Smith & Tools/agentsmith" "keeper" "watch"
+Environment="HOME=/home/watch"
+Restart=always
+RestartSec=5s
+KillMode=process
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
