@@ -63,10 +63,20 @@ func (s *Server) mcpHoldsTool() mcp.Tool {
 			"For the program that changes those labels; AgentSmith only reads them. The list is whole or the tool fails: a failure says nothing about any hold.",
 		InputSchema: mcp.Obj(nil), OutputSchema: mcp.ScalerHoldsSchema,
 		Call: func(ctx context.Context, _ json.RawMessage) (any, int, error) {
-			at := s.Now()
-			holds, err := s.Store.ScalerHolds(ctx)
-			if err != nil {
-				return nil, 0, err
+			var at time.Time
+			var holds []store.ScalerHold
+			// A phase that began since at makes the answer older than what it says, and
+			// the keeper takes no such answer. So it is read again. After the clock was
+			// set back that doesn't help, and the keeper is right to wait.
+			for range 3 {
+				var err error
+				at = s.Now()
+				if holds, err = s.Store.ScalerHolds(ctx); err != nil {
+					return nil, 0, err
+				}
+				if !slices.ContainsFunc(holds, func(h store.ScalerHold) bool { return h.PhaseAt.After(at) }) {
+					break
+				}
 			}
 			out := &mcp.ScalerHolds{AsOf: mcp.Time(at), Complete: true, HoldLabel: scaler.StopHoldLabel, Holds: []mcp.ScalerHold{}}
 			if decided := s.scaler.decided.Load(); decided != 0 {

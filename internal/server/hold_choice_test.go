@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/mcp"
 	"github.com/agent-grid/agentsmith/internal/scaler"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
@@ -197,5 +198,39 @@ func TestStartNeedsAClosedHold(t *testing.T) {
 	h.wantSent("start 1")
 	if _, phase, _ := h.hold(); phase != store.HoldClosed {
 		t.Errorf("the hold is %s", phase)
+	}
+}
+
+// A hold that is asked for while the list is read is not dated after the answer:
+// the keeper would refuse it. One from before the clock was set back stays so.
+func TestHoldsAreNotAheadOfTheirAnswer(t *testing.T) {
+	l := newLiveFixture(t)
+	start, calls := l.e.now(), 0
+	ask := func(i int, at time.Time) {
+		if _, err := l.e.st.AskHold(t.Context(), l.id[i], l.roster(i), at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l.e.srv.Now = func() time.Time {
+		if calls++; calls == 1 {
+			defer ask(0, start.Add(time.Second))
+			return start
+		}
+		return start.Add(2 * time.Second)
+	}
+	list := func() *mcp.ScalerHolds {
+		t.Helper()
+		out, _, err := l.e.srv.mcpHoldsTool().Call(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out.(*mcp.ScalerHolds)
+	}
+	if got := list(); len(got.Holds) != 1 || got.AsOf != mcp.Time(start.Add(2*time.Second)) {
+		t.Errorf("as of %v: %+v", got.AsOf, got.Holds)
+	}
+	ask(1, start.Add(time.Hour))
+	if got := list(); len(got.Holds) != 2 || got.AsOf != mcp.Time(start.Add(2*time.Second)) || got.Holds[1].Since != mcp.Time(start.Add(time.Hour)) {
+		t.Errorf("with the clock set back, as of %v: %+v", got.AsOf, got.Holds)
 	}
 }
