@@ -297,3 +297,38 @@ console.log("hidden " + hidden + ", restored " + !!byKey(s, "warnings:dismiss:a"
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestExclusionNoticeDismissal(t *testing.T) {
+	got := runJS(t, cardHarness+`
+const local = new Map();
+globalThis.localStorage = { getItem: k => local.get(k), setItem: (k, v) => local.set(k, v), removeItem: k => local.delete(k) };
+const ctx = { query: new URLSearchParams("window=24h"), params: {}, reload() {}, repaint() {}, setQuery() {} };
+const d = await ov.load(ctx);
+const a = { code:"hands_off_new", severity:"warning", machine_id:"m1", machine:"build-1", event_id:"a", since:"2026-01-02T00:00:00Z", text:"Check Settings." };
+const active = { ...a, code:"hands_off", event_id:"active-a" };
+const end = { ...active, event_id:"a" };
+const key = "warnings:dismiss:scaler:";
+function show(alerts) {
+  ctx.main = new Node("main");
+  d.ov.scaler_alerts = alerts;
+  ov.view(ctx, d);
+  const buttons = [];
+  let settings = false;
+  walk(ctx.main, n => {
+    const id = n.attrs?.["data-key"];
+    if (id?.startsWith(key)) buttons.push(n);
+    if (n.attrs?.href === "#/settings") settings = true;
+  });
+  console.log(buttons.map(b=>b.attrs["data-key"].slice(key.length)).sort().join(",") + (settings ? " link" : ""));
+  return buttons[0];
+}
+show([a]).listeners.click[0]();
+show([a,active]).listeners.click[0]();
+show([a,active,end]);
+show([a,active,end,{...a,event_id:"b"},{...active,event_id:"active-b"}]);
+process.exit(0);`)
+	want := "hands_off_new:m1:a link\nhands_off:m1:active-a\nhands_off:m1:a\nhands_off:m1:a,hands_off:m1:active-b,hands_off_new:m1:b link"
+	if got != want {
+		t.Errorf("notice identity or settings link: %q", got)
+	}
+}

@@ -130,7 +130,7 @@ var openJobsSchema = Obj(map[string]Schema{
 	"age_s":         Int("How long ago read_at was, in seconds."),
 	"read_stale": Bool("That read is more than 90 seconds old, or there is none: do not act on the waiting or running jobs (start, stop or drain anything) until a newer read. " +
 		"stale can be false meanwhile: it only says that the next sync is not overdue."),
-	"runs_unread":  Int("Open runs whose jobs are not read at the run's current state: jobs may wait that are not listed here. Do not stop or drain a machine because nothing waits for it. Absent at 0."),
+	"runs_unread":  Int("Open runs whose jobs are not read at the run's current state, or that GitHub has not created jobs for yet (for up to 10 minutes): jobs may wait that are not listed here. Do not stop or drain a machine because nothing waits for it. Absent at 0."),
 	"list_capped":  Bool("The list of open runs of a watched repository is not known in full: as runs_unread, but how many is not known. Absent when false."),
 	"never_synced": Bool("No full GitHub sync has succeeded yet with this credential: the waiting jobs are not known. Absent when false."),
 	"queue_pause_reason": Enum("Present only while the fast read between syncs is paused: why. github_reserve: GitHub's remaining count is low; budget: its own hourly cap; github_retry: GitHub asked to wait. Syncs go on and move read_at, but only the fast read gets the lists of open runs in full, so list_capped is then often true.",
@@ -525,6 +525,7 @@ type MachineRow struct {
 	Agent             AgentState  `json:"agent"`
 	Drain             *DrainState `json:"drain,omitempty"`
 	Stopped           *StopMark   `json:"stopped,omitempty"`
+	Idle              Idle        `json:"idle"`
 }
 
 // StopMark: an offline machine marked as stopped on purpose.
@@ -606,6 +607,7 @@ type RunnerView struct {
 	GitHubScope      string   `json:"github_scope,omitempty"`
 	LabelsUnknown    string   `json:"labels_unknown,omitempty"`
 	ProvenLabels     []string `json:"proven_labels,omitempty"`
+	Idle             Idle     `json:"idle"`
 }
 
 // JobRow is one job, compact.
@@ -903,7 +905,8 @@ var MachineRowSchema = Obj(map[string]Schema{
 	"drain": Obj(map[string]Schema{"state": Str(""), "until": Str("")}, "state", "until"),
 	"stopped": Obj(map[string]Schema{"at": timeS("When it was marked."), "by": Enum("", "user", "runners", "scaler")},
 		"at", "by").With("description", "Offline and marked as stopped on purpose: no outage, so it has no machine_offline item and is counted in stopped, not offline."),
-}, "id", "name", "os", "arch", "status", "runners", "agent")
+	"idle": machineIdleSchema,
+}, "id", "name", "os", "arch", "status", "runners", "agent", "idle")
 
 // MachineListSchema is list_machines's outputSchema.
 var MachineListSchema = Obj(map[string]Schema{
@@ -968,7 +971,8 @@ var MachineDetailSchema = Obj(map[string]Schema{
 		"github_scope":       Untrusted("The org GitHub has it registered to, set only when that is not scope: it is matched as an org runner."),
 		"labels_unknown":     Enum(unknownReasonText+" Absent when they are known.", UnknownReasons...),
 		"proven_labels":      Arr(Untrusted(""), "With labels_unknown: labels of the jobs it ran in the last 30 days."),
-	}, "root_hash", "managed", "listener", "busy"), ""),
+		"idle":               runnerIdleSchema,
+	}, "root_hash", "managed", "listener", "busy", "idle"), ""),
 	"recent_jobs":   Arr(JobRowSchema, "The machine's last 5 jobs."),
 	"runners_total": Int("Every runner on the machine; runners is one page of them."),
 	"next_cursor":   Str("More runners: call get_machine again with this cursor."),

@@ -55,6 +55,7 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 		return nil, err
 	}
 	messages = slices.DeleteFunc(messages, func(a api.ScalerAlert) bool { return a.Severity == mcp.SeverityInfo })
+	messages = append(messages, s.exclusionAlerts(ctx, now, false)...)
 	owner, readErr := s.Store.HandsOff(ctx)
 	if readErr == nil && owner.Version == 0 {
 		return messages, nil
@@ -535,6 +536,10 @@ func (s *Server) attentionScaler(ctx context.Context, now time.Time, fresh func(
 	}
 	fresh(mcp.KindScaler, &now)
 	for _, a := range alerts {
+		// MCP has no dismissal. Keep the read-failure warning (no date).
+		if a.Code == newExclusion && a.Since != nil && !a.Since.After(now.Add(-24*time.Hour)) {
+			continue
+		}
 		it := mcp.AttentionItem{ID: strings.TrimSuffix(mcp.KindScaler+":"+a.Code+":"+a.MachineID, ":"), Kind: mcp.KindScaler, Severity: a.Severity, Since: mcp.TimePtr(a.Since),
 			Summary: mcp.Clean(a.Text), Evidence: mcp.Evidence{ScalerCode: a.Code}, Next: mcp.Next{Tool: "fleet_summary", Args: map[string]string{}}}
 		if a.MachineID != "" {

@@ -257,6 +257,7 @@ func newQueueEnv(t *testing.T, repos ...string) *queueEnv {
 	fake := testutil.NewServer(t, e.hub)
 	t.Cleanup(fake.Close)
 	e.s.jobs.githubBase = fake.URL
+	e.s.jobs.wait = func(context.Context, time.Duration) {}
 	if err := e.s.Store.PutSetting(t.Context(), store.SettingWatchedRepos, repos); err != nil {
 		t.Fatal(err)
 	}

@@ -411,6 +411,10 @@ func TestExclusionEnrolledRestore(t *testing.T) {
 	if err != nil || got.Version != 3 || len(got.Status) != 2 {
 		t.Fatal("reopen", err)
 	}
+	notices, err := s.ExclusionNotices(ctx, now.Add(-time.Hour))
+	if err != nil || len(notices) != 3 || !notices[0].Repair || !notices[1].Repair || notices[0].MachineID == notices[1].MachineID || !notices[2].Ended {
+		t.Fatal("reconciliation must notify for both recovered pairs and retain the earlier notice", err)
+	}
 	for i, m := range got.Status {
 		if !m.HandsOff || got.Machines[i].ShutdownProtected || m.Reason != "verify_inventory" || m.State != "blocked" || m.TokenRequired || m.ExclusionID == "" || m.ExclusionID == old.ExclusionID || m.ExclusionID != recovered.Status[i].ExclusionID {
 			t.Fatal("lost recovery protection", m)

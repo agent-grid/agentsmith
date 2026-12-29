@@ -61,13 +61,34 @@ func (s *Store) SaveRunnerGroups(ctx context.Context, owner string, snapshot Run
 		}
 		groups = string(raw)
 	}
-	_, err = s.DB.ExecContext(ctx, `INSERT INTO github_runner_groups (owner, attempt_at_ns, credential, watched_json, last_ok, groups_json)
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, `INSERT INTO github_runner_groups (owner, attempt_at_ns, credential, watched_json, last_ok, groups_json)
 		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(owner) DO UPDATE SET
 		attempt_at_ns=excluded.attempt_at_ns, credential=excluded.credential, watched_json=excluded.watched_json,
 		last_ok=excluded.last_ok, groups_json=COALESCE(excluded.groups_json, github_runner_groups.groups_json)
 		WHERE excluded.attempt_at_ns >= github_runner_groups.attempt_at_ns`,
 		owner, snapshot.AttemptAt.UnixNano(), snapshot.Credential, string(watched), snapshot.LastOK, groups)
-	return err
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n > 0 && snapshot.LastOK {
+		var listed []GitHubRunnerRow
+		for _, g := range snapshot.Groups {
+			for id := range g.Members {
+				listed = append(listed, GitHubRunnerRow{ID: id, Name: g.Names[id]})
+			}
+		}
+		if err := listRead(ctx, tx, owner, snapshot.AttemptAt, listed); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) RunnerGroupSnapshots(ctx context.Context, owners []string) (map[string]RunnerGroupSnapshot, error) {

@@ -70,6 +70,8 @@ func (s *Server) handsOffAlerts(ctx context.Context, set api.ScalerSettings, p s
 			out = append(out, a)
 			continue
 		case r.HandsOff:
+			// An emergency release of this very exclusion uses the bare id.
+			a.EventID = "active-" + p.ActiveIDs[m.MachineID]
 			since := store.Time(p.Since[m.MachineID])
 			age := max(0, s.Now().Sub(since))
 			a.Since = &since

@@ -94,6 +94,11 @@ func queueJobReads(perRead int) int { return max(4, perRead/3) }
 // that is no longer one run's trouble.
 const queueFailedRuns = 3
 
+// queueJobsWait is how long a read waits before it asks once more for the jobs
+// of runs that GitHub lists without them. Half of them have jobs after 1 s, and
+// nine in ten after 5 s; the starts of this read wait too.
+const queueJobsWait = 3 * time.Second
+
 // queueOverdue is how long an open run may go without a read before it comes
 // ahead of the runs that wait.
 const queueOverdue = 10 * time.Minute
@@ -429,6 +434,7 @@ func (c *queueCycle) run(repos []string) bool {
 	failed := map[int64]bool{}
 	defer func() { jobs.queueFailed = failed }()
 	inRow, read := 0, 0
+	var early []openRun // their jobs are still to come
 	for len(open) > 0 && c.more() {
 		group := open[:c.fits(open)]
 		open = open[len(group):]
@@ -464,13 +470,62 @@ func (c *queueCycle) run(repos []string) bool {
 			if err == nil && a.ended {
 				c.finished = append(c.finished, openRun{repo: o.repo, run: run, listed: true})
 			} else if err == nil {
-				err = st.SavePollJobs(c.ctx, o.repo, run, a.jobs, c.now)
+				var toCome bool
+				if toCome, err = st.SaveOpenRunJobs(c.ctx, o.repo, run, a.jobs, c.now); toCome {
+					early = append(early, openRun{repo: o.repo, run: run, listed: true})
+				}
 			}
 			if err != nil {
 				return c.fail(o.repo, "read workflow jobs", err)
 			}
 			inRow, read = 0, read+1
 		}
+	}
+	return c.readEarly(early)
+}
+
+// readEarly asks once more for the jobs of runs that GitHub listed without them,
+// once for each attempt: a run that is stuck costs no wait at every read. One that still has none is unread, which holds every stop, until a later
+// read. The read of the queue stands whatever comes of this: false only when the
+// jobs can't be stored.
+func (c *queueCycle) readEarly(runs []openRun) bool {
+	jobs, asked, still := c.server.jobs, map[int64]int{}, len(runs)
+	var left []openRun
+	for _, o := range runs {
+		if attempt, ok := jobs.queueEarly[o.run.ID]; ok && attempt == o.run.Attempt {
+			asked[o.run.ID] = attempt
+		} else {
+			left = append(left, o)
+		}
+	}
+	jobs.queueEarly = asked
+	if len(left) > 0 && c.more() && c.server.Now().Add(queueJobsWait).Before(c.until) {
+		jobs.wait(c.req, queueJobsWait)
+	} else {
+		left = nil
+	}
+	for len(left) > 0 && c.more() {
+		group := left[:c.fits(left)]
+		left = left[len(group):]
+		for i, a := range c.fetch(group) {
+			if refusesAll(a.err) {
+				left = nil
+			}
+			if a.err != nil {
+				continue
+			}
+			asked[a.run.ID] = a.run.Attempt
+			toCome, err := c.server.Store.SaveOpenRunJobs(c.ctx, group[i].repo, a.run, a.jobs, c.now)
+			if err != nil {
+				return c.fail(group[i].repo, "store workflow jobs", err)
+			}
+			if !toCome {
+				still--
+			}
+		}
+	}
+	if len(runs) > 0 {
+		c.server.Log.Info("GitHub listed open runs without jobs", "runs", len(runs), "still_without", still)
 	}
 	return true
 }

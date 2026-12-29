@@ -70,7 +70,7 @@ func (s *Server) mcpFleetTools() []mcp.Tool {
 			Access:      mcp.ReadTool,
 			Name:        "list_machines",
 			Title:       "List machines",
-			Description: "One compact row per machine: status, runners, latest CPU, memory and disk, 24 h utilization, agent version and drain.",
+			Description: "One compact row per machine: status, runners, latest CPU, memory and disk, 24 h utilization, agent version, drain and since when it is idle. " + mcp.IdleText,
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
 				"status": mcp.Enum("Only machines in this state.", "online", "busy", "offline", "draining"),
 				"os":     mcp.Enum("Only this OS.", "darwin", "linux", "windows"),
@@ -85,7 +85,7 @@ func (s *Server) mcpFleetTools() []mcp.Tool {
 			Name:   "get_machine",
 			Title:  "Get machine",
 			Description: "One machine: its row, host facts, a bucketed series of CPU, memory, disk, load and busy runners, " +
-				"its runners and its last 5 jobs. Name it by id or exact display name.",
+				"its runners and its last 5 jobs. Name it by id or exact display name. " + mcp.IdleText,
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
 				"machine": mcp.Str("Machine id (m_…) or exact display name, case-insensitive.").With("maxLength", 256),
 				"window":  mcp.WindowArg("24h", "1h", "24h", "7d"),
@@ -430,6 +430,7 @@ type mcpMachine struct {
 	m       api.Machine
 	runners []api.Runner
 	row     mcp.MachineRow
+	idle    map[[2]string]mcp.Idle // of each runner, by machine id and root hash
 }
 
 // mcpMachines builds every machine that is not revoked, by name.
@@ -447,6 +448,10 @@ func (s *Server) mcpMachines(ctx context.Context) ([]mcpMachine, error) {
 	if err != nil {
 		return nil, err
 	}
+	idle, runnerIdle, err := s.idleTimes(ctx, rows, now)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]mcpMachine, 0, len(rows))
 	for _, r := range rows {
 		m, err := s.buildMachine(ctx, r, counts[r.ID], now)
@@ -458,7 +463,9 @@ func (s *Server) mcpMachines(ctx context.Context) ([]mcpMachine, error) {
 			return nil, err
 		}
 		m.RunnerOrders = runnerOrders(r, facts[r.ID], "", "")
-		out = append(out, mcpMachine{m: m, runners: runners, row: machineRow(m, runners)})
+		one := mcpMachine{m: m, runners: runners, row: machineRow(m, runners), idle: runnerIdle}
+		one.row.Idle = idle[r.ID]
+		out = append(out, one)
 	}
 	return out, nil
 }
@@ -676,11 +683,15 @@ func (s *Server) toolGetMachine(ctx context.Context, raw json.RawMessage) (any, 
 	// The runner list is paged: cursor gives the runner offset, and a page
 	// over 64 KiB is cut short with next_cursor (MachineDetail.Cut).
 	for _, r := range m.runners[out.RunnerStart:] {
+		idle, ok := m.idle[[2]string{m.m.ID, r.RootHash}]
+		if !ok { // it joined between two reads
+			idle.Unknown = mcp.IdleNotProven
+		}
 		out.Runners = append(out.Runners, mcp.RunnerView{
 			Name: mcp.Clean(r.Name), RootHash: r.RootHash, Managed: r.Managed, Listener: r.Listener, Busy: r.Busy,
 			Failing: r.Failing, StoppedOnPurpose: r.StoppedOnPurpose(), Labels: cleanLabels(append(slices.Clone(r.Labels), r.GitHubLabels...)),
 			GitHubStatus: mcp.Clean(r.GitHubStatus), Scope: mcp.Clean(r.Scope), GitHubScope: mcp.Clean(r.GitHubScope),
-			LabelsUnknown: r.LabelsUnknown, ProvenLabels: cleanLabels(r.ProvenLabels),
+			LabelsUnknown: r.LabelsUnknown, ProvenLabels: cleanLabels(r.ProvenLabels), Idle: idle,
 		})
 	}
 	for _, j := range jobs {

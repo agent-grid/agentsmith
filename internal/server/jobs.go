@@ -27,15 +27,22 @@ type jobsState struct {
 	// last one: they go last. Only pollLoop's goroutine uses them.
 	queueNext    string
 	queueFailed  map[int64]bool
+	queueEarly   map[int64]int // the attempt of each run without jobs that was asked for again (readEarly; poll loop only)
 	budgetMu     sync.Mutex
-	groupsTried  map[string]time.Time // by owner: a read of its runner groups that brought no answer (poll loop only)
-	requestLimit int                  // tests only: overrides hourlyLimit when set
+	wait         func(context.Context, time.Duration) // before a queue read asks again for jobs that are still to come
+	groupsTried  map[string]time.Time                 // by owner: a read of its runner groups that brought no answer (poll loop only)
+	requestLimit int                                  // tests only: overrides hourlyLimit when set
 	// etags caches conditional GitHub reads across cycles (SPEC.md §3.1).
 	etags *github.ETagCache
 }
 
 func (s *Server) initJobs() error {
-	s.jobs = &jobsState{wake: make(chan struct{}, 1), etags: github.NewETagCache(etagCacheBytes)}
+	s.jobs = &jobsState{wake: make(chan struct{}, 1), etags: github.NewETagCache(etagCacheBytes), wait: func(ctx context.Context, d time.Duration) {
+		select {
+		case <-ctx.Done():
+		case <-time.After(d):
+		}
+	}}
 	s.mux.HandleFunc("GET /api/ui/jobs", s.requireSession(s.listJobs))
 	s.mux.HandleFunc("GET /api/ui/jobs/{id}", s.requireSession(s.jobDetail))
 	s.mux.HandleFunc("GET /api/ui/job-usage", s.requireSession(s.jobUsage))

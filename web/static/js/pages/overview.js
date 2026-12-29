@@ -176,6 +176,7 @@ const SCALER_WORDS = {
   start_slow: 'was started, a runner is still missing',
   start_unresolved: 'start unresolved · check Azure',
   hands_off_wait: 'job waiting · matching machine excluded',
+  hands_off_new: 'new hands-off exclusion',
   hands_off: 'check the owner’s machine inventory',
   stop_slow: 'is stopping for long',
   stop_late: 'is not stopped, though due',
@@ -263,7 +264,9 @@ function attentionItems(d, machines, details, ls) {
   // Start and stop of machines (SPEC.md §3.10): the server's list, as in MCP.
   for (const a of d.scaler_alerts || []) {
     const m = byId.get(a.machine_id);
-    // A dismissed inventory warning must never cover another release.
+    // The public id separates repeated exclusions and their releases.
+    const notice = a.code === 'hands_off_new';
+    const words = notice && !a.event_id ? 'Cannot read recent hands-off exclusions' : SCALER_WORDS[a.code];
     const detail = a.code === 'hands_off_wait' ? a.requires : a.event_id;
     items.push({
       key: `scaler:${a.code}:${a.machine_id || ''}${detail ? ':' + detail : ''}`,
@@ -272,10 +275,11 @@ function attentionItems(d, machines, details, ls) {
         // when only the text changes: it holds times.
         : a.code.startsWith('guard_') ? JSON.stringify([a.severity, (a.machines || []).map(x => x.id).sort(), a.since]) : undefined,
       kind: a.severity === 'critical' ? 'fail' : 'warn',
-      what: [m ? osIcon(m.host && m.host.os) : null, a.machine ? h('strong', null, a.machine) : a.code.startsWith('guard_') ? 'Several machines' : null, a.machine || a.code.startsWith('guard_') ? ' ' : null, SCALER_WORDS[a.code] || 'Start and stop needs a look'],
+      what: [m ? osIcon(m.host && m.host.os) : null, a.machine ? h('strong', null, a.machine) : a.code.startsWith('guard_') ? 'Several machines' : null, a.machine || a.code.startsWith('guard_') ? ' ' : null, words || 'Start and stop needs a look'],
       meta: a.since ? `${fmtDur(elapsed(a.since))} ago` : null,
       info: a.text,
-      action: a.machine_id ? viewMachine(a.machine_id) : null,
+      action: notice ? { label: 'Settings', href: '#/settings', small: true }
+        : a.machine_id ? viewMachine(a.machine_id) : null,
     });
   }
   // One line for agent versions: behind this server, or refused.
