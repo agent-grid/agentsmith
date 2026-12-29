@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/mcpbridge"
@@ -99,11 +100,13 @@ var (
 	nameRE    = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 	appRE     = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 	uuidRE    = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
+	keyRE     = regexp.MustCompile(`^[a-z0-9_]+$`)
 	scopeRE   = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
 )
 
+// validLabel also refuses U+FFFD: the decoder puts it in place of broken text.
 func validLabel(s string) bool {
-	return s != "" && len(s) <= 100 && !strings.ContainsFunc(s, func(r rune) bool { return r <= ' ' || r == ',' || r == 0x7f })
+	return s != "" && !strings.ContainsRune(s, utf8.RuneError) && len(s) <= 100 && !strings.ContainsFunc(s, func(r rune) bool { return r <= ' ' || r == ',' || r == 0x7f })
 }
 
 // checkPath is the root rule: the file and every folder on its path belong to
@@ -160,8 +163,9 @@ func parse(raw []byte) (File, error) {
 	return f, nil
 }
 
-// plainKeys refuses a key that is there twice or not in lower case, anywhere in
-// the next value: encoding/json would take the last one without a word.
+// plainKeys refuses a key that is there twice or has other characters than ours,
+// anywhere in the next value. encoding/json would take the last one without a
+// word, and takes K, k and the Kelvin sign for the same letter.
 func plainKeys(d *json.Decoder) error {
 	t, err := d.Token()
 	if err != nil {
@@ -179,8 +183,8 @@ func plainKeys(d *json.Decoder) error {
 				return err
 			}
 			key, _ := t.(string)
-			if seen[key] || key != strings.ToLower(key) {
-				return fmt.Errorf("the key %q is there twice or not in lower case", key)
+			if seen[key] || !keyRE.MatchString(key) {
+				return fmt.Errorf("the key %q is there twice or not one of ours", key)
 			}
 			seen[key] = true
 		}
@@ -237,7 +241,7 @@ func (f File) validate() error {
 				return fmt.Errorf("machine %s: the scope of runner %d is not an organization", m.ID, r.GitHubID)
 			case !strings.EqualFold(r.Scope, f.org()):
 				return fmt.Errorf("machine %s: runner %d is of another organization than the first one", m.ID, r.GitHubID)
-			case twice("id", fmt.Sprint(r.GitHubID)), twice("runner", r.Scope+"/"+r.Name):
+			case twice("id", fmt.Sprint(r.Scope, "/", r.GitHubID)), twice("runner", r.Scope+"/"+r.Name):
 				return fmt.Errorf("machine %s: runner %d is there twice", m.ID, r.GitHubID)
 			case len(r.Labels) == 0:
 				return fmt.Errorf("machine %s: runner %d has no labels", m.ID, r.GitHubID)

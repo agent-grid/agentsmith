@@ -98,6 +98,7 @@ func (k *keeper) round(ctx context.Context) bool {
 	} else {
 		in.Seen = seenBy(f, all)
 		if strays := heldElsewhere(f, all); len(strays) > 0 {
+			in.Strays = len(strays)
 			k.log.Warn("held runners that are not in the list", "github_ids", strays)
 			reports = append(reports, Report{"", StillHeld})
 		}
