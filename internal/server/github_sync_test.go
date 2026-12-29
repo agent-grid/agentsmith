@@ -72,17 +72,23 @@ func TestGitHubSyncStatus(t *testing.T) {
 
 // Start a real poll loop. Park an ordinary cycle, queue Retry, then park
 // the retry too. Neither a new tab nor the request ending starts a second
-// poller. The second listing proves we actually retried the watched repo.
+// poller. The second listing proves we actually retried the watched repo. The
+// fast read within the first cycle (#890) is not parked.
 func TestGitHubSyncRetry(t *testing.T) {
 	e := newTestEnv(t)
 	e.login()
 	e.freeze()
-	var listings atomic.Int32
+	var listings, fast atomic.Int32
 	started := make(chan int32, 4)
 	release := make(chan struct{})
 	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/acme/web/actions/runs":
+			// Once in each fast read.
+			if status := r.URL.Query().Get("status"); status == "queued" || status == "in_progress" && fast.Add(1) == 1 {
+				fmt.Fprint(w, `{"workflow_runs":[],"total_count":0}`)
+				return
+			}
 			started <- listings.Add(1)
 			select {
 			case <-release:
@@ -186,7 +192,7 @@ func TestGitHubSyncRetryWakesSleepingLoop(t *testing.T) {
 	e := newTestEnv(t)
 	e.login()
 	e.freeze()
-	listed := make(chan struct{}, 4)
+	listed := make(chan struct{}, 16)
 	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/repos/acme/web/actions/runs" {
 			listed <- struct{}{}
@@ -216,6 +222,9 @@ func TestGitHubSyncRetryWakesSleepingLoop(t *testing.T) {
 			t.Fatal("first cycle never finished")
 		}
 		time.Sleep(time.Millisecond)
+	}
+	for len(listed) > 0 {
+		<-listed // of the fast read within the first cycle (#890)
 	}
 	// On a slow machine the first cycle may still be finishing here, and
 	// the retry is then queued behind it. Either way only Retry can cause

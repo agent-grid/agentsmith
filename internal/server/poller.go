@@ -56,7 +56,10 @@ const goneAfterNotFound = 4
 func (s *Server) pollLoop(ctx context.Context) {
 	var nextFull, nextQueue time.Time // zero: due now
 	woken := true
+	// The first full sync makes a fast read: the lists of open runs are as old as
+	// the server was off, and only a fast read reads them.
 	s.jobs.queueStart = time.Now()
+	s.jobs.queueBy = s.jobs.queueStart
 	for ctx.Err() == nil {
 		start := time.Now()
 		switch {
@@ -66,7 +69,7 @@ func (s *Server) pollLoop(ctx context.Context) {
 			if err != nil && ctx.Err() == nil {
 				s.Log.Warn("could not run GitHub queue read")
 			}
-			nextQueue = queueDue(start, delay)
+			nextQueue = s.jobs.nextQueue(delay)
 		default:
 			delay, err := s.pollCycle(ctx)
 			if err != nil && ctx.Err() == nil {
@@ -74,7 +77,7 @@ func (s *Server) pollLoop(ctx context.Context) {
 			}
 			// From the last fast read, before this sync or within it: a full sync
 			// never puts one off.
-			nextFull, nextQueue = time.Now().Add(delay), queueDue(s.jobs.queueStart, s.queueInterval(ctx))
+			nextFull, nextQueue = time.Now().Add(delay), s.jobs.nextQueue(s.queueInterval(ctx))
 		}
 		if s.jobs.retry.wantsFull() {
 			woken = true // asked for while that read ran
@@ -161,7 +164,7 @@ func (p *pollCycle) roomForLists() bool { return p.share >= 0.5 }
 // request is not: the read may have been cut before that run.
 func (p *pollCycle) queueTurn() {
 	s := p.server
-	if s.jobs.queueStart.IsZero() || p.ctx.Err() != nil || time.Now().Before(queueDue(s.jobs.queueStart, p.queueInterval)) {
+	if s.jobs.queueStart.IsZero() || p.ctx.Err() != nil || time.Now().Before(s.jobs.nextQueue(p.queueInterval)) {
 		return
 	}
 	s.jobs.queueStart = time.Now()
