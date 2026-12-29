@@ -82,3 +82,52 @@ func TestMachineStopMark(t *testing.T) {
 		t.Error("hold labels:", got, err)
 	}
 }
+
+// A report ends the stop mark whatever the refusal beside it, and the refusal
+// only when it is from an earlier second.
+func TestHeartbeatEndsStopMarkBesideRefusal(t *testing.T) {
+	t.Parallel()
+	s, ctx := openTokens(t), context.Background()
+	if _, err := s.DB.ExecContext(ctx, `INSERT INTO machines (id, display_name, token_hash, created_at) VALUES ('m_1', 'build-1', 'h', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	const refused, kept = "0  protocol 90 100", "0   0 0"
+	for i, tc := range []struct {
+		stoppedAt int64
+		stoppedBy string
+		refusal   bool
+		at        int64
+		want      string
+	}{
+		{80, api.StoppedByScaler, true, 100, refused}, // the same second
+		{80, api.StoppedByScaler, true, 99, refused},
+		{80, api.StoppedByScaler, true, 101, kept},
+		{0, api.StoppedByUser, true, 100, refused}, // a user's removal
+		{0, "", true, 100, refused},
+		{0, "", true, 101, kept},
+		{80, api.StoppedByRunners, false, 100, kept},
+	} {
+		var reason string
+		var since, last any
+		if tc.refusal {
+			reason, since, last = "protocol", 90, 100
+		}
+		if _, err := s.DB.ExecContext(ctx, `UPDATE machines SET last_seen_at = NULL, heartbeat_received_ns = NULL, stopped_at = ?, stopped_by = ?,
+			rejected_reason = ?, rejected_since = ?, rejected_last_at = ? WHERE id = 'm_1'`, tc.stoppedAt, tc.stoppedBy, reason, since, last); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Unix(tc.at, 0)
+		s.Clock = func() time.Time { return at }
+		if _, err := s.ApplyHeartbeat(ctx, "m_1", at, api.Heartbeat{SentAt: at}); err != nil {
+			t.Fatal(i, err)
+		}
+		var got string
+		if err := s.DB.QueryRowContext(ctx, `SELECT stopped_at || ' ' || stopped_by || ' ' || rejected_reason || ' ' ||
+			ifnull(rejected_since, 0) || ' ' || ifnull(rejected_last_at, 0) FROM machines WHERE id = 'm_1'`).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != tc.want {
+			t.Errorf("case %d: %q, want %q", i, got, tc.want)
+		}
+	}
+}

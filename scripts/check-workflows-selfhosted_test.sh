@@ -204,7 +204,7 @@ linux_selector='{group: self-hosted-ci, labels: [general-ci, linux]}'
 old_selector='{group: agentsmith-ci, labels: [agentsmith-linux]}'
 light_selector='{group: agentsmith-ci, labels: [agentsmith-light]}'
 any_selector='{group: self-hosted-ci}'
-ci_jobs='race-server-first race-server-rest race-server-third race-server-fourth race-server-fifth race-server-sixth test policy ui'
+ci_jobs='race-server-first race-server-rest race-server-third race-server-fourth race-server-fifth race-server-sixth race-server-seventh race-server-eighth test policy ui'
 expect ok ci-jobs "jobs:
 $(for job in $ci_jobs; do echo "  $job: {runs-on: $linux_selector}"; done)" ci.yml
 for job in $ci_jobs; do

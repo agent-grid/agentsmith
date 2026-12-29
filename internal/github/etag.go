@@ -70,6 +70,7 @@ func (c *ETagCache) remove(key string) {
 }
 
 // Clone returns an independent cache with the same entries and eviction order.
+// Only tests use it, to start several servers from one synced state.
 func (c *ETagCache) Clone() *ETagCache {
 	c.mu.Lock()
 	defer c.mu.Unlock()
