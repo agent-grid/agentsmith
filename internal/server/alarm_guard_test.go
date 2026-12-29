@@ -14,7 +14,7 @@ func TestGuardAlertReachesAlarms(t *testing.T) {
 	w.run(30)
 	w.dead = true
 	w.run(60)
-	look, err := w.e.srv.attention(t.Context())
+	look, err := w.e.srv.attentionAll(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,8 +22,8 @@ func TestGuardAlertReachesAlarms(t *testing.T) {
 		if a.Code != "guard_ends" {
 			continue
 		}
-		x := alarmsSeen(look.Items)[alarmKey{event: alarmGuard}]
-		if x == nil || x.code != a.Code || x.rule.level != alarmAct || a.DueAt == nil || !x.due.Equal(*a.DueAt) || len(a.Machines) < 2 || !slices.Equal(x.machines, alertMachines(a)) {
+		x := alarmsSeen(look)[alarmKey{event: alarmGuard}]
+		if x == nil || x.code != a.Code || x.rule.level != alarmAct || a.DueAt == nil || !x.due.Equal(*a.DueAt) || len(a.Machines) < 2 || !slices.Equal(itemIDs(x.items), alertMachines(a)) {
 			t.Fatalf("seen %+v of %+v", x, a)
 		}
 		return

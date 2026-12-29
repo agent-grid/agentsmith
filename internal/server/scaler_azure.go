@@ -91,14 +91,27 @@ type sharedPower struct {
 
 // signIn takes the error of a call that p made.
 func (c *scalerState) signIn(p machinePower, err error) {
-	if err == nil || powerCode(err) != azureCredential {
+	worked := err == nil || powerCode(err) == ""
+	if !worked && powerCode(err) != azureCredential {
 		return
 	}
 	c.powerMu.Lock()
 	defer c.powerMu.Unlock()
-	if c.power == p { // else a newer one is there already
+	switch {
+	case c.power != p: // a newer one is there already
+	case worked:
+		c.answered = true
+	default:
 		c.power = nil
 	}
+}
+
+// azureAnswered: a call that the client in use made has worked, which proves its
+// sign-in.
+func (c *scalerState) azureAnswered() bool {
+	c.powerMu.Lock()
+	defer c.powerMu.Unlock()
+	return c.power != nil && c.answered
 }
 
 func (p *sharedPower) Read(ctx context.Context, vmID string) (azureVM, error) {
@@ -142,7 +155,7 @@ func (c *scalerState) renew(now time.Time) {
 	case fresh.CertStarts().After(now):
 		c.renewErr = errors.New("the new certificate is not valid before " + fresh.CertStarts().UTC().Format("2006-01-02 15:04") + " UTC")
 	default:
-		c.power = &sharedPower{fresh, c}
+		c.power, c.answered = &sharedPower{fresh, c}, false
 	}
 }
 
@@ -169,7 +182,7 @@ func (c *scalerState) azurePower(cfg api.ScalerAzure, now time.Time) (machinePow
 	if err != nil {
 		return nil, err
 	}
-	c.power, c.powerFor, c.renewErr = &sharedPower{p, c}, cfg, nil
+	c.power, c.powerFor, c.renewErr, c.answered = &sharedPower{p, c}, cfg, nil, false
 	return c.power, nil
 }
 

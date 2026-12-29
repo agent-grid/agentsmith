@@ -553,6 +553,12 @@ func (s *Server) guardAlerts(ctx context.Context, set api.ScalerSettings, now ti
 		id := m.MachineID
 		r := seen[id]
 		off := r.off(now)
+		// A shutdown time is good only by a read that this process made and that
+		// did not fail since.
+		blind := r.Fault != "" || r.Lost || r.Answer.Before(began)
+		if blind || r.Wrong != "" { // it may be told under another code
+			unjudged(ctx, "guard_missing", id)
+		}
 		if r.Fault == azureCredential {
 			v.signIn = true
 		}
@@ -674,6 +680,9 @@ func (s *Server) guardAlerts(ctx context.Context, set api.ScalerSettings, now ti
 			v.named[id], v.unread[id] = true, cause
 			continue
 		}
+		if blind && !(r.Aside && off) {
+			unjudged(ctx, alarmGuard, id)
+		}
 		if r.Aside {
 			continue
 		}
@@ -686,6 +695,7 @@ func (s *Server) guardAlerts(ctx context.Context, set api.ScalerSettings, now ti
 				wait = r.Asked
 			}
 		default: // Azure refuses the sign-in, which azure_sign_in says
+			unjudged(ctx, alarmGuard, id)
 			unknown++
 		}
 	}

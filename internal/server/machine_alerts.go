@@ -98,6 +98,16 @@ func memShort(memTotal uint64, samples []store.UtilSample, now time.Time) bool {
 	return false
 }
 
+// memJudged: a fresh sample says whether the machine is short of memory.
+func memJudged(memTotal uint64, samples []store.UtilSample, now time.Time) bool {
+	for i := len(samples) - 1; i >= 0 && now.Sub(store.Time(samples[i].T)) < attnOfflineAfter; i-- {
+		if e, known := memEvidenceAt(samples, i); known {
+			return e.stallPct != nil || e.level != nil || memTotal > 0
+		}
+	}
+	return false
+}
+
 // memPressureRun is the trailing run of samples under memory pressure: when it
 // began, the index of the sample it ends with, and whether it is sustained.
 // Unknown samples neither end nor extend it.
@@ -187,9 +197,22 @@ func (s *Server) computeMachineAlerts(ctx context.Context, now time.Time) (alert
 		}
 		// disk_full: the fullest disk of the latest reading, warn at 90%,
 		// critical at 95%.
-		if d, ok := fullestDisk(latest); !ok {
+		d, ok := fullestDisk(latest)
+		if !ok {
 			diskUnknown = append(diskUnknown, m.ID)
-		} else if fresh && d.pct >= attnDiskWarn {
+		} else if len(latest.Disks) == 0 && d.pct < attnDiskWarn {
+			// The agent gives no list while a disk doesn't answer. The one that was
+			// full may still be.
+			before, err := s.Store.LastDisks(ctx, m.ID)
+			if err != nil {
+				return nil, nil, err
+			}
+			b, had := fullestDisk(&api.Sample{Disks: before})
+			ok = !had || b.pct < attnDiskWarn
+		}
+		if !ok || !fresh {
+			unjudged(ctx, api.AlertDiskFull, m.ID)
+		} else if d.pct >= attnDiskWarn {
 			since := diskFullSince(samples)
 			if !d.home {
 				if since, err = s.Store.MountFullSince(ctx, m.ID, d.mount, attnDiskWarn, now.Add(-attnDiskSinceLookbck), now); err != nil {
@@ -202,6 +225,9 @@ func (s *Server) computeMachineAlerts(ctx context.Context, now time.Time) (alert
 				a.Severity = "critical"
 			}
 			alerts = append(alerts, a)
+		}
+		if !memJudged(m.Host.MemTotal, samples, now) {
+			unjudged(ctx, api.AlertMemoryPressure, m.ID)
 		}
 		// memory_pressure: short of memory, sustained. It rests on the last
 		// sample that could be judged, which must be fresh too.

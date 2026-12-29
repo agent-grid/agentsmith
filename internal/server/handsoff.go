@@ -14,6 +14,7 @@ import (
 // reasons off the public overview and out of MCP.
 func (s *Server) handsOffAlerts(ctx context.Context, set api.ScalerSettings, p store.HandsOffRecord, err error, private bool) []api.ScalerAlert {
 	if err != nil {
+		unjudged(ctx, "hands_off_wait", "")
 		return []api.ScalerAlert{{Code: "hands_off", Severity: "warning", Text: "Cannot read the owner's inventory. No new starts or stops are allowed. Run handsoff show on the server and check open work before repair."}}
 	}
 	if p.Version == 0 {
@@ -21,6 +22,7 @@ func (s *Server) handsOffAlerts(ctx context.Context, set api.ScalerSettings, p s
 	}
 	machines, err := s.Store.ListMachines(ctx)
 	if err != nil {
+		unjudged(ctx, "hands_off_wait", "")
 		return []api.ScalerAlert{{Code: "hands_off", Severity: "warning", Text: "Cannot show the machines covered by the owner's inventory."}}
 	}
 	names := make(map[string]string, len(machines))
@@ -30,6 +32,9 @@ func (s *Server) handsOffAlerts(ctx context.Context, set api.ScalerSettings, p s
 	var last scalerLast
 	if _, err := s.Store.ScalerState(ctx, &last); err != nil || last.HandsOffVersion != p.Version || set.Mode == api.ScalerOff || last.Stale || store.ReadTooOld(last.At, s.Now(), store.QueueStaleAfter) {
 		last.Excluded = nil
+		if set.Mode != api.ScalerOff { // off: nothing starts by itself, so nothing waits for that
+			unjudged(ctx, "hands_off_wait", "")
+		}
 	}
 	var out []api.ScalerAlert
 	releases, releaseErr := s.Store.EmergencyReleases(ctx, s.Now().Add(-24*time.Hour))

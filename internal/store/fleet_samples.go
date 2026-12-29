@@ -90,6 +90,19 @@ func (s *Store) MountFullSince(ctx context.Context, machineID, mount string, pct
 	return at, rows.Err()
 }
 
+// LastDisks is the newest disk list that the machine gave, however old.
+func (s *Store) LastDisks(ctx context.Context, machineID string) (disks []api.DiskMount, err error) {
+	var raw string
+	err = s.DB.QueryRowContext(ctx, `SELECT disks_json FROM samples WHERE machine_id = ? AND disks_json IS NOT NULL ORDER BY t DESC LIMIT 1`, machineID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err == nil {
+		err = json.Unmarshal([]byte(raw), &disks)
+	}
+	return disks, err
+}
+
 func intPtr(v sql.NullInt64) *int {
 	if !v.Valid {
 		return nil

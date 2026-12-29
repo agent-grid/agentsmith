@@ -55,12 +55,18 @@ func (s *Server) alarmStatus(ctx context.Context) (api.AlarmStatus, error) {
 	// Without mu, which is held while Telegram is asked.
 	s.alarms.shown.RLock()
 	x := s.alarms.setup.Load()
-	set, st, token, _, err := s.alarmConfig(ctx)
+	set, st, token, ready, err := s.alarmConfig(ctx)
 	s.alarms.shown.RUnlock()
 	if err != nil {
 		return api.AlarmStatus{}, err
 	}
-	out := api.AlarmStatus{Available: !s.alarmsOff(), Enabled: set.Enabled, Missing: alarmMissing(set, st, token), LastLookAt: s.alarms.lookAt.Load(), Machines: []api.AlarmMachine{}, Bot: set.Bot, Group: set.Group, Public: st.Public, LastCheck: st.Check, LastFailure: st.Failure}
+	out := api.AlarmStatus{Available: !s.alarmsOff(), Enabled: set.Enabled, Missing: alarmMissing(set, st, token), Machines: []api.AlarmMachine{}, Bot: set.Bot, Group: set.Group, Public: st.Public, LastCheck: st.Check, LastFailure: st.Failure}
+	if l := s.alarms.looked.Load(); l != nil && !l.at.IsZero() {
+		out.LastLookAt = &l.at
+	}
+	if out.Available && ready && set.Enabled {
+		out.LookProblem = s.alarmLate()
+	}
 	if !st.GroupAt.IsZero() {
 		out.GroupAt = &st.GroupAt
 	}
@@ -125,8 +131,8 @@ func (s *Server) alarmNames(ctx context.Context, set alarmSettings) (map[string]
 	}
 	out := map[string]api.AlarmMachine{}
 	for _, m := range machines {
-		own := set.Names[m.ID]
-		out[m.ID] = api.AlarmMachine{ID: m.ID, Name: m.DisplayName, Short: cmp.Or(own, alarmName(m.ID, m.DisplayName)), Custom: own != ""}
+		own, usual := set.Names[m.ID], alarmName(m.ID, m.DisplayName)
+		out[m.ID] = api.AlarmMachine{ID: m.ID, Name: m.DisplayName, Short: cmp.Or(own, usual), Default: usual, Custom: own != ""}
 	}
 	return out, nil
 }
@@ -154,7 +160,7 @@ func (s *Server) patchAlarms(w http.ResponseWriter, r *http.Request) bool {
 		for id, name := range req.Names {
 			name = strings.TrimSpace(name)
 			if _, ok := known[id]; !ok {
-				return inputErrorf("there is no such machine")
+				continue // removed meanwhile, which must not stop the others
 			}
 			if delete(names, id); name == "" {
 				continue

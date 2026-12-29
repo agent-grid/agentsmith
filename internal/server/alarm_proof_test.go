@@ -1,0 +1,426 @@
+//go:build !windows
+
+package server
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/burst"
+	"github.com/agent-grid/agentsmith/internal/github"
+	"github.com/agent-grid/agentsmith/internal/mcp"
+	"github.com/agent-grid/agentsmith/internal/store"
+)
+
+// These tests use the server's own list of alerts, not one that is made up: an
+// alarm ends only when current data shows that the problem is gone (SPEC.md §3.11).
+
+// listen switches the alarms of e's server on, long after its start.
+func listen(e *testEnv) *soundEnv {
+	x := &soundEnv{testEnv: e}
+	x.ok(e.st.PutSecret(e.t.Context(), store.SecretTelegram, alarmToken))
+	x.ok(e.st.PutSetting(e.t.Context(), store.SettingAlarms, alarmSettings{Enabled: true, BotID: 5, Bot: "fake_bot", Address: "-100", Group: "CI"}))
+	e.srv.alarms.rt, e.srv.alarms.pause, e.srv.alarms.began = x, func(context.Context) {}, e.now().Add(-time.Hour)
+	return x
+}
+
+// hear is a look now, and what arrives of it with one of the words in it.
+func (e *soundEnv) hear(words ...string) []string {
+	e.t.Helper()
+	e.got = nil
+	e.srv.alarmRound(e.t.Context())
+	if p := e.srv.alarms.looked.Load(); p == nil || p.fault != "" {
+		e.t.Fatalf("the look failed: %+v", p)
+	}
+	return slices.DeleteFunc(e.got, func(m string) bool {
+		return !slices.ContainsFunc(words, func(w string) bool { return strings.Contains(m, w) })
+	})
+}
+
+const unseen = "can't be checked right now"
+
+// machineBeat is a report with samples, each a minute after the one before, up to now.
+func (e *soundEnv) machineBeat(er api.EnrollResponse, samples ...api.Sample) {
+	e.t.Helper()
+	for i := range samples {
+		samples[i].T = e.now().Add(-time.Duration(len(samples)-1-i) * time.Minute)
+		if samples[i].DiskTotal == 0 {
+			samples[i].DiskTotal, samples[i].DiskUsed = 100*gib, 10*gib
+		}
+	}
+	h := testHost("build-1")
+	h.MemTotal = 16 * gib
+	if code, out := e.heartbeat(er.AgentToken, api.Heartbeat{SentAt: e.now(), Host: h, RunnersOK: true, Samples: samples}); code != http.StatusOK {
+		e.t.Fatalf("heartbeat: %d %s", code, out)
+	}
+}
+
+func TestDiskAlarmEnds(t *testing.T) {
+	const disk = "A disk is almost full"
+	disks := func(used uint64) api.Sample {
+		return api.Sample{Disks: []api.DiskMount{{Mount: "/", Total: 100 * gib, Used: 10 * gib}, {Mount: "/mnt/data", Total: 1000 * gib, Used: used * gib}}}
+	}
+	raised := func(t *testing.T) (*soundEnv, api.EnrollResponse) {
+		e := newTestEnv(t)
+		e.freeze()
+		x, er := listen(e), e.mustEnroll()
+		x.machineBeat(er, disks(970))
+		x.want("full", x.hear(disk), "sound|ACT NOW")
+		return x, er
+	}
+	t.Run("a disk that doesn't answer", func(t *testing.T) {
+		e, er := raised(t)
+		for range 61 { // the agent then gives no list, only its own volume
+			e.advance(time.Minute)
+			e.machineBeat(er, api.Sample{})
+			if got := e.hear(disk); len(got) > 0 {
+				e.want("no list", got, "sound|STILL OPEN")
+				if !strings.Contains(got[0], unseen) {
+					t.Fatalf("%q", got)
+				}
+			}
+		}
+		e.advance(time.Minute)
+		e.machineBeat(er, disks(500))
+		e.want("space", e.hear(disk), "sound|ALARM ENDED")
+	})
+	t.Run("a machine that is silent", func(t *testing.T) {
+		e, er := raised(t)
+		e.advance(10 * time.Minute)
+		e.want("silent", e.hear(disk))
+		e.advance(50 * time.Minute)
+		e.want("an hour", e.hear(disk), "sound|STILL OPEN")
+		e.machineBeat(er, disks(500))
+		e.want("space", e.hear(disk), "sound|ALARM ENDED")
+	})
+	for _, how := range []string{"shut down", "removed"} {
+		t.Run(how, func(t *testing.T) {
+			e, er := raised(t)
+			e.advance(10 * time.Minute)
+			if how == "removed" {
+				e.ok(e.st.RevokeMachine(t.Context(), er.MachineID, e.now()))
+			} else {
+				e.ok(e.st.SetMachineStopped(t.Context(), er.MachineID, "user", e.now().Unix()))
+			}
+			e.want("ends", e.hear(disk), "sound|ALARM ENDED")
+			if !strings.Contains(e.got[0], alarmNoteLeft) {
+				t.Errorf("%q", e.got)
+			}
+			e.advance(2 * time.Hour)
+			e.want("and nothing repeats", e.hear("ACT", "STILL"))
+		})
+	}
+}
+
+func TestMemoryAlarmEnds(t *testing.T) {
+	const memory = "short of memory"
+	e := newTestEnv(t)
+	e.freeze()
+	x, er := listen(e), e.mustEnroll()
+	var short []api.Sample
+	for range 75 {
+		short = append(short, api.Sample{MemUsed: 16*gib - 1<<20, SwapUsed: 35 * gib})
+	}
+	x.machineBeat(er, short...)
+	x.want("short", x.hear(memory), "sound|ACT NOW")
+	e.advance(10 * time.Minute)
+	x.want("silent", x.hear(memory))
+	x.machineBeat(er, api.Sample{MemUsed: gib})
+	x.want("calm", x.hear(memory), "sound|ALARM ENDED")
+}
+
+func TestQueueAlarmEnds(t *testing.T) {
+	const waits = "waited over 30 minutes"
+	e := newTestEnv(t)
+	e.freeze()
+	e.watch("acme/web")
+	x, created := listen(e), e.now().Add(-40*time.Minute)
+	poll := func(repo string, id int64, label, status string) {
+		run := github.Run{ID: id, Name: "CI", Event: "push", Created: created, Updated: created, Status: "queued", Attempt: 1}
+		job := github.Job{ID: 10 * id, Name: "build", Created: created, Status: status, Labels: []string{"self-hosted", label}}
+		if status != "queued" {
+			job.Started = ptr(e.now())
+		}
+		seedRun(t, e.srv, repo, run, job)
+	}
+	poll("acme/web", 1, "linux", "queued")
+	x.want("waits", x.hear(waits), "sound|Jobs have waited over 30 minutes")
+	poll("acme/web", 2, "arm64", "queued")
+	x.want("another queue sounds at once", x.hear(waits), "sound|Jobs in 2 queues have waited")
+	poll("acme/web", 1, "linux", "in_progress")
+	poll("acme/web", 2, "arm64", "queued")
+	x.want("one of two moves on", x.hear(waits))
+	e.advance(60 * time.Minute)
+	poll("acme/web", 2, "arm64", "queued")
+	x.want("the count is of now", x.hear(waits), "sound|\nJobs have waited over 30 minutes")
+
+	// The next syncs work and don't read that job.
+	e.advance(20 * time.Minute)
+	poll("acme/web", 3, "linux", "in_progress")
+	x.want("not read", x.hear(waits))
+	e.advance(20 * time.Minute) // and then there are none
+	x.want("no sync", x.hear(waits))
+	poll("acme/web", 2, "arm64", "in_progress")
+	x.want("it runs", x.hear(waits), "sound|ALARM ENDED")
+}
+
+// Whoever takes the repository off the list, or GitHub away, ends the alarm.
+func TestQueueAlarmEndsOnPurpose(t *testing.T) {
+	for _, how := range []string{"repository", "credential"} {
+		t.Run(how, func(t *testing.T) {
+			e := newTestEnv(t)
+			e.freeze()
+			e.watch("acme/web", "acme/api")
+			x, created := listen(e), e.now().Add(-40*time.Minute)
+			seedRun(t, e.srv, "acme/web", github.Run{ID: 1, Name: "CI", Event: "push", Created: created, Updated: created, Status: "queued", Attempt: 1},
+				github.Job{ID: 10, Name: "build", Created: created, Status: "queued", Labels: []string{"self-hosted"}})
+			x.want("waits", x.hear("30 minutes"), "sound|ACT NOW")
+			if how == "repository" {
+				e.watch("acme/api")
+			} else {
+				_, err := e.st.DB.Exec(`DELETE FROM secrets WHERE key = ?`, store.SecretGitHubToken)
+				x.ok(err)
+			}
+			for range 73 { // jobs are listed for 72 hours
+				e.advance(time.Hour)
+				now := e.now().UTC()
+				if how == "repository" {
+					x.ok(e.st.PutState(t.Context(), "github_status", api.GitHubStatus{Configured: true, WatchedRepos: 1, LastSuccessAt: &now}))
+				}
+				if got := x.hear("ALARM ENDED"); len(got) > 0 {
+					return
+				}
+			}
+			t.Fatal("it repeats for ever")
+		})
+	}
+}
+
+// The alarms read the whole list; the cut is of the answer for MCP.
+func TestAlarmsReadTheWholeList(t *testing.T) {
+	e := newTestEnv(t)
+	e.freeze()
+	x, er := listen(e), e.mustEnroll()
+	beat := func(failing int) {
+		var rs []api.RunnerState
+		for i := range 120 {
+			rs = append(rs, api.RunnerState{RootHash: fmt.Sprintf("%012x", i), Name: fmt.Sprint("build-1-r", i), Scope: "acme/web", Managed: true, Listener: true, Failing: i < failing})
+		}
+		if code, out := e.heartbeat(er.AgentToken, api.Heartbeat{SentAt: e.now(), Host: testHost("build-1"), RunnersOK: true, Runners: rs}); code != http.StatusOK {
+			t.Fatalf("%d %s", code, out)
+		}
+	}
+	beat(1)
+	x.want("one", x.hear("runner"), "sound|: A runner keeps failing")
+	beat(2)
+	x.want("a second one sounds at once", x.hear("runner"), "sound|: 2 runners keep failing")
+	beat(120)
+	x.want("all", x.hear("runner"), "sound|: 120 runners keep failing")
+	if got, err := e.srv.attention(t.Context()); err != nil || len(got.Items) != attnMaxItems {
+		t.Fatalf("%d items %v", len(got.Items), err)
+	}
+	beat(101) // still cut in MCP, but nothing here is unknown
+	x.want("fewer", x.hear("runner"))
+	beat(0)
+	x.want("none", x.hear("runner"), "sound|ALARM ENDED")
+}
+
+func TestScalerAlarmsEnd(t *testing.T) {
+	t.Run("hands_off_wait", func(t *testing.T) {
+		const wait = "which was set aside, and no other fits"
+		l := waiting(t)
+		x := listen(l.e)
+		p := l.inventory()
+		for i := range p.Machines {
+			p.Machines[i].HandsOff, p.Machines[i].Reason = true, "maintenance"
+		}
+		l.publish(&p)
+		l.minute()
+		x.want("waits", x.hear(wait), "sound|: Jobs wait", "sound|: Jobs wait")
+		l.releaseExample(&p, 1)
+		x.want("the last decision was made before", x.hear(wait))
+		l.minute()
+		x.want("another starts", x.hear("ALARM ENDED"), "sound|Jobs wait for this machine", "sound|Jobs wait for this machine")
+	})
+	t.Run("azure_sign_in", func(t *testing.T) {
+		const signIn = "sign-in to Azure"
+		l := waiting(t)
+		x := listen(l.e)
+		l.az.set(func() { l.az.fail["read"] = &azureError{Code: azureCredential, Definite: true} })
+		l.minute()
+		l.minute()
+		x.want("refused", x.hear(signIn), "sound|ACT NOW")
+		l.az.set(func() { delete(l.az.fail, "read") })
+		l.exec(`UPDATE jobs SET status = 'completed'`) // nothing asks Azure any more
+		l.minute()
+		x.want("nobody tried again", x.hear(signIn))
+		power, err := l.e.srv.scaler.azurePower(l.azure(), l.e.now())
+		x.ok(err)
+		_, err = power.Read(t.Context(), testVM(0))
+		x.ok(err)
+		x.want("it works", x.hear(signIn), "sound|ALARM ENDED")
+	})
+	t.Run("stop_slow", func(t *testing.T) {
+		const slow = "hasn't confirmed it"
+		l := idling(t)
+		x := listen(l.e)
+		l.az.set(func() { l.az.quiet = true })
+		l.untilSent("deallocate 1")
+		l.az.power(0, vmStopping)
+		for range 16 {
+			l.minute()
+		}
+		x.want("slow", x.hear(slow), "sound|ACT NOW")
+		l.az.power(0, vmDeallocated)
+		l.minute()
+		x.want("off", x.hear(slow), "sound|ALARM ENDED")
+	})
+	t.Run("start_unresolved", func(t *testing.T) {
+		const start = "how its start ended"
+		l := waiting(t)
+		x := listen(l.e)
+		l.minute()
+		l.wantSent("start 1")
+		power := func(state azurePowerState) {
+			l.exec(`UPDATE scaler_actions SET start_power = ?, start_power_since = ? WHERE action = 'start'`, string(state), l.e.now().Unix())
+		}
+		power(vmStopped)
+		x.want("stopped", x.hear(start), "sound|ACT NOW")
+		l.exec(`UPDATE scaler_actions SET start_request = 'fake' WHERE action = 'start'`)
+		power(vmStarting) // no alert for some minutes, and not on either
+		x.want("on its way", x.hear(start))
+		power(vmRunning)
+		x.want("on", x.hear(start), "sound|ALARM ENDED")
+	})
+	t.Run("limit_reached", func(t *testing.T) {
+		const limit = "daily cost limit is reached"
+		l := waiting(t)
+		x := listen(l.e)
+		l.limit(0.001)
+		l.minute()
+		x.want("reached", x.hear(limit), "sound|ACT NOW")
+		l.e.advance(10 * time.Minute) // no decision: the last one still counts
+		x.want("no decision", x.hear(limit))
+		l.limit(100)
+		l.e.srv.renewAppToken(t.Context())
+		l.minute()
+		x.want("raised", x.hear(limit), "sound|ALARM ENDED")
+	})
+	t.Run("the alerts can't be worked out", func(t *testing.T) {
+		l := waiting(t)
+		x := listen(l.e)
+		l.limit(0.001)
+		l.minute()
+		x.want("reached", x.hear("daily cost limit"), "sound|ACT NOW")
+		l.exec(`ALTER TABLE scaler_actions RENAME TO hidden`)
+		x.got = nil
+		l.e.srv.alarmRound(t.Context())
+		x.want("not over", x.got)
+		if f := l.e.srv.alarms.looked.Load().fault; f != api.AlarmLookMachines {
+			t.Errorf("the look counts: %q", f)
+		}
+	})
+}
+
+func (l *liveFixture) azure() (cfg api.ScalerAzure) {
+	l.t.Helper()
+	set, err := l.e.st.ScalerSettings(l.t.Context())
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	return set.Azure
+}
+
+func TestGuardAlarmEnds(t *testing.T) {
+	w := newWatch(t, "live", 180, 3600)
+	x := listen(w.e)
+	const guard = "hutdown times"
+	w.run(30)
+	x.want("well", x.hear(guard))
+	w.blind = true
+	w.run(120)
+	x.want("not read", x.hear(guard), "sound|can't be checked")
+	w.restart() // since when nobody read is not stored
+	x.want("the server started again", x.hear(guard))
+	w.blind = false
+	w.run(20)
+	x.want("renewed", x.hear(guard), "sound|"+guardEnded)
+}
+
+func TestTokenAlarmEnds(t *testing.T) {
+	const token = "access to GitHub can't be renewed"
+	e, f, _ := appEnv(t, false)
+	x := listen(e)
+	f.set(signerDown)
+	e.cycle()
+	x.want("down", x.hear(token), "sound|ACT NOW")
+	e.srv.tokens.failure = "" // as after a restart: nobody has asked yet
+	x.want("not asked", x.hear(token))
+	f.set(nil)
+	e.advance(time.Hour)
+	e.cycle()
+	x.want("renewed", x.hear(token), "sound|ALARM ENDED")
+}
+
+func TestBurstAlarmsEnd(t *testing.T) {
+	t.Run("cleanup", func(t *testing.T) {
+		const left = "On-demand machines that should be gone"
+		e := newLoopEnv(t, api.BurstOn)
+		x := listen(e.testEnv)
+		e.later(0)
+		e.ok(e.st.BurstVMsListed(t.Context(), 1, e.now()))
+		b := e.srv.burst
+		e.trouble(burst.KindVMDelete)
+		b.reaped = true
+		x.want("left", x.hear(left), "sound|may still cost money. Check")
+		e.trouble(burst.KindVMDelete, burst.KindVMList) // the list explains the delete
+		x.want("another reason", x.hear(left), "sound|for 2 reasons")
+		b.attention, b.reaped = nil, false
+		x.want("restart", x.hear(left))
+		b.reaped, b.young = true, []burst.Trouble{{Kind: burst.KindVMList}, {Kind: burst.KindVMDelete}}
+		x.want("it fails again, for a short time", x.hear(left))
+		b.young = nil
+		x.want("a clean run", x.hear(left), "sound|ALARM ENDED")
+	})
+	t.Run("paused and unknown", func(t *testing.T) {
+		const paused = "a stored credential was refused"
+		e := newLoopEnv(t, api.BurstOn)
+		x := listen(e.testEnv)
+		e.srv.burst.reaped = true
+		e.pauseFor(burst.PauseCredential)
+		e.later(0)
+		x.want("paused", x.hear(paused), "sound|ACT NOW")
+		_, err := e.st.DB.Exec(`ALTER TABLE burst_pause RENAME TO hidden`)
+		e.ok(err)
+		x.want("unread", x.hear(paused))
+		_, err = e.st.DB.Exec(`ALTER TABLE hidden RENAME TO burst_pause`)
+		e.ok(err)
+		_, err = e.st.DB.Exec(`UPDATE burst_pause SET reason = ''`)
+		e.ok(err)
+		x.want("resumed", x.hear(paused), "sound|ALARM ENDED")
+	})
+}
+
+// What no alarm above shows to be unknown: the load that nobody can work out.
+func TestLoadIsNotJudged(t *testing.T) {
+	e := newTestEnv(t)
+	e.freeze()
+	e.watch("acme/web")
+	e.mustEnroll()
+	connectGitHub(t, e.st)
+	want := mcp.Unjudged{Code: mcp.KindLoadHigh, Subject: mcp.KindLoadHigh + ":" + shortHash("fleet")}
+	look, err := e.srv.attentionAll(t.Context())
+	if err != nil || !slices.Contains(look.Unjudged, want) {
+		t.Fatalf("%v %v", look.Unjudged, err)
+	}
+	e.watch()
+	if look, err = e.srv.attentionAll(t.Context()); err != nil || slices.Contains(look.Unjudged, want) {
+		t.Fatalf("with nothing to watch: %v %v", look.Unjudged, err)
+	}
+}

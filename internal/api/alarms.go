@@ -29,12 +29,25 @@ type AlarmStatus struct {
 	LastCheck   *AlarmResult `json:"last_check,omitempty"`
 	LastSentAt  *time.Time   `json:"last_sent_at,omitempty"`
 	LastFailure *AlarmResult `json:"last_failure,omitempty"`
-	LastLookAt  *time.Time   `json:"last_look_at,omitempty"` // when the alerts were last read
-	Open        int          `json:"open"`
-	Waiting     int          `json:"waiting"` // alarms with a message that is not confirmed yet
+	// LastLookAt is when the alerts were last read as a whole and the alarms of
+	// them stored. LookProblem says that this is more than 5 minutes ago, or that
+	// long after the start or the switch, so that alarms may be missing: an
+	// AlarmLook* value. "" while looks work, and while alarms are off.
+	LastLookAt  *time.Time `json:"last_look_at,omitempty"`
+	LookProblem string     `json:"look_problem,omitempty"`
+	Open        int        `json:"open"`
+	Waiting     int        `json:"waiting"` // alarms with a message that is not confirmed yet
 	// Machines are the names that messages use.
 	Machines []AlarmMachine `json:"machines"`
 }
+
+// AlarmStatus.LookProblem: why the last looks at the alerts didn't count.
+const (
+	AlarmLookAlerts   = "alerts"   // the alerts could not be read
+	AlarmLookMachines = "machines" // those about starting and stopping machines could not
+	AlarmLookStore    = "store"    // the server's database can't be read or written, so nothing is sent
+	AlarmLookNone     = "none"     // no look ended
+)
 
 // AlarmSetup is the search for a group. Link holds the one-time code. Without
 // it the search has ended with no group, and Problem says why: expired, channel
@@ -65,14 +78,16 @@ type AlarmResult struct {
 }
 
 type AlarmMachine struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Short  string `json:"short"`
-	Custom bool   `json:"custom"` // short was set by the operator
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Short   string `json:"short"`
+	Default string `json:"default"` // Short without a name of the operator's
+	Custom  bool   `json:"custom"`  // short was set by the operator
 }
 
 // AlarmPatch is the body of PATCH /api/ui/alarms. Names is by machine id; ""
-// goes back to the default name. Password is needed to switch the alarms off.
+// goes back to the default name. An id that isn't there any more is left out, and
+// is not among the answer's machines. Password is needed to switch the alarms off.
 type AlarmPatch struct {
 	Enabled  *bool             `json:"enabled,omitempty"`
 	Names    map[string]string `json:"names,omitempty"`

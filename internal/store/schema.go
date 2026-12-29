@@ -828,10 +828,10 @@ CREATE TABLE alarms (
   event      TEXT NOT NULL,
   machine_id TEXT NOT NULL,              -- '': one for the whole fleet
   occurrence TEXT NOT NULL,              -- of what happened once: which one; '' for what lasts
-  code       TEXT NOT NULL,              -- this and the next three: as last told
+  code       TEXT NOT NULL,              -- this and the next two: as last told
   rank       INTEGER NOT NULL,
   act        INTEGER NOT NULL,           -- 1: act now, 0: for information
-  machines   TEXT NOT NULL,              -- JSON: ids
+  items      TEXT NOT NULL,              -- JSON: what it is about (AlarmItem)
   pending    TEXT NOT NULL DEFAULT '',   -- the message not confirmed yet: alarm, repeat, due or over
   tries      INTEGER NOT NULL DEFAULT 0, -- of that message
   first_seen INTEGER NOT NULL,

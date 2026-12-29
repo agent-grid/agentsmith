@@ -79,12 +79,32 @@ func machineNext(id string) mcp.Next {
 	return mcp.Next{Tool: "get_machine", Args: map[string]string{"machine": id}}
 }
 
-// attention evaluates every kind.
+// attention is attentionAll as an answer holds it: the worst attnMaxItems.
 func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
+	out, err := s.attentionAll(ctx)
+	out.Items = out.Items[:min(len(out.Items), attnMaxItems)]
+	return out, err
+}
+
+type unjudgedKey struct{}
+
+// unjudged notes what an evaluation under ctx could not tell (mcp.Unjudged).
+// Whatever makes an alert that a person hears of (alarmRules) calls it where the
+// alert would be left out for want of data, so that nobody takes it for over.
+func unjudged(ctx context.Context, code, subject string) {
+	if out, ok := ctx.Value(unjudgedKey{}).(*[]mcp.Unjudged); ok {
+		*out = append(*out, mcp.Unjudged{Code: code, Subject: subject})
+	}
+}
+
+// attentionAll evaluates every kind.
+func (s *Server) attentionAll(ctx context.Context) (mcp.Attention, error) {
 	// Its per-machine samples and machineAlerts' are one read (issue #189).
 	ctx = withRequestMemo(ctx)
 	now := s.requestNow(ctx)
-	out := mcp.Attention{AsOf: mcp.Time(now.Truncate(time.Second)), Items: []mcp.AttentionItem{}, Checked: []mcp.Checked{}}
+	out := mcp.Attention{AsOf: mcp.Time(now.Truncate(time.Second)), Items: []mcp.AttentionItem{}, Checked: []mcp.Checked{}, Machines: map[string]bool{}}
+	var unknown []mcp.Unjudged
+	ctx = context.WithValue(ctx, unjudgedKey{}, &unknown)
 	machines, err := s.mcpMachines(ctx)
 	if err != nil {
 		return out, err
@@ -107,6 +127,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 
 	for _, mm := range machines {
 		m := mm.m
+		out.Machines[m.ID] = m.Stopped != nil
 		ref := &mcp.MachineRef{ID: m.ID, Name: mcp.Clean(m.DisplayName)}
 		for _, k := range []string{mcp.KindMachineOffline, mcp.KindRunnerFailing, mcp.KindAgentBehind, mcp.KindDiskFull} {
 			fresh(k, m.LastSeenAt)
@@ -318,6 +339,8 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 		fresh(mcp.KindGitHubTokenSource, &now)
 		if src.Error != "" {
 			add(mcpTokenSource(src, now))
+		} else if !src.InUse { // the server started, and has not asked for a token yet
+			unjudged(ctx, mcp.KindGitHubTokenSource, "")
 		}
 	}
 
@@ -351,7 +374,13 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 	step(ctx, "attn_exposure")
 	// queue_rising
 	fresh(mcp.KindQueueRising, status.LastSuccessAt)
-	if err := s.attentionQueue(ctx, now, status, add); err != nil {
+	// Without a credential or a watched repository nobody is meant to read GitHub.
+	read := cred.Source != api.SourceNone && len(settings.WatchedRepos) > 0
+	github := func(it mcp.AttentionItem) { it.Ended = !read; add(it) }
+	if read && (status.Stale || status.Queue != nil && status.Queue.DisplayStale) {
+		unjudged(ctx, mcp.KindQueueRising, "")
+	}
+	if err := s.attentionQueue(ctx, now, status, settings.WatchedRepos, github); err != nil {
 		return out, err
 	}
 	step(ctx, "attn_queue")
@@ -367,6 +396,9 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 		load, peak := p.LoadPct, p.PeakHourUtilizationPct
 		over := load != nil && *load > attnLoadWarn
 		peakOver := peak != nil && *peak > attnPeakWarn
+		if read && p.Machines > 0 && (load == nil || status.Stale) {
+			unjudged(ctx, mcp.KindLoadHigh, mcp.KindLoadHigh+":"+shortHash(p.Name))
+		}
 		if !over && !peakOver {
 			continue
 		}
@@ -388,7 +420,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 		case "fleet", "darwin", "linux":
 			label = "The " + p.Name + " pool"
 		}
-		add(mcp.AttentionItem{ID: mcp.KindLoadHigh + ":" + shortHash(p.Name), Kind: mcp.KindLoadHigh, Severity: sev,
+		github(mcp.AttentionItem{ID: mcp.KindLoadHigh + ":" + shortHash(p.Name), Kind: mcp.KindLoadHigh, Severity: sev,
 			Subject:  mcp.Subject{Pool: poolName},
 			Summary:  fmt.Sprintf("%s has %s.", label, strings.Join(parts, " and ")),
 			Evidence: mcp.Evidence{LoadPct: mcp.PctPtr(load), PeakHourPct: mcp.PctPtr(peak), RunnersAffected: p.Machines},
@@ -411,10 +443,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 			cmp.Compare(a.ID, b.ID),
 		)
 	})
-	if len(out.Items) > attnMaxItems {
-		out.Items = out.Items[:attnMaxItems]
-	}
-	out.OK = len(out.Items) == 0
+	out.OK, out.Unjudged = len(out.Items) == 0, unknown
 	for _, k := range mcp.AttentionKinds {
 		out.Checked = append(out.Checked, *checked[k])
 	}
@@ -439,7 +468,7 @@ func compareSince(a, b *mcp.Time) int {
 // and one critical item per repo and label set with a job waiting more than
 // 10 minutes: now, or, while GitHub sync is stale, among the jobs last known
 // to wait, which the item says with their time.
-func (s *Server) attentionQueue(ctx context.Context, now time.Time, status api.GitHubStatus, add func(mcp.AttentionItem)) error {
+func (s *Server) attentionQueue(ctx context.Context, now time.Time, status api.GitHubStatus, watched []string, add func(mcp.AttentionItem)) error {
 	records, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-25 * time.Hour), To: now})
 	if err != nil {
 		return err
@@ -489,19 +518,21 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, status api.G
 	}
 	waits := map[key]*wait{}
 	for _, q := range queued {
-		// A row the last sync did not read may have started long ago: not a
-		// stalled queue.
-		if (q.Unconfirmed && !q.LastKnown) || !provider.AsksSelfHosted(q.Labels, rules) || at.Sub(q.WaitsSince()) <= attnQueueWaitWarn {
-			continue
-		}
-		// A wait over the limit counts only when the read it is measured to
-		// saw the job waiting (SPEC.md §3.1 "Queue read").
-		if status.Queue != nil && status.Queue.ReadAt != nil && !seenByQueueRead(q, *status.Queue.ReadAt) {
+		if !provider.AsksSelfHosted(q.Labels, rules) || at.Sub(q.WaitsSince()) <= attnQueueWaitWarn {
 			continue
 		}
 		labels := cleanLabels(q.Labels)
 		slices.Sort(labels)
 		k := key{strings.ToLower(q.Repo), strings.Join(labels, ",")}
+		// A row the last sync did not read may have started long ago: not a
+		// stalled queue. A wait over the limit counts only when the read it is
+		// measured to saw the job waiting (SPEC.md §3.1 "Queue read").
+		if q.Unconfirmed && !q.LastKnown || status.Queue != nil && status.Queue.ReadAt != nil && !seenByQueueRead(q, *status.Queue.ReadAt) {
+			if slices.ContainsFunc(watched, func(repo string) bool { return strings.EqualFold(repo, q.Repo) }) {
+				unjudged(ctx, mcp.KindQueueRising, queueWaitID(k.repo, k.labels))
+			}
+			continue
+		}
 		w := waits[k]
 		if w == nil {
 			w = &wait{oldest: q.WaitsSince(), labels: labels, repo: mcp.Clean(q.Repo), group: routing.GroupKey(q.Repo, q.Labels)}
@@ -539,13 +570,17 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, status api.G
 			summary = fmt.Sprintf("%d job(s) had waited more than 10 minutes for a self-hosted runner as of the last GitHub sync, %s ago; the longest %s by then. They may have started since: GitHub sync is not current.",
 				w.n, humanDur(now.Sub(at)), humanDur(at.Sub(w.oldest)))
 		}
-		add(mcp.AttentionItem{ID: mcp.KindQueueRising + ":wait:" + shortHash(k.repo+"|"+k.labels), Kind: mcp.KindQueueRising,
+		add(mcp.AttentionItem{ID: queueWaitID(k.repo, k.labels), Kind: mcp.KindQueueRising,
 			Severity: sev, Subject: mcp.Subject{Repo: w.repo, Labels: w.labels}, Since: mcp.TimePtr(&w.oldest),
 			Summary:  summary,
 			Evidence: ev,
 			Next:     mcp.Next{Tool: "list_jobs", Args: map[string]string{"repo": w.repo, "status": "queued"}}})
 	}
 	return nil
+}
+
+func queueWaitID(repo, labels string) string {
+	return mcp.KindQueueRising + ":wait:" + shortHash(repo+"|"+labels)
 }
 
 // shortHash is a stable 12-hex id part for a subject made of outside text,

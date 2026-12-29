@@ -155,12 +155,18 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 			code = *a.StartReadError
 		}
 		signIn = signIn || a.EndedAt == nil && code == azureCredential
+		// Azure has not said how it ended, whatever the alert calls it meanwhile.
+		if a.EndedAt == nil && (a.Action == "stop" || a.Stage != store.ScalerConfirmed || startPowerBlocked(a)) {
+			unjudged(ctx, "start_unresolved", a.MachineID)
+			unjudged(ctx, "stop_slow", a.MachineID)
+		}
 		if roomStop(&a) && (a.EndedAt == nil || ended && a.Ended == scaler.EndOff && recent(now, *a.EndedAt)) {
 			limit := "the machine limit"
 			if a.Detail == scaler.MaxUSD {
 				limit = "the cost of reserving one more hour"
 				if a.EndedAt == nil {
 					roomReserve[a.Requires] = true
+					unjudged(ctx, "limit_reached", "") // the job still waits
 				}
 			}
 			progress := "It still counts until Azure confirms it is off."
@@ -258,6 +264,9 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 		return nil, err
 	}
 	signIn = signIn || guard.signIn
+	if (live || set.GuardLeadS > 0) && !s.scaler.azureAnswered() {
+		unjudged(ctx, "azure_sign_in", "")
+	}
 	// Before starts are on too: without a sign-in the shutdown times are not watched.
 	azure := func() {
 		stops := []string{}
@@ -551,6 +560,7 @@ func (s *Server) attentionScaler(ctx context.Context, now time.Time, fresh func(
 			return err
 		}
 		s.Log.Warn("could not read what the scaler needs", "err", err)
+		unjudged(ctx, mcp.KindScaler, "")
 		return nil // not checked, and so it says
 	}
 	fresh(mcp.KindScaler, &now)

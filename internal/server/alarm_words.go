@@ -26,9 +26,10 @@ type alarmRule struct {
 	due   string // the extra message before a due time, with {time} and {affected}
 	alone bool   // never in one message with others
 	// once: it happened, and doesn't last. Each is told one time, without repeats
-	// and without an end. several is for more than one in the same look, with {n}
-	// and {affected}.
-	once    bool
+	// and without an end.
+	once bool
+	// several is for more than one of them, with {n}: of what lasts, in one alarm;
+	// of what happened once, in the same look, with {affected} too.
 	several string
 	// azure: while the sign-in to Azure fails, that alarm says more, and this one
 	// isn't repeated.
@@ -53,6 +54,7 @@ const (
 var alarmRules = func() map[alarmCode]alarmRule {
 	crit, warn := mcp.SeverityCritical, mcp.SeverityWarning
 	act := func(text string) alarmRule { return alarmRule{level: alarmAct, text: text} }
+	many := func(text, several string) alarmRule { return alarmRule{level: alarmAct, text: text, several: several} }
 	info := func(text string) alarmRule { return alarmRule{level: alarmInfo, text: text} }
 	guard := func(rank int, text string) alarmRule {
 		return alarmRule{level: alarmAct, event: alarmGuard, rank: rank, fleet: true, text: text, alone: true,
@@ -73,34 +75,40 @@ var alarmRules = func() map[alarmCode]alarmRule {
 		{"guard_missing", crit}: {level: alarmAct, fleet: true, text: "Machines have no working shutdown time in Azure, so nothing turns them off if AgentSmith stops. {affected}"},
 		{"guard_missing", warn}: {fleet: true},
 
-		{mcp.KindMachineOffline, crit}:    act("It no longer reports, and its runners take no jobs. Check that it is on and has a network."),
-		{mcp.KindRunnerFailing, crit}:     act("A runner keeps failing and isn't started again. The machine takes fewer jobs or none. Look at that runner's log on the machine."),
-		{mcp.KindQueueRising, crit}:       act("Jobs have waited over 30 minutes for a machine. Look on the dashboard at what they wait for."),
-		{mcp.KindLoadHigh, crit}:          act("The machines can't keep up with the planned number of merges, so jobs will wait. Add machines or lower the target."),
+		{mcp.KindMachineOffline, crit}: act("It no longer reports, and its runners take no jobs. Check that it is on and has a network."),
+		{mcp.KindRunnerFailing, crit}: many("A runner keeps failing and isn't started again. The machine takes fewer jobs or none. Look at that runner's log on the machine.",
+			"{n} runners keep failing and aren't started again. The machine takes fewer jobs or none. Look at their logs on the machine."),
+		{mcp.KindQueueRising, crit}: many("Jobs have waited over 30 minutes for a machine. Look on the dashboard at what they wait for.",
+			"Jobs in {n} queues have waited over 30 minutes for a machine. Look on the dashboard at what they wait for."),
+		{mcp.KindLoadHigh, crit}: many("The machines can't keep up with the planned number of merges, so jobs will wait. Add machines or lower the target.",
+			"The machines of {n} pools can't keep up with the planned number of merges, so jobs will wait. Add machines or lower the target."),
 		{mcp.KindAgentBehind, crit}:       act("The dashboard refuses its agent because their versions don't fit. The machine reports nothing. Upgrade the older of the two."),
 		{mcp.KindDiskFull, crit}:          act("A disk is almost full, and jobs there will fail. Free some space."),
 		{mcp.KindMemoryPressure, crit}:    act("It has been short of memory for over an hour, and jobs there are slow or fail. Run fewer jobs on it at a time."),
 		{mcp.KindGitHubTokenSource, crit}: act("The access to GitHub can't be renewed, and nothing else reads GitHub. Job data goes stale. Check the token source in Settings."),
-		{mcp.KindRepoExposed, crit}:       act("Code from strangers can reach machines of the fleet through an open repository. Drain those machines; the dashboard names them."),
-		{mcp.KindBurstUnknown, crit}:      act("It can't be read which on-demand machines exist. Some may cost money, and none is deleted. Look in Azure."),
-		{mcp.KindBurstPaused, crit}:       act("On-demand machines are paused because a stored credential was refused. Store a new one, then resume."),
-		{mcp.KindBurstUnreachable, crit}:  act("On-demand machines may cost money and can't be deleted from here. Check the access to Azure, or delete them there."),
-		{mcp.KindBurstCleanup, crit}:      act("On-demand machines that should be gone may still cost money. Check the access to Azure, or delete them there."),
+		{mcp.KindRepoExposed, crit}: many("Code from strangers can reach machines of the fleet through an open repository. Drain those machines; see the dashboard.",
+			"Code from strangers can reach machines of the fleet through {n} open repositories. Drain those machines; see the dashboard."),
+		{mcp.KindBurstUnknown, crit}:     act("It can't be read which on-demand machines exist. Some may cost money, and none is deleted. Look in Azure."),
+		{mcp.KindBurstPaused, crit}:      act("On-demand machines are paused because a stored credential was refused. Store a new one, then resume."),
+		{mcp.KindBurstUnreachable, crit}: act("On-demand machines may cost money and can't be deleted from here. Check the access to Azure, or delete them there."),
+		{mcp.KindBurstCleanup, crit}: many("On-demand machines that should be gone may still cost money. Check the access to Azure, or delete them there.",
+			"On-demand machines that should be gone may still cost money, for {n} reasons. Check the access to Azure, or delete them there."),
 
-		{"job_lost", crit}: {level: alarmAct, once: true, text: "A job was lost when the machine was stopped. Find it on the dashboard and run it again.",
-			several: "{n} jobs were lost when machines were stopped: {affected}. Find them on the dashboard and run them again."},
+		{"job_lost", crit}: {level: alarmAct, once: true, text: "At least one job was lost when the machine was stopped. Find it on the dashboard, look for others on that machine, and run them again.",
+			several: "At least {n} jobs were lost when machines were stopped: {affected}. Find them on the dashboard, look for others on those machines, and run them again."},
 		{azureSignIn, crit}: {level: alarmAct, rank: 2, text: "The sign-in to Azure fails. Nothing can be read or done there: no start, no stop, no check of shutdown times. Check the certificate and the app in Azure."},
 		// azure_sign_in takes its place once Azure refuses it: worse, not over.
-		{"certificate", crit}:      {level: alarmAct, event: azureSignIn, rank: 1, text: "The certificate for Azure has ended. Without a new one nothing can be read or done there. Install a new one."},
-		{"limit_reached", warn}:    act("Jobs wait, and no machine is started because the daily cost limit is reached. Raise it, or wait for 00:00 UTC."),
-		{"hands_off_wait", warn}:   act("Jobs wait for this machine, which was set aside, and no other fits. Give it back, or add another machine."),
+		{"certificate", crit}:   {level: alarmAct, event: azureSignIn, rank: 1, text: "The certificate for Azure has ended. Without a new one nothing can be read or done there. Install a new one."},
+		{"limit_reached", warn}: act("Jobs wait, and no machine is started because the daily cost limit is reached. Raise it, or wait for 00:00 UTC."),
+		{"hands_off_wait", warn}: many("Jobs wait for this machine, which was set aside, and no other fits. Give it back, or add another machine.",
+			"{n} kinds of jobs wait for this machine, which was set aside, and no other fits. Give it back, or add another machine."),
 		{"start_unresolved", warn}: act("It isn't known how its start ended. It may cost money without taking jobs. Look at it in Azure."),
 		{"stop_slow", warn}:        act("It was asked to turn off and hasn't confirmed it. It may still cost money. Look at it in Azure."),
 
 		{"runners_stale", warn}: {level: alarmInfo, fleet: true, text: "GitHub's list of runners is too old, so machines are left as they are. {affected}Check the access to GitHub."},
 		{"certificate", warn}:   info("The certificate for Azure ends in less than two weeks. Without a new one nothing can be read or done there then."),
-		{"no_effect", warn}: {level: alarmInfo, once: true, text: "Its start or stop had no effect. It is left alone for an hour. Look at it in Azure.",
-			several: "{n} starts or stops had no effect: {affected}. Each machine is left alone for an hour. Look at them in Azure."},
+		{"no_effect", warn}: {level: alarmInfo, once: true, text: "Its start or stop had no effect. It isn't tried again at once. Look at it in Azure.",
+			several: "{n} starts or stops had no effect: {affected}. They aren't tried again at once. Look at them in Azure."},
 		{"listeners_short", warn}: {level: alarmInfo, once: true, text: "It started, but not all of its runners came back. Some jobs may wait longer. Check its runners.",
 			several: "{n} starts didn't bring all runners back: {affected}. Some jobs may wait longer. Check the runners."},
 		{"vm_gone", warn}: info("Azure no longer knows this machine. Take it off the list, or correct its Azure id."),
@@ -183,11 +191,23 @@ func isAlnum(c byte) bool {
 	return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
+// What else a message says.
+const (
+	alarmNoteLeft   = "The machine was removed from AgentSmith or shut down on purpose."
+	alarmNoteUnseen = "Whether it is still so can't be checked right now."
+)
+
 // alarmText is the message that waits about a, in words of the table alone.
-// machines are the affected ones, short.
-func alarmText(a *store.Alarm, code string, machines []string) string {
+// machines are the affected ones, short, n is how many things it is about, and
+// note is "" or an alarmNote.
+func alarmText(a *store.Alarm, code string, machines []string, n int, note string) string {
 	r, affected := toldAs(code, a.Act), alarmNamesText(machines)
 	head, text, tail := "ACT NOW", r.text, ""
+	if n > 1 && !r.once && !r.fleet {
+		if text = strings.Replace(r.several, "{n}", fmt.Sprint(n), 1); text == "" {
+			text = r.text + fmt.Sprintf(" This is so %d times.", n)
+		}
+	}
 	switch {
 	case a.Pending == store.AlarmOver:
 		head = fmt.Sprintf("ALARM ENDED (%s to %s)", alarmTimeText(a.FirstSeen), alarmTimeText(a.OverAt))
@@ -196,6 +216,7 @@ func alarmText(a *store.Alarm, code string, machines []string) string {
 			what, _, _ := strings.Cut(r.text, ". ")
 			text = "This alarm is no longer raised: “" + strings.TrimSuffix(what, ".") + ".”"
 		}
+		text = strings.TrimSpace(note + " " + text)
 	case !a.Act:
 		head = "FOR INFORMATION"
 	case a.Pending == store.AlarmDue && r.due != "":
@@ -207,6 +228,9 @@ func alarmText(a *store.Alarm, code string, machines []string) string {
 		}
 	case a.Pending == store.AlarmRepeat:
 		head = "STILL OPEN since " + alarmTimeText(a.FirstSeen)
+		if note != "" {
+			tail = " " + note
+		}
 	case a.Flapping:
 		tail = " It keeps coming and going, so its end is told only after an hour of quiet."
 	}
@@ -258,17 +282,17 @@ func alarmNamesText(names []string) string {
 
 func alarmTimeText(t time.Time) string { return t.UTC().Format("2 Jan 15:04") + " UTC" }
 
-// alarmSummary is many alarms in one message, as far as they fit.
-func alarmSummary(texts []string) string {
+// alarmSummary is many alarms in one message, and how many of them fit.
+func alarmSummary(texts []string) (string, int) {
 	if len(texts) == 1 {
-		return texts[0]
+		return texts[0], 1
 	}
 	out := fmt.Sprintf("%d messages at once:", len(texts))
 	for i, t := range texts {
 		if utf8.RuneCountInString(out)+utf8.RuneCountInString(t) > alarmSummaryMax {
-			return out + fmt.Sprintf("\n\nAnd %d more. Open the dashboard.", len(texts)-i)
+			return out + fmt.Sprintf("\n\nThe other %d come next.", len(texts)-i), i
 		}
 		out += "\n\n" + t
 	}
-	return out
+	return out, len(texts)
 }
