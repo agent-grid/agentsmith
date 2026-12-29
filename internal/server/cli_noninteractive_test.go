@@ -353,17 +353,28 @@ func TestMisplacedSecretsAreNotEchoed(t *testing.T) {
 	}
 }
 
-// unblockFIFO opens path for writing until done says that its reader ended, for
-// a test that found it blocked there: it must not outlive the test.
+// unblockFIFO lets go whoever is blocked on opening, reading or writing the FIFO
+// at path, for a test that found it there: it must not outlive the test. It is
+// open for a moment, so that a blocked open sees it, and closed again, so that a
+// read or a write ends too.
 func unblockFIFO[T any](path string, done <-chan T) {
-	for range 50 {
-		if f, err := os.OpenFile(path, os.O_RDWR|syscall.O_NONBLOCK, 0); err == nil {
-			_ = f.Close()
-		}
+	ended := func() bool {
 		select {
 		case <-done:
+			return true
+		case <-time.After(50 * time.Millisecond):
+			return false
+		}
+	}
+	for range 50 {
+		f, err := os.OpenFile(path, os.O_RDWR|syscall.O_NONBLOCK, 0)
+		if err != nil {
 			return
-		case <-time.After(100 * time.Millisecond):
+		}
+		over := ended()
+		_ = f.Close()
+		if over || ended() {
+			return
 		}
 	}
 }
@@ -396,7 +407,9 @@ func TestPasswordFileRefusesUnsafeTargets(t *testing.T) {
 				t.Errorf("%s: %v, want a usage error", filepath.Base(target), err)
 			}
 		case <-time.After(5 * time.Second):
-			unblockFIFO(fifo, done)
+			if target == fifo {
+				unblockFIFO(fifo, done)
+			}
 			t.Fatalf("%s: passwd blocked", filepath.Base(target))
 		}
 	}

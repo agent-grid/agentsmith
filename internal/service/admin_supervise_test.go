@@ -11,6 +11,7 @@ import (
 // A server that stops with an error is restarted; the supervisor ends with ctx.
 func TestSuperviseAdminRestartsAfterError(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	var calls atomic.Int32
 	finished := make(chan struct{})
 	go func() {

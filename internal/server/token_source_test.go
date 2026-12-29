@@ -283,6 +283,7 @@ func TestAppTokenLifecycle(t *testing.T) {
 	loop, stop := context.WithCancel(t.Context())
 	ended := make(chan struct{})
 	go func() { defer close(ended); e.srv.tokenLoop(loop) }()
+	defer func() { stop(); <-ended }() // also when a check stops the test
 	select {
 	case <-e.srv.jobs.wake:
 	case <-time.After(30 * time.Second):
