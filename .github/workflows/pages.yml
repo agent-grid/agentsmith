@@ -4,12 +4,12 @@ name: Pages
 # GitHub Pages on each push to main that touches the docs or the site. Nothing
 # runs for pull requests, so there are no PR deploys, and only main deploys.
 #
-# Both jobs run on our persistent agentsmith-linux runners, which also take PR
-# and branch jobs. So the build takes as little as it can from the runner: it
-# empties the workspace first, fetches Node by SHA-256 (scripts/ci-tool.sh),
-# keeps HOME, the npm and Puppeteer caches and the npm config in a directory of
-# its own, runs npm with a cleared environment, and removes all of it at the
-# end. No step uses the runner account's HOME. The build still trusts that OS
+# Both jobs run on our persistent shared runners, which also take PR and branch
+# jobs, those of other projects included. So the build takes as little as it can
+# from the runner: it empties the workspace first, fetches Node by SHA-256
+# (scripts/ci-tool.sh), keeps HOME, the npm and Puppeteer caches and the npm
+# config in a directory of its own, runs npm with a cleared environment, and
+# removes all of it at the end. No step uses the runner account's HOME. The build still trusts that OS
 # account, the base system's tools (unzip included) and libraries (Chromium's
 # included), and the Chromium that npm ci downloads over HTTPS to draw the
 # Mermaid diagrams; we pin no checksum for it. The deploy job checks out
@@ -38,8 +38,8 @@ jobs:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
-      group: agentsmith-ci
-      labels: [agentsmith-linux]
+      group: self-hosted-ci
+      labels: [general-ci, linux]
     timeout-minutes: 15
     permissions:
       contents: read
@@ -113,8 +113,8 @@ jobs:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     needs: build
     runs-on:
-      group: agentsmith-ci
-      labels: [agentsmith-linux]
+      group: self-hosted-ci
+      labels: [general-ci, linux]
     timeout-minutes: 10
     permissions:
       pages: write
