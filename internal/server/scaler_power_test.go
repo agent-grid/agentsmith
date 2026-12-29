@@ -316,7 +316,7 @@ func TestDroppedStopThenOnAgain(t *testing.T) {
 			key := refusedKey{l.id[0], true}
 			l.minutes(silent)
 			l.wantMissed("silent", silent, 0)
-			l.hub(func() { l.up[0], l.names[0], l.gh.gone[101] = true, "build-1-a", false })
+			l.back()
 			for range cap(c.stops) { // other stops have every turn
 				c.stops <- struct{}{}
 			}
@@ -431,6 +431,28 @@ func TestDroppedStopTwice(t *testing.T) {
 	l.minutes(3)
 	l.wantMissed("later", 2, 0)
 	l.wantSent()
+}
+
+// A try that ends while a decision is made counts at the next one: the decision
+// has the older one with its own detail, and doesn't mark the newer one as recorded.
+func TestDroppedStopDuringADecision(t *testing.T) {
+	l := idling(t)
+	s, key := l.e.srv, refusedKey{l.id[0], true}
+	drop := func(detail string) {
+		s.setRefused(api.ScalerAction{MachineID: key.machine, Action: "stop"}, scaler.Refusal{Machine: key.machine, Stop: true, Reason: scaler.PowerUnknown, Detail: detail})
+	}
+	drop(scalerListOld)
+	refused := s.refusedTries(&scaler.Input{Settings: scaler.Settings{Stops: true}}, l.e.now())
+	l.e.advance(time.Second)
+	drop(scalerNotListed)
+	now := refusedNow(refused, []scaler.Action{{Machine: key.machine, Stop: true}})
+	if len(now) != 1 || now[0].Detail != scalerListOld {
+		t.Errorf("the decision has %+v", now)
+	}
+	s.stopsTold(map[string]refusedTry{key.machine: refused[key]})
+	if r := s.scaler.refused[key]; r.told || r.why.Detail != scalerNotListed {
+		t.Errorf("the newer try is %+v", r)
+	}
 }
 
 func (l *liveFixture) last() (last scalerLast) {

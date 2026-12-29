@@ -341,7 +341,7 @@ func TestReturnIsKeptWithAnOldList(t *testing.T) {
 	}
 	id := l.auto()[0].ID
 	for _, was := range []map[int64]bool{nil, {id: true}} {
-		_, d, _, _, err := l.e.srv.decide(t.Context(), l.e.now(), p, settings, scalerLast{Returned: was})
+		_, d, _, _, _, err := l.e.srv.decide(t.Context(), l.e.now(), p, settings, scalerLast{Returned: was})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -372,7 +372,7 @@ func TestReturnIsKeptWithAnOldList(t *testing.T) {
 			t.Fatal(err)
 		}
 		asked := l.asked()
-		_, d, _, _, err := l.e.srv.decide(t.Context(), l.e.now(), p, settings, scalerLast{})
+		_, d, _, _, _, err := l.e.srv.decide(t.Context(), l.e.now(), p, settings, scalerLast{})
 		if err != nil {
 			t.Fatal(err)
 		}
