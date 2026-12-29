@@ -297,6 +297,25 @@ func queueTest(t *testing.T, repos ...string) *queueEnv {
 	return e
 }
 
+// ownQueueTest is queueTest with a credential that has an allowance of its own
+// (60 s between fast reads): its full sync goes on under the fast read's floor.
+func ownQueueTest(t *testing.T, repos ...string) *queueEnv {
+	t.Helper()
+	e := newOwnQueueEnv(t, repos...)
+	e.full()
+	return e
+}
+
+// newOwnQueueEnv is ownQueueTest before that sync.
+func newOwnQueueEnv(t *testing.T, repos ...string) *queueEnv {
+	t.Helper()
+	e := newQueueEnv(t, repos...)
+	if err := e.s.Store.PutSecret(t.Context(), store.SecretGitHubToken, "ghs_TESTTOKEN"); err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
 // newQueueEnv is queueTest before that sync.
 func newQueueEnv(t *testing.T, repos ...string) *queueEnv {
 	t.Helper()
@@ -1119,10 +1138,11 @@ func TestAFailingQueueReadIsSaidSteadily(t *testing.T) {
 	}
 }
 
-// Case 6: under the floor of a sync on request the fast read pauses and says
-// so. The full sync, which has a lower floor, goes on and refreshes the queue.
+// Case 6: with an allowance of its own, under the floor of a sync on request the
+// fast read pauses and says so. The full sync, which has a lower floor, goes on
+// and refreshes the queue.
 func TestQueueReadPausesUnderTheFloor(t *testing.T) {
-	e := queueTest(t, "acme/web")
+	e := ownQueueTest(t, "acme/web")
 	e.hub.add("acme/web", 1, e.t0.Add(5*time.Second), "queued", selfHosted, "queued")
 	e.read(10 * time.Second)
 	readAt := e.now
@@ -1148,6 +1168,76 @@ func TestQueueReadPausesUnderTheFloor(t *testing.T) {
 	}
 	if q := gh.Queue; q.PauseReason != api.GitHubPauseReserve || !q.ReadAt.Equal(e.now) || q.Stale {
 		t.Fatalf("after the full sync: %+v", q)
+	}
+}
+
+// Other tools share a login's allowance. The fast read, which stops of machines
+// need, goes on down to the login's reserve, and pauses there until the reset.
+func TestQueueReadOnALoginGoesOnToItsReserve(t *testing.T) {
+	e := queueTest(t, "acme/web")
+	reset := e.t0.Add(40 * time.Minute)
+	allow := func(remaining int, reset time.Time) {
+		e.hub.edit(func() { e.hub.remaining, e.hub.reset = remaining, reset })
+	}
+	reads := func(at time.Duration) {
+		t.Helper()
+		e.read(at)
+		if q := e.status().Queue; q.PauseReason != "" || q.PausedUntil != nil || q.Failed || !q.ReadAt.Equal(e.now) || e.holds() != "" {
+			t.Fatalf("at %s: %+v, stops held: %q", at, q, e.holds())
+		}
+	}
+	e.hub.add("acme/web", 1, e.t0.Add(time.Minute), "queued", selfHosted, "queued")
+	allow(1500, reset)
+	reads(2 * time.Minute)
+	reads(4 * time.Minute) // with the count known from the start
+	readAt := e.now
+
+	paused := func(at time.Duration) {
+		t.Helper()
+		e.read(at)
+		if q := e.status().Queue; q.PauseReason != api.GitHubPauseReserve || q.PausedUntil == nil || !q.PausedUntil.Equal(reset) || q.Failed || !q.ReadAt.Equal(readAt) || e.holds() == "" {
+			t.Fatalf("at %s: %+v, stops held: %q", at, q, e.holds())
+		}
+	}
+	allow(1000, reset)
+	paused(6 * time.Minute) // learns the count from its first answer, and stops
+	_, _, before := e.hub.counts()
+	paused(8 * time.Minute)
+	paused(39 * time.Minute)
+	if _, _, after := e.hub.counts(); after != before {
+		t.Fatalf("%d requests while paused", after-before)
+	}
+	allow(5000, reset.Add(time.Hour))
+	reads(40 * time.Minute)
+}
+
+// A credential with an allowance of its own keeps the higher floor: the fast read
+// pauses at 1,600, which leaves the rest to the full sync.
+func TestQueueReadWithItsOwnAllowancePausesAt1600(t *testing.T) {
+	e := ownQueueTest(t, "acme/web")
+	e.hub.edit(func() { e.hub.remaining = 1700 })
+	e.read(time.Minute)
+	if q := e.status().Queue; q.PauseReason != "" || q.Failed || !q.ReadAt.Equal(e.now) || e.holds() != "" {
+		t.Fatalf("at 1,700: %+v, stops held: %q", q, e.holds())
+	}
+	readAt := e.now
+	e.hub.edit(func() { e.hub.remaining = 1600 })
+	e.read(2 * time.Minute)
+	if q := e.status().Queue; q.PauseReason != api.GitHubPauseReserve || q.PausedUntil == nil || !q.PausedUntil.After(e.now) || q.Failed || !q.ReadAt.Equal(readAt) {
+		t.Fatalf("at 1,600: %+v", q)
+	}
+	for _, tc := range []struct {
+		cred pollCredential
+		want int
+	}{
+		{pollCredential{Source: api.SourceAppToken}, 1600},
+		{pollCredential{Source: api.SourcePollToken, Token: "ghs_TESTTOKEN"}, 1600},
+		{pollCredential{Source: api.SourcePollToken, Token: "asa_TESTTOKEN"}, 1000},
+		{pollCredential{Source: api.SourceApp}, 1000},
+	} {
+		if got := tc.cred.queueFloor(); got != tc.want {
+			t.Errorf("%s, login %t: the fast read stops at %d, want %d", tc.cred.Source, tc.cred.userLogin(), got, tc.want)
+		}
 	}
 }
 

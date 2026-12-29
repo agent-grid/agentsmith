@@ -211,7 +211,8 @@ func (s *Server) fastRead(ctx context.Context, now time.Time, inSync bool) (time
 	switch {
 	case c.pause != nil:
 		// Not a failure: the figures stay those of the read before, and the
-		// full sync goes on reading the queue at its own pace.
+		// full sync goes on reading the queue at its own pace, unless it is
+		// paused too, as at a login's reserve.
 		q.PauseReason, q.PausedUntil, q.PausedSince = c.pause.kind, &c.pause.at, last.PausedSince
 		if last.PauseReason == "" || q.PausedSince == nil || store.Ahead(*q.PausedSince, now) { // or the clock was set back
 			q.PausedSince = &now
