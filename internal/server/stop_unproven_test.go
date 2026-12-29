@@ -361,7 +361,7 @@ func TestUnprovenKnowsEveryReason(t *testing.T) {
 		{holdTooSlow, "283/300/40/1"}:  "GitHub answered too slowly: each check needs at least 283 answers, the last one within 14 seconds (40 repositories may use its runners). Fewer repositories in its runner group would help.",
 		{holdTooSlow, "209/300/2/193"}: "GitHub answered too slowly: each check needs at least 209 answers, the last one within 14 seconds (193 runs are open in its 2 repositories). AgentSmith keeps trying.",
 		{holdTooSlow, ""}:              "GitHub answered too slowly. AgentSmith keeps trying.",
-		{refusedTooMuch, ""}:           "Its last check needs many requests to GitHub in one go, and the other reads left too few. AgentSmith keeps trying; a quieter hour helps.",
+		{refusedTooMuch, ""}:           "Its last check needs many requests to GitHub in one go, and too few were left for it. AgentSmith keeps trying; a quieter hour or fewer repositories in its runner group would help.",
 		{holdReadFailed, "acme:7"}:     "GitHub could not be read whole for acme. AgentSmith keeps trying.",
 		{holdOwnLabels, "build-1-a"}:   "Runner build-1-a has GitHub's own labels, which can't be taken off; register it again without them. It stays on until somebody changes that.",
 		{holdApproval, holdWeb}:        "A job in acme/web that it could run waits for approval. Approve or reject it.",
