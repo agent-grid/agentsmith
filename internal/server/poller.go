@@ -129,9 +129,9 @@ type pollCycle struct {
 	queueInterval time.Duration
 	// Per-cycle caps on optional work, lowered as the hourly budget fills
 	// (optionalCap) and as GitHub's remaining count falls (optionalShare).
-	openRunCap, backfillCap int
-	share                   float64
-	jobsReread              time.Duration
+	openRunCap, backfillCap, notTakenCap int
+	share                                float64
+	jobsReread                           time.Duration
 }
 
 // shed sets the cycle's room for optional work from the budget as it is now.
@@ -149,6 +149,7 @@ func (p *pollCycle) shed() error {
 	scaled := func(n int) int { return int(math.Ceil(float64(n) * p.share)) }
 	p.openRunCap = scaled(optionalCap(openRunBase(p.limit), used, p.limit, 1))
 	p.backfillCap = scaled(optionalCap(backfillRequestsPerCycle, used, p.limit, 0))
+	p.notTakenCap = scaled(optionalCap(notTakenPerCycle, used, p.limit, 0))
 	p.jobsReread = jobsRereadAfter + time.Duration((1-p.share)*float64(jobsRereadAfterLow-jobsRereadAfter))
 	return nil
 }
@@ -599,6 +600,9 @@ func (p *pollCycle) run(names []string, backfillHours int) {
 	// workflows (SPEC.md §3.5). Hourly per repo, before the backfill, and as
 	// long as there is any room for optional work: it is a safety check.
 	if p.share > 0 && p.checkExposure() {
+		return
+	}
+	if p.readNotTaken(names) {
 		return
 	}
 	p.backfill(repos)

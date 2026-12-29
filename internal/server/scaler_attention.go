@@ -60,6 +60,11 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 		return nil, err
 	}
 	messages = slices.DeleteFunc(messages, func(a api.ScalerAlert) bool { return a.Severity == mcp.SeverityInfo })
+	untaken, err := s.notTakenAlerts(ctx, now)
+	if err != nil {
+		return nil, err
+	}
+	messages = append(messages, untaken...)
 	messages = append(messages, s.exclusionAlerts(ctx, now, false)...)
 	owner, readErr := s.Store.HandsOff(ctx)
 	if readErr == nil && owner.Version == 0 {
@@ -577,6 +582,10 @@ func (s *Server) attentionScaler(ctx context.Context, now time.Time, fresh func(
 		}
 		if a.EventID != "" {
 			it.ID += ":" + a.EventID
+		}
+		if a.Code == jobNotTaken {
+			it.Subject.Repo = mcp.Clean(a.Repo)
+			it.Next = mcp.Next{Tool: "get_job", Args: map[string]string{"job_id": a.EventID}}
 		}
 		if a.Code == "hands_off_wait" {
 			repo, labels, _ := strings.Cut(a.Requires, ": ")

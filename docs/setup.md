@@ -219,7 +219,7 @@ Disconnect removes only the dashboard's connection: also revoke the grant under 
 
 **Tokens instead of an app.** Command line only; the card then reads "Connected with a token". Least privilege takes two fine-grained tokens:
 
-- Give the **poll token** from the dedicated account `Actions: read` on watched repos and `Administration: read` for runner labels.
+- Give the **poll token** from the dedicated account `Actions: read` on watched repos and `Administration: read` for runner labels. With a GitHub App, `Checks: read` too lets the dashboard tell when GitHub gave up on a job because no runner took it.
 - Give the optional **provision token** `Administration: write` only on repos where the dashboard may register runners.
 
 Pipe them in on the dashboard host (write-only):

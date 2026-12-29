@@ -103,7 +103,7 @@ type ScalerStatus struct {
 }
 
 // ScalerAlert describes something that needs a person, or a progress note
-// (making_room, in ScalerStatus only). Alert codes are job_lost, no_effect,
+// (making_room, in ScalerStatus only). Alert codes are job_lost, job_not_taken, no_effect,
 // listeners_short, vm_gone, start_slow, stop_slow, stop_late, stop_check_slow, limit_reached, last_on_budget, azure_sign_in,
 // certificate, cant_read, jobs_stale, queue_not_read, runners_stale,
 // starts_held, hands_off, hands_off_new, hands_off_wait, start_unresolved,
@@ -111,12 +111,14 @@ type ScalerStatus struct {
 // (ScalerStatus only).
 type ScalerAlert struct {
 	Code       string     `json:"code"`
-	EventID    string     `json:"event_id,omitempty"` // public exclusion id for acquisition or emergency release, active-<id> for the current warning
+	EventID    string     `json:"event_id,omitempty"` // public exclusion id for acquisition or emergency release, active-<id> for the current warning; job_not_taken: the job's id
 	Severity   string     `json:"severity"`           // critical, warning or info
 	MachineID  string     `json:"machine_id,omitempty"`
 	Machine    string     `json:"machine,omitempty"`
 	Since      *time.Time `json:"since,omitempty"`
 	Text       string     `json:"text"`
+	JobID      int64      `json:"job_id,omitempty"`       // job_not_taken
+	Repo       string     `json:"repo,omitempty"`         // job_not_taken
 	Requires   string     `json:"requires,omitempty"`     // last_on_budget or hands_off_wait: repo and labels
 	USDPerHour *float64   `json:"usd_per_hour,omitempty"` // last_on_budget: the machine kept on
 	DayStart   *time.Time `json:"day_start,omitempty"`    // last_on_budget: start of the UTC budget day
