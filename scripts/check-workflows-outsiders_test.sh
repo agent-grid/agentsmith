@@ -149,7 +149,7 @@ if ! ALWAYS_GUARD="$always_guard" "$YQ" -e '
 fi
 for mapping in race-server-first:first race-server-rest:rest race-server-third:third \
 	race-server-fourth:other race-server-fourth:fourth race-server-fifth:fifth race-server-sixth:sixth \
-	race-server-seventh:seventh race-server-eighth:eighth; do
+	race-server-seventh:seventh race-server-eighth:store-and-burst race-server-eighth:eighth; do
 	job=${mapping%:*}
 	lane=${mapping#*:}
 	if ! JOB="$job" LANE="$lane" "$YQ" -e '
@@ -157,6 +157,16 @@ for mapping in race-server-first:first race-server-rest:rest race-server-third:t
 		| any_c(.run == ("sh scripts/test-go-race.sh " + strenv(LANE)) and .env.CGO_ENABLED == "1")
 	' "$ci" >/dev/null; then
 		echo "FAIL $job must run its race lane with cgo enabled"
+		fail=1
+	fi
+done
+# The packages outside internal/server run two at a time.
+for mapping in race-server-fourth:other race-server-eighth:store-and-burst; do
+	if ! JOB="${mapping%:*}" LANE="${mapping#*:}" "$YQ" -e '
+		.jobs[strenv(JOB)].steps
+		| any_c(.run == ("sh scripts/test-go-race.sh " + strenv(LANE)) and .env.GOFLAGS == "-p=2")
+	' "$ci" >/dev/null; then
+		echo "FAIL ${mapping%:*} must run ${mapping#*:} with two packages at a time"
 		fail=1
 	fi
 done
