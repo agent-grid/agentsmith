@@ -721,3 +721,5 @@ agentsmith server doctor --json
 | ``unexpected argument; run `agentsmith server init -h` …`` (exit 2), or `unexpected argument: the token goes on stdin or in --token-file, never in the arguments` | Remove the extra argument. |
 
 Join tokens: see [step 3](#3-get-a-join-token-admin).
+
+<!-- CI check of #888, never merged -->
