@@ -4,19 +4,21 @@ import (
 	"context"
 	"encoding/json"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/mcp"
+	"github.com/agent-grid/agentsmith/internal/store"
 )
 
 // busyEnv is a queueEnv with one machine that reports one runner.
 type busyEnv struct{ *queueEnv }
 
-func busyTest(t *testing.T) busyEnv {
+func busyTest(t *testing.T, more ...string) busyEnv {
 	t.Helper()
-	e := busyEnv{queueTest(t, "acme/web")}
+	e := busyEnv{queueTest(t, append(more, "acme/web")...)}
 	e.exec(`INSERT INTO machines (id, display_name, os, token_hash, created_at) VALUES ('m_a', 'build-1', 'linux', 'x', 1)`)
 	return e
 }
@@ -42,16 +44,16 @@ func (e busyEnv) beats(from, to int, r api.RunnerState) {
 	}
 }
 
-// job stores a job of acme/web on runner build-1-a that began at t0; ended in
-// seconds after t0, 0 while it is in progress.
+// job stores a job of acme/web on runner that began at t0 and was read now; ended
+// in seconds after t0, 0 while it is in progress.
 func (e busyEnv) job(id, ended int, runner string) {
 	e.Helper()
 	status, completed := "in_progress", any(nil)
 	if ended > 0 {
 		status, completed = "completed", e.at(ended).Unix()
 	}
-	e.exec(`INSERT INTO jobs (id, run_id, repo, name, status, created_at, started_at, completed_at, runner_name) VALUES (?1, ?1, 'acme/web', 'build', ?2, ?3, ?3, ?4, ?5)`,
-		id, status, e.t0.Unix(), completed, runner)
+	e.exec(`INSERT INTO jobs (id, run_id, repo, name, status, created_at, started_at, completed_at, runner_name, synced_at) VALUES (?1, ?1, 'acme/web', 'build', ?2, ?3, ?3, ?4, ?5, ?6)`,
+		id, status, e.t0.Unix(), completed, runner, e.now.Unix())
 }
 
 // open is the open_jobs of a reply with the jobs created up to until.
@@ -169,6 +171,96 @@ func TestBusyWithoutJobByIDBeforeName(t *testing.T) {
 			e.exec(`UPDATE jobs SET runner_id = ?`, c.jobRunner)
 			e.read(2 * time.Minute)
 			e.want(c.name, c.counted)
+		})
+	}
+}
+
+// A row in progress explains a runner by its last read, or by the end of its run
+// when that is later: here with T at 120 s.
+func TestBusyWithoutJobByTheLastReadOfTheJob(t *testing.T) {
+	const never = -1
+	for _, c := range []struct {
+		name           string
+		read, runEnded int // in seconds after t0
+		want           int
+	}{
+		{"read at T", 120, never, 0},
+		{"read after T", 125, never, 0},
+		{"read 59 s before T", 61, never, 0},
+		{"read 60 s before T", 60, never, 1},
+		{"never read", never, never, 1},
+		{"its run ended 59 s before T", 10, 61, 0},
+		{"its run ended 60 s before T", 10, 60, 1},
+		{"never read, its run ended 59 s before T", never, 61, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := busyTest(t)
+			e.beats(10, 120, api.RunnerState{RootHash: "000000000001", Name: "build-1-a", Scope: "acme/web", Listener: true, Busy: true})
+			e.job(1, 0, "build-1-a")
+			if e.exec(`UPDATE jobs SET synced_at = NULL`); c.read != never {
+				e.exec(`UPDATE jobs SET synced_at = ?`, e.at(c.read).Unix())
+			}
+			if c.runEnded != never {
+				e.exec(`INSERT INTO runs (id, repo, status, created_at, updated_at) VALUES (1, 'acme/web', 'completed', ?, ?)`, e.t0.Unix(), e.at(c.runEnded).Unix())
+			}
+			e.read(2 * time.Minute)
+			e.want(c.name, c.want)
+		})
+	}
+}
+
+// The same through real reads, at 120, 180 and 240 s: a job that GitHub goes on
+// listing explains its runner at each, by an answer of 304 and after a full sync
+// too. One that is no longer read does not hide what runs there since.
+func TestBusyWithoutJobOverSeveralReads(t *testing.T) {
+	for name, c := range map[string]struct {
+		change     func(busyEnv, *hubRun) // after the first read
+		want, last int                    // at the second and the third
+	}{
+		"still running": {func(busyEnv, *hubRun) {}, 0, 0},
+		"left out of a later read of its run": {func(e busyEnv, run *hubRun) {
+			e.hub.edit(func() { run.jobs = run.jobs[1:] })
+		}, 1, 1},
+		"its repository is no longer watched": {func(e busyEnv, _ *hubRun) {
+			if err := e.s.Store.PutSetting(e.Context(), store.SettingWatchedRepos, []string{"acme/web"}); err != nil {
+				e.Fatal(err)
+			}
+		}, 1, 1},
+		"its run ended at 170 s, and its jobs can't be read": {func(e busyEnv, run *hubRun) {
+			e.hub.edit(func() {
+				run.run.Status, run.run.Conclusion, run.run.Updated = "completed", "success", e.at(170)
+				e.hub.fail = func(path string) bool { return strings.HasSuffix(path, "/jobs") }
+			})
+		}, 0, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := busyTest(t, "acme/other")
+			e.appPace()
+			run := e.hub.add("acme/other", 7, e.at(5), "in_progress", selfHosted, "in_progress", "in_progress")
+			e.hub.edit(func() { run.jobs[0].RunnerName, run.jobs[1].RunnerName = "build-1-a", "build-1-b" })
+			r := api.RunnerState{RootHash: "000000000001", Name: "build-1-a", Scope: "acme", Listener: true, Busy: true}
+			e.beats(10, 120, r)
+			e.read(2 * time.Minute)
+			e.want("first read", 0)
+			c.change(e, run)
+			e.beats(130, 180, r)
+			ok, _, _ := e.hub.counts()
+			e.hub.edit(func() { e.hub.paths = nil })
+			e.read(3 * time.Minute)
+			e.want("second read", c.want)
+			next := 190
+			if name == "still running" {
+				if now, _, _ := e.hub.counts(); now != ok || e.hub.jobReads() != 1 {
+					t.Errorf("%d answers that were no 304, %d job lists; want 0 and 1", now-ok, e.hub.jobReads())
+				}
+				e.beats(190, 210, r)
+				e.full()
+				e.want("a full sync", 0)
+				next = 220
+			}
+			e.beats(next, 240, r)
+			e.read(4 * time.Minute)
+			e.want("third read", c.last)
 		})
 	}
 }
