@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,6 +29,7 @@ import (
 
 const (
 	fakeToken     = "ghs_FAKEINSTALLATIONTOKEN"
+	fakeAzure     = "FAKE-MANAGEMENT-BEARER"
 	fakeVault     = "FAKE-VAULT-BEARER"
 	fakeDashboard = "ask_FAKEDASHBOARDTOKEN0000000000000000"
 )
@@ -52,11 +54,13 @@ type world struct {
 	runners []ghRunner
 	holds   any // the dashboard's structuredContent; nil: HTTP 500
 	power   map[string]string
-	asked   []string        // "METHOD path" at GitHub
-	fail    map[string]int  // status for "METHOD path", instead of an answer
-	lose    map[string]bool // done, but the answer is lost
+	times   map[string]string // the shutdown schedule Azure has, by path
+	azure   []string          // "METHOD path" of the schedules
+	asked   []string          // "METHOD path" at GitHub
+	fail    map[string]int    // status for "METHOD path", instead of an answer
+	lose    map[string]bool   // done, but the answer is lost
 	before  func(what string)
-	deaf    bool              // GitHub answers a label write with success and changes nothing
+	deaf    bool              // a write is answered with success and changes nothing
 	granted string            // the right the token gets; "" is what was asked for
 	more    map[string]string // and others that nobody asked for
 	life    time.Duration     // of the token
@@ -66,12 +70,20 @@ type world struct {
 	loadErr error             // the list can't be used
 	raw     string            // the dashboard's whole answer, instead of holds
 	slow    map[string]bool   // by VM or "METHOD path": no answer until the asker gives up
+	live    time.Time         // since then the real time passes, too
 	log     strings.Builder
 }
 
 func (w *world) load() (File, error) { w.mu.Lock(); defer w.mu.Unlock(); return w.f, w.loadErr }
 
-func (w *world) clock() time.Time { w.mu.Lock(); defer w.mu.Unlock(); return w.now }
+func (w *world) clock() time.Time {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.live.IsZero() {
+		return w.now
+	}
+	return w.now.Add(time.Since(w.live))
+}
 
 func (w *world) Write(p []byte) (int, error) { w.mu.Lock(); defer w.mu.Unlock(); return w.log.Write(p) }
 
@@ -93,9 +105,10 @@ func relabel(r ghRunner, labels []string) ghRunner {
 
 func newWorld(t *testing.T, act bool) *world {
 	t.Helper()
-	w := &world{t: t, f: testFile(t), now: t0, power: map[string]string{}, fail: map[string]int{}, lose: map[string]bool{}, life: time.Hour, slow: map[string]bool{}}
+	w := &world{t: t, f: testFile(t), now: t0, power: map[string]string{}, times: map[string]string{}, fail: map[string]int{}, lose: map[string]bool{}, life: time.Hour, slow: map[string]bool{}}
 	w.f.Act = act
 	for _, m := range w.f.Machines {
+		w.setClock(m, "1400")
 		for _, r := range m.Runners {
 			w.runners = append(w.runners, gh(r))
 		}
@@ -114,7 +127,7 @@ func newWorld(t *testing.T, act bool) *world {
 	key := &vault{keyID: w.f.GitHub.VaultKeyID, base: srv.URL, http: newHTTP(requestTimeout),
 		token: func(context.Context, string) (string, error) { return fakeVault, nil }}
 	server := &holdReader{url: address, tokenFile: tokenFile, http: newHTTP(requestTimeout)}
-	w.k = &keeper{load: w.load, first: w.f, act: act, holds: server.read, now: w.clock, limits: usual,
+	w.k = &keeper{common: common{load: w.load, first: w.f, act: act, waits: &waits{}, holds: server.read, now: w.clock, limits: usual, log: slog.New(slog.NewTextHandler(w, nil))},
 		power: func(ctx context.Context, id string) (string, error) {
 			w.mu.Lock()
 			slow := w.slow[id]
@@ -131,7 +144,8 @@ func newWorld(t *testing.T, act bool) *world {
 		},
 		gh: &labelClient{base: srv.URL, org: "acme", app: "123", install: 456, write: act, sign: key.sign, http: newHTTP(requestTimeout), now: w.clock},
 	}
-	w.k.log = slog.New(slog.NewTextHandler(w, nil))
+	w.k.times = &renewer{shutdown: &shutdownClient{base: srv.URL, http: newHTTP(requestTimeout), token: func(context.Context, string) (string, error) { return fakeAzure, nil }}}
+	w.share()
 	return w
 }
 
@@ -151,12 +165,23 @@ func (w *world) advance(d time.Duration) {
 	w.now = w.now.Add(d)
 	if h, ok := w.holds.(*Holds); ok {
 		next := *h
-		next.AsOf = w.now
+		next.AsOf, next.LastDecisionAt = w.now, w.now
 		w.holds = &next
 	}
 }
 
-func (w *world) round() bool { w.t.Helper(); return w.k.round(context.Background()) }
+// round is one of each loop, first that for the shutdown times.
+func (w *world) round() bool { w.t.Helper(); w.renew(); return w.k.round(context.Background()) }
+
+// renew is a round for the shutdown times.
+func (w *world) renew() { w.share(); w.k.times.round(context.Background()) }
+
+// share gives the renewer what a test changed in the keeper.
+func (w *world) share() {
+	own := w.k.common
+	own.told, own.telling = w.k.times.told, nil
+	w.k.times.common = own
+}
 
 // labels is what GitHub has for a runner now.
 func (w *world) labels(id int64) []string {
@@ -225,8 +250,16 @@ func (w *world) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		}
 		reply(map[string]any{"jsonrpc": "2.0", "id": 1, "result": map[string]any{"isError": false, "structuredContent": w.holds}})
 		return
+	case strings.HasPrefix(r.URL.Path, "/subscriptions/"):
+		want(fakeAzure)
+		w.schedule(rw, r, what, body)
+		return
 	case strings.HasPrefix(r.URL.Path, "/keys/"):
 		want(fakeVault)
+		if status := w.fail["POST /keys"]; status != 0 {
+			http.Error(rw, "the body says "+fakeVault, status)
+			return
+		}
 		w.sign(what, r, body, reply)
 		return
 	}
@@ -319,6 +352,89 @@ func (w *world) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		w.t.Errorf("unexpected request %s", what)
 		rw.WriteHeader(http.StatusTeapot)
 	}
+}
+
+func schedulePath(m Machine) string { p, _, _ := strings.Cut(scheduleURL(m.AzureID), "?"); return p }
+
+// setClock gives a machine a whole schedule, with fields the keeper doesn't know.
+func (w *world) setClock(m Machine, clock string) {
+	w.times[schedulePath(m)] = `{"id":"` + schedulePath(m) + `","name":"x","type":"microsoft.devtestlab/schedules","location":"westus2","tags":{"a":"b"},` +
+		`"properties":{"status":"Enabled","taskType":"ComputeVmShutdownTask","dailyRecurrence":{"time":"` + clock + `"},"timeZoneId":"UTC",` +
+		`"notificationSettings":{"status":"Disabled","timeInMinutes":30},"targetResourceId":"` + m.AzureID + `","newField":[1,2],` +
+		`"createdDate":"2026-12-01T00:00:00Z","provisioningState":"Succeeded","uniqueIdentifier":"u"}}`
+}
+
+func (w *world) schedule(rw http.ResponseWriter, r *http.Request, what string, body []byte) {
+	if w.before != nil {
+		w.before(what)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.azure = append(w.azure, what)
+	if r.URL.RawQuery != "api-version=2018-09-15" || r.Method != http.MethodGet && r.Method != http.MethodPut {
+		w.t.Errorf("unexpected request %s?%s", what, r.URL.RawQuery)
+	}
+	if w.slow[what] {
+		w.mu.Unlock()
+		<-r.Context().Done()
+		w.mu.Lock()
+		return
+	}
+	if status := w.fail[what]; status != 0 {
+		http.Error(rw, "the body says "+fakeAzure, status)
+		return
+	}
+	if w.times[r.URL.Path] == "" {
+		http.Error(rw, `{"error":{"code":"ResourceNotFound"}}`, http.StatusNotFound)
+		return
+	}
+	if r.Method == http.MethodPut {
+		var doc struct {
+			Properties struct {
+				Daily struct{ Time string } `json:"dailyRecurrence"`
+			} `json:"properties"`
+		}
+		_ = json.Unmarshal(body, &doc)
+		for _, m := range w.f.Machines {
+			if schedulePath(m) != r.URL.Path {
+				continue
+			}
+			// All of the schedule but the time and what Azure sets itself.
+			old := w.times[r.URL.Path]
+			w.setClock(m, doc.Properties.Daily.Time)
+			var sent, want map[string]any
+			_ = json.Unmarshal(body, &sent)
+			_ = json.Unmarshal([]byte(w.times[r.URL.Path]), &want)
+			for _, k := range []string{"id", "name", "type"} {
+				delete(want, k)
+			}
+			for _, k := range []string{"createdDate", "provisioningState", "uniqueIdentifier"} {
+				delete(want["properties"].(map[string]any), k)
+			}
+			if !reflect.DeepEqual(sent, want) {
+				w.t.Errorf("sent %s", body)
+			}
+			if w.deaf {
+				w.times[r.URL.Path] = old
+			}
+		}
+		if w.lose[what] {
+			rw.Header().Set("Content-Length", "100000")
+		}
+	}
+	fmt.Fprint(rw, w.times[r.URL.Path])
+}
+
+// moves is every write of a shutdown time.
+func (w *world) moves() (n int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, a := range w.azure {
+		if strings.HasPrefix(a, "PUT ") {
+			n++
+		}
+	}
+	return n
 }
 
 func (w *world) sign(what string, r *http.Request, body []byte, reply func(any)) {

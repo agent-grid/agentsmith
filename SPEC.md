@@ -2807,9 +2807,9 @@ A test reads the codes from the source and fails when one has no level. A critic
 
 ### 3.12 The keeper: hold and release runners before a stop
 
-`agentsmith keeper` (#916) is a program of its own on the management host, under its own OS account. It is not the agent's keeper of managed runners (§3.2). It takes the labels off the runners of a machine that is about to be stopped, so that GitHub gives them no new job by label, and puts them back. A job that names only a runner group can still reach a held runner; the server's proof looks for those (§3.10). Later it also moves the cloud's own shutdown time on. The server decides, asks for a hold, proves it and sends the power request (§3.10). The keeper only carries out, and never decides that a machine may stop.
+`agentsmith keeper` (#916) is a program of its own on the management host, under its own OS account. It is not the agent's keeper of managed runners (§3.2). It takes the labels off the runners of a machine that is about to be stopped, so that GitHub gives them no new job by label, and puts them back. A job that names only a runner group can still reach a held runner; the server's proof looks for those (§3.10). It also moves the cloud's own shutdown time on. The server decides, asks for a hold, proves it and sends the power request (§3.10). The keeper only carries out, and never decides that a machine may stop.
 
-**Built so far:** the list, the decision, `keeper check` and `keeper run`. It is off: nothing starts it, and `act` is false unless the file says otherwise. The shutdown time, the service and the outside alarm come later.
+**Built so far:** the list, the decision, `keeper check` and `keeper run`. It is off: nothing starts it, and `act` is false unless the file says otherwise. The service and the outside alarm come later.
 
 **Why apart.** The server gets no right to change runners, so neither its web interface nor its accounts reach that right. The keeper has no inbound port and no way to write to the server, and can't start or stop a machine.
 
@@ -2858,7 +2858,8 @@ Each round compares the server's holds (`scaler_holds`) with what GitHub shows o
 | `hold`, `max_held` machines are held | normal | waits; `held_enough`. The oldest hold goes first. A machine counts as held when any runner on it has the hold label, alone or with others, in the file or not, or its runners could not be read; so does each held runner of no listed machine |
 | `stop_sent` | any, also not read | nothing and no report, whatever its age |
 | `release` | held or partly held | puts the normal labels back, each round until GitHub shows them. A runner with other labels stays as it is; `labels_changed` |
-| `hold` or none | a runner is gone or has another name | nothing; `roster_differs` |
+| `hold` | a runner is gone or has another name | nothing; `roster_differs` |
+| none | the same | `roster_differs`; the others go by "Held alone" when they are held |
 | `release` | the same | the runners of the file that are there and held go back to normal; `roster_differs`. One that is gone must not keep the others |
 | any but `stop_sent`, and the hold has other runners or labels than the file, or a hold of another machine has a runner of this one | any | nothing; `roster_differs` |
 | any other, or none | the runners were not read | nothing; `not_read` |
@@ -2867,8 +2868,8 @@ Each round compares the server's holds (`scaler_holds`) with what GitHub shows o
 
 **Silent or in disagreement.** Two different things:
 
-- The server is **silent** when there is no answer, or one that is not `complete`, or whose `as_of` is over 60 seconds from the keeper's clock, before or after (`no_answer`). No hold is set or released by it, and "Held alone" goes on.
-- An answer that is whole and recent but does not fit, says that the server is there and may be stopping a machine: an unknown phase, no list of holds, two holds for a machine, an `id` that is no number, a `machine_id` that can't be one, a `since` that is missing or after `as_of`, no list of runners, or a runner without its id, name, scope or labels (`bad_answer`), or another `hold_label` than the file's (`hold_label`). Nothing is written, and every wait of "Held alone" begins again.
+- The server is **silent** when there is no answer, or one that is not `complete`, or whose `as_of` is over 30 seconds from the keeper's clock when it comes, before or after (`no_answer`). No hold is set or released by it, and "Held alone" goes on.
+- An answer that is whole and recent but does not fit, says that the server is there and may be stopping a machine: an unknown phase, no list of holds, two holds for a machine, an `id` that is no number, a `machine_id` that can't be one, a `since` that is missing or after `as_of`, no runners, or a runner without its id, name, scope or labels (`bad_answer`), or another `hold_label` than the file's (`hold_label`). Nothing is written, and every wait of "Held alone" begins again.
 
 **Held alone.** A machine can be held while no hold explains it: the server was restored from a backup, or it is silent. A stop may still be under way, since the server sends one up to 15 minutes after its hold was asked for, and it can be alive while the keeper does not reach it. So the labels of the file go back only when all of this holds:
 
@@ -2880,23 +2881,38 @@ The wait is only in memory. A restart, two minutes in which nobody looked (betwe
 
 #### `keeper run`
 
-Every 15 seconds, for at most 45 seconds: read the list; GitHub's runners (20 seconds) and beside them the power state of every machine held alone (10 seconds for all of them); last the server's holds (10 seconds); decide; write (15 seconds for each runner). So a cloud or a runner that does not answer takes no time from the rest.
+Every 15 seconds, for at most 45 seconds: read the list; GitHub's runners (20 seconds) and beside them the power state of every machine held alone (10 seconds for all of them); last the server's holds (10 seconds); decide; write (15 seconds for each runner, 30 for all). The shutdown times have a loop of their own beside it (below), so nothing that GitHub or a runner does delays them. An answer is good for 30 seconds after it came at least, so nothing that rests on it runs out of it in the normal course. So a cloud or a runner that does not answer takes no time from the rest.
 
 - **Four requests to GitHub and no other:** make an installation token, list the organization's runners, read one runner, set the labels of one runner. A test holds the same list. Nothing in the keeper can add, remove or regroup a runner.
 - **Sign-in:** the key of the GitHub App stays in Azure Key Vault, which only signs (RS256). The token is asked for one right, self-hosted runners of the organization (`write`, with `--watch-only` `read`), lives an hour and stays in memory. An answer with another right, or with one more than `metadata: read`, is refused.
 - **Before every write** the runner is read by its id. It is changed only when it has the name of the file and still the labels that the decision saw, the list is read again and still the same, and the server's answer is at most 60 seconds old, a hold at most 15 minutes. Both ages count from when the server was asked, so a slow answer is no younger. When the list has changed, the round ends there, and a wait of "Held alone" goes on only for an entry that stayed the same. The token is renewed before that read, never after it. Each request goes out once, on a connection of its own.
-- **Order:** releases before holds, and first the runner that was not tried for the longest time. A hold that fails on one runner ends there for its machine; a release goes on with the other runners. A pause that GitHub asks for ends the round, and who was not tried by then comes first after it. A lost answer is not sent again: the next round reads first.
+- **Order:** one queue. A runner whose write failed goes behind all that have not failed since, so everybody gets to the front, also when GitHub hangs with some of them. Among those without a failure releases come before holds. The short rest of the time, or a round that ends there, is no try, except for the first of the round and for one that GitHub refused with a pause. A hold that fails on one runner ends there for its machine; a release goes on with the other runners. A pause that GitHub asks for ends the round, and who was not tried by then comes first after it. A lost answer is not sent again: the next round reads first.
 - **A label that GitHub set itself** (any `type` but `custom`) can't be taken off, so such a machine is never held (`default_label`).
 - **Rates:** one list request per 100 runners and round, 240 an hour, and two for each label write. After a 403 or 429 nothing is sent until the latest time that GitHub named, at least a minute, and twice as long each time in a row (15 minutes at most without a word of GitHub, 24 hours with one).
 - **An answer of the server in another form** counts as disagreement (`bad_answer`), not as silence: with HTTP 200, all that is not exactly one JSON-RPC answer to the request (a result or an error, never both, also not as `null`; a tool error without holds), or has a field twice, in another case or missing. No answer, one that was cut off, another HTTP status and an error that the server names are silence.
 - **One writer:** a lock on the folder of the list, which no setting moves, allows one keeper with `act` on the host. It refuses to run as root, which could change its own list. Stop the keeper before you replace that folder itself: the lock stays with the old one.
 - The list is read again in each round. A refused or missing one stops all writes (`list_refused`), another switch, sign-in or organization needs a restart (`restart_needed`). A held runner that is not in the list is reported (`still_held`).
-- `--watch-only` does the same, reads each runner too, and logs what it would write.
+- `--watch-only` does the same, reads each runner too, and logs what it would write. Whoever was looked at goes behind the others, since nothing changes.
 - It logs a report when it begins and when it is over, not in between. No token, header or body is ever logged, and no machine name that only the server knows: `check --online` gives the number of its hold. Without TLS the dashboard is never asked through a proxy.
+
+#### Shutdown times
+
+Azure turns each listed machine off at a time of day (UTC). That is the guard for when the server is gone, so the time moves on only while the server decides.
+
+- Every 15 minutes for each listed machine, on or off, held, being stopped or set aside: read the schedule, write it back with the time `lead_s` from now, read it again. Only then it counts as done. After a failure it is tried again a minute later, and always reads first.
+- **Only later.** The new time is written when it is over 5 minutes later than the next one Azure has, counted over midnight. A minute that has begun is gone, so its next one is tomorrow. A time further away than `lead_s` stays.
+- **Nothing but the time changes.** Azure replaces the whole schedule, so all other fields go back as they were read. A schedule is never made, turned on or turned off on purpose, and an answer that says it was made (201) counts as a failure. Azure documents no condition for this write, so an edit by somebody else between the read and the write, a moment later, is lost. **While the keeper runs with `act`, it is the only one that edits these schedules: stop it before you change, turn off or delete one, and before another program does.** One that is missing, off, not daily, not in UTC or of another VM is left alone (`shutdown_unfit`).
+- **Only while the server decides:** its answer is whole, recent and fits, and `last_decision_at` is there and at most 15 minutes old by both clocks, counted like the ages above. Otherwise nothing is written (`no_decision`), and Azure turns the machines off at the time they have.
+- A loop of its own, every 15 seconds: read the list; when something is due, ask the server (10 seconds), then at most 20 seconds for the times and 8 seconds for each. It has an Azure sign-in of its own, so one that hangs for the labels does not hold it up. It shares two things with the rounds for the labels: the result, which they report, and what it hears of a hold or a disagreement, which ends a wait of "Held alone", also right before the labels would go back.
+- **Order:** the longest due first, and those whose last try failed take turns with the others. So a failed one gets its next try soon, however many wait, and many that fail keep nobody else waiting. One that can't get its 8 seconds any more keeps its turn. The 15 minutes and the minute count from the start of a try, so a host that slept in the middle of one is late at once. When Azure takes 7 seconds for each, two fit into a round, and about 100 machines get their turn every 15 minutes; with more, or with many that hang, the turns come later and those that fail take up to half of them.
+- Pauses and ages count by the wall clock or the monotonic one, whichever went further: a host that slept looks at every machine that got due meanwhile.
+- A failure is reported until a later try went well, also while the server is silent.
+- Right before the write the list is read again and must be the same, and the server's answer and decision must still be recent. The write goes out once, with the token of the read before it.
+- **Rights:** `Microsoft.DevTestLab/schedules/read` and `write`, and `Microsoft.Compute/virtualMachines/read` and `instanceView/read`; no start, no deallocate. Microsoft does not say whether writing a schedule also needs a right on its VM. Test that with the new identity before `act`; if it does, decide anew instead of giving more.
 
 #### `keeper check`
 
-Reads the list and says whether it is valid, with `--json` as an object. Exit 0 valid, 3 no list, 6 refused. It sends nothing. With `--online` it also asks the server and GitHub, changes nothing, and exits 6 when a runner of the list is gone or has another name (one that is missing in the list can't be seen: GitHub doesn't say which machine a runner is on), one has other labels or one that can't be taken off, the hold labels differ, a hold has other runners or labels than the list, or a machine that was taken out is still held; 4 when it got no answer.
+Reads the list and says whether it is valid, with `--json` as an object. Exit 0 valid, 3 no list, 6 refused. It sends nothing. With `--online` it also asks the server, GitHub and Azure, changes nothing, and exits 6 when a runner of the list is gone or has another name (one that is missing in the list can't be seen: GitHub doesn't say which machine a runner is on), one has other labels or one that can't be taken off, the hold labels differ, a hold has other runners or labels than the list, Azure has no fitting shutdown time for a machine, or a machine that was taken out is still held; 4 when it got no answer.
 
 ## 4. Security model
 

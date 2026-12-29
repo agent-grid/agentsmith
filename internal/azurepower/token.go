@@ -50,10 +50,20 @@ func (c *Client) bearer(ctx context.Context, refused string) (string, *Error) {
 // VaultToken is a token for Azure Key Vault, for the caller's own request: this
 // package sends none to a vault. refused is a token the vault answered 401, or "".
 func (c *Client) VaultToken(ctx context.Context, refused string) (string, error) {
+	return c.tokenFor(ctx, vaultURL, &c.vault, refused)
+}
+
+// ManagementToken is a token for the management host, for the one request that
+// is not in this package: the keeper's move of a shutdown time (SPEC.md §3.12).
+func (c *Client) ManagementToken(ctx context.Context, refused string) (string, error) {
+	return c.tokenFor(ctx, managementURL, &c.cached, refused)
+}
+
+func (c *Client) tokenFor(ctx context.Context, resource string, cached *token, refused string) (string, error) {
 	if now := c.now(); now.Before(c.cert.notBefore) || !now.Before(c.cert.notAfter) {
 		return "", &Error{Code: CodeCredential, Definite: true}
 	}
-	value, err := c.bearerFor(ctx, vaultURL, &c.vault, refused)
+	value, err := c.bearerFor(ctx, resource, cached, refused)
 	return value, orNil(err)
 }
 
