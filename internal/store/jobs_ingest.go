@@ -199,19 +199,38 @@ func (s *Store) SaveOpenRunJobs(ctx context.Context, repo string, run github.Run
 		run.Started = &at
 	}
 	toCome = RunWithoutJobs(run, jobs, now)
-	for _, job := range jobs {
-		if err := upsertPollJob(ctx, tx, repo, run, job, attempt, now); err != nil {
+	if len(jobs) != 0 {
+		stmt, err := tx.PrepareContext(ctx, upsertPollJobSQL)
+		if err != nil {
 			return false, err
+		}
+		defer stmt.Close()
+		for _, job := range jobs {
+			if err := upsertPollJob(ctx, stmt, repo, run, job, attempt, now); err != nil {
+				return false, err
+			}
 		}
 	}
 	if err := attributeJobs(ctx, tx, "run_id=?", run.ID, now); err != nil {
 		return false, err
 	}
-	if err := resolveWindowsServiceJobs(ctx, tx, now, windowsRunScope, run.ID); err != nil {
+	// These joins cannot match without a Windows host or an unmatched
+	// usage record respectively. Check inside the same write transaction.
+	var windows, usage bool
+	if err := tx.QueryRowContext(ctx, `SELECT
+		EXISTS(SELECT 1 FROM machines WHERE os='windows' AND revoked_at IS NULL),
+		EXISTS(SELECT 1 FROM job_usage WHERE job_id IS NULL)`).Scan(&windows, &usage); err != nil {
 		return false, err
 	}
-	if err := matchJobUsage(ctx, tx, usageOfRun, run.ID); err != nil {
-		return false, err
+	if windows {
+		if err := resolveWindowsServiceJobs(ctx, tx, now, windowsRunScope, run.ID); err != nil {
+			return false, err
+		}
+	}
+	if usage {
+		if err := matchJobUsage(ctx, tx, usageOfRun, run.ID); err != nil {
+			return false, err
+		}
 	}
 	synced := any(run.Updated.Unix())
 	if toCome {
@@ -284,7 +303,24 @@ func (s *Store) ConfirmUnchangedRunJobs(ctx context.Context, repo string, run gi
 	return true, tx.Commit()
 }
 
-func upsertPollJob(ctx context.Context, tx *sql.Tx, repo string, run github.Run, job github.Job, attempt int, now time.Time) error {
+const upsertPollJobSQL = `INSERT INTO jobs(id,run_id,run_attempt,repo,workflow_name,name,head_branch,
+	head_sha,event,status,conclusion,created_at,started_at,completed_at,runner_id,runner_name,runner_group_name,labels_json,html_url,synced_at,
+	first_waiting_at,first_started_seen_at)
+	VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	ON CONFLICT(id) DO UPDATE SET run_attempt=CASE WHEN ? THEN jobs.run_attempt ELSE excluded.run_attempt END,
+	repo=excluded.repo,workflow_name=excluded.workflow_name,name=excluded.name,
+	head_branch=excluded.head_branch,head_sha=excluded.head_sha,event=excluded.event,status=excluded.status,
+	conclusion=excluded.conclusion,created_at=excluded.created_at,started_at=excluded.started_at,completed_at=excluded.completed_at,
+	ran_on=CASE WHEN jobs.runner_id IS excluded.runner_id AND jobs.runner_name=excluded.runner_name THEN jobs.ran_on ELSE '' END,
+	machine_id=CASE WHEN jobs.runner_id IS excluded.runner_id AND jobs.runner_name=excluded.runner_name THEN jobs.machine_id END,
+	runner_id=excluded.runner_id,runner_name=excluded.runner_name,runner_group_name=excluded.runner_group_name,
+	labels_json=excluded.labels_json,html_url=excluded.html_url,synced_at=excluded.synced_at,
+	first_waiting_at=COALESCE(jobs.first_waiting_at,excluded.first_waiting_at),
+	first_started_seen_at=COALESCE(jobs.first_started_seen_at,excluded.first_started_seen_at),
+	released_at=CASE WHEN excluded.status IN ('waiting','pending') THEN NULL
+	  WHEN jobs.status IN ('waiting','pending') AND excluded.status IN ('queued','in_progress','completed') THEN ? ELSE jobs.released_at END`
+
+func upsertPollJob(ctx context.Context, stmt *sql.Stmt, repo string, run github.Run, job github.Job, attempt int, now time.Time) error {
 	if JobNotStarted(job.Status) {
 		job.Started = nil
 	}
@@ -311,22 +347,7 @@ func upsertPollJob(ctx context.Context, tx *sql.Tx, repo string, run github.Run,
 	if job.Status == "completed" && job.RunnerID == nil && job.RunnerName == "" {
 		released = nil // it ended while it was held: its start is none (NeverStarted)
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO jobs(id,run_id,run_attempt,repo,workflow_name,name,head_branch,
-	head_sha,event,status,conclusion,created_at,started_at,completed_at,runner_id,runner_name,runner_group_name,labels_json,html_url,synced_at,
-	first_waiting_at,first_started_seen_at)
-	VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-	ON CONFLICT(id) DO UPDATE SET run_attempt=CASE WHEN ? THEN jobs.run_attempt ELSE excluded.run_attempt END,
-	repo=excluded.repo,workflow_name=excluded.workflow_name,name=excluded.name,
-	head_branch=excluded.head_branch,head_sha=excluded.head_sha,event=excluded.event,status=excluded.status,
-	conclusion=excluded.conclusion,created_at=excluded.created_at,started_at=excluded.started_at,completed_at=excluded.completed_at,
-	ran_on=CASE WHEN jobs.runner_id IS excluded.runner_id AND jobs.runner_name=excluded.runner_name THEN jobs.ran_on ELSE '' END,
-	machine_id=CASE WHEN jobs.runner_id IS excluded.runner_id AND jobs.runner_name=excluded.runner_name THEN jobs.machine_id END,
-	runner_id=excluded.runner_id,runner_name=excluded.runner_name,runner_group_name=excluded.runner_group_name,
-	labels_json=excluded.labels_json,html_url=excluded.html_url,synced_at=excluded.synced_at,
-	first_waiting_at=COALESCE(jobs.first_waiting_at,excluded.first_waiting_at),
-	first_started_seen_at=COALESCE(jobs.first_started_seen_at,excluded.first_started_seen_at),
-	released_at=CASE WHEN excluded.status IN ('waiting','pending') THEN NULL
-	  WHEN jobs.status IN ('waiting','pending') AND excluded.status IN ('queued','in_progress','completed') THEN ? ELSE jobs.released_at END`,
+	_, err := stmt.ExecContext(ctx,
 		job.ID, run.ID, job.Attempt, repo, firstText(job.Workflow, run.Name), job.Name, firstText(job.Branch, run.Branch),
 		firstText(job.SHA, run.SHA), firstText(job.Event, run.Event), job.Status, job.Conclusion, job.Created.Unix(),
 		jobUnix(job.Started), jobUnix(job.Completed), job.RunnerID, job.RunnerName, job.RunnerGroup, jobLabels(job.Labels), job.URL, now.Unix(), firstSeen(job.Status == "queued"), firstSeen(job.Started != nil), missingAttempt, released)
