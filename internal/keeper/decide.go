@@ -80,7 +80,8 @@ func (h *Holds) understood() bool {
 			return false
 		}
 		// A runner without its scope or id could be one of ours unseen.
-		if x.Runners == nil || slices.ContainsFunc(x.Runners, func(r Runner) bool {
+		// And no hold is for a machine without runners.
+		if len(x.Runners) == 0 || slices.ContainsFunc(x.Runners, func(r Runner) bool {
 			return r.GitHubID <= 0 || r.Name == "" || !anyScopeRE.MatchString(r.Scope) || r.Labels == nil || slices.Contains(r.Labels, "")
 		}) {
 			return false

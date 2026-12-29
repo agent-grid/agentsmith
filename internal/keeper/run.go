@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -174,7 +175,7 @@ func (k *keeper) refused(f File, err error) string {
 	case err != nil:
 		k.tell("the list can't be used", "error", err)
 		code = ListRefused
-	case f.Connection != k.first.Connection || f.Act != k.first.Act || f.org() != k.first.org():
+	case f.Connection != k.first.Connection || f.Act != k.first.Act || !strings.EqualFold(f.org(), k.first.org()):
 		code = RestartNeeded
 	default:
 		return ""
@@ -349,7 +350,7 @@ func (k *keeper) writeOne(ctx context.Context, in Input, w Write) (code string, 
 	}
 	if !awake || !in.stands(w, k.now()) {
 		k.tell("the decision is too old: the next round decides", about...)
-		return WriteFailed, !awake
+		return WriteFailed, !awake || in.age(k.now()) > maxAnswerAge
 	}
 	if !k.act {
 		k.tell("would set labels", append(about, "labels", w.Labels)...)

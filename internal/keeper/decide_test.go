@@ -206,6 +206,7 @@ func TestDecideAnswers(t *testing.T) {
 		"two for a machine":    {func(h *Holds) { h.Holds = append(h.Holds, holdOf(m, 2, PhaseRelease)) }, BadAnswer},
 		"one id twice":         {func(h *Holds) { h.Holds = append(h.Holds, holdOf(f.Machines[1], 1, PhaseHold)) }, BadAnswer},
 		"no list":              {func(h *Holds) { h.Holds = nil }, BadAnswer},
+		"an empty list":        {func(h *Holds) { h.Holds[0].Runners = []Runner{} }, BadAnswer},
 		"no runners":           {func(h *Holds) { h.Holds[0].Runners = nil }, BadAnswer},
 		"runner without id":    {func(h *Holds) { h.Holds[0].Runners[1].GitHubID = 0 }, BadAnswer},
 		"runner without name":  {func(h *Holds) { h.Holds[0].Runners[1].Name = "" }, BadAnswer},
@@ -607,7 +608,7 @@ func TestDecideCloudMinuteIsBetweenReads(t *testing.T) {
 func TestDecideMachineOfTheServer(t *testing.T) {
 	f := testFile(t)
 	h := holdOf(f.Machines[0], 1, PhaseHold)
-	h.Runners = []Runner{}
+	h.Runners = []Runner{{GitHubID: 99, Name: "x", Scope: "acme", Labels: []string{"linux"}}}
 	for id, want := range map[string]string{"": BadAnswer, "a b": BadAnswer, "m9\n": BadAnswer, "ask_FAKE": NotListed} {
 		h.MachineID = id
 		got := Decide(Input{File: f, Holds: answer(h), Seen: allNormal(f), Now: t0})
@@ -649,6 +650,19 @@ func TestStands(t *testing.T) {
 		}
 		if got := in.stands(Write{MachineID: "m1", Hold: c.hold}, t0.Add(c.now)); got != c.want {
 			t.Errorf("%s: %t", name, got)
+		}
+	}
+}
+
+// An answer that took over a minute is none, however recent it says it is.
+func TestDecideSlowAnswer(t *testing.T) {
+	f := testFile(t)
+	for ago, want := range map[time.Duration]int{time.Minute: 2, 61 * time.Second: 0} {
+		h := holdOf(f.Machines[0], 1, PhaseHold)
+		h.Since = t0.Add(-2 * time.Minute)
+		got := Decide(Input{File: f, Holds: answer(h), Seen: allNormal(f), Now: t0, Asked: t0.Add(-ago)})
+		if len(got.Writes) != want || want == 0 && !slices.Contains(got.Reports, Report{"", NoAnswer}) {
+			t.Errorf("%s: %+v", ago, got)
 		}
 	}
 }

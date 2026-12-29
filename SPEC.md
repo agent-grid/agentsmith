@@ -2832,7 +2832,8 @@ Each round compares the server's holds (`scaler_holds`) with what GitHub shows o
 | `hold`, `max_held` machines are held | normal | waits; `held_enough`. The oldest hold goes first. A machine counts as held when any runner on it has the hold label, alone or with others, in the file or not, or its runners could not be read; so does each held runner of no listed machine |
 | `stop_sent` | any, also not read | nothing and no report, whatever its age |
 | `release` | held or partly held | puts the normal labels back, each round until GitHub shows them. A runner with other labels stays as it is; `labels_changed` |
-| `hold` or none | a runner is gone or has another name | nothing; `roster_differs` |
+| `hold` | a runner is gone or has another name | nothing; `roster_differs` |
+| none | the same | `roster_differs`; the others go by "Held alone" when they are held |
 | `release` | the same | the runners of the file that are there and held go back to normal; `roster_differs`. One that is gone must not keep the others |
 | any but `stop_sent`, and the hold has other runners or labels than the file, or a hold of another machine has a runner of this one | any | nothing; `roster_differs` |
 | any other, or none | the runners were not read | nothing; `not_read` |
@@ -2842,7 +2843,7 @@ Each round compares the server's holds (`scaler_holds`) with what GitHub shows o
 **Silent or in disagreement.** Two different things:
 
 - The server is **silent** when there is no answer, or one that is not `complete`, or whose `as_of` is over 60 seconds from the keeper's clock, before or after (`no_answer`). No hold is set or released by it, and "Held alone" goes on.
-- An answer that is whole and recent but does not fit, says that the server is there and may be stopping a machine: an unknown phase, no list of holds, two holds for a machine, an `id` that is no number, a `machine_id` that can't be one, a `since` that is missing or after `as_of`, no list of runners, or a runner without its id, name, scope or labels (`bad_answer`), or another `hold_label` than the file's (`hold_label`). Nothing is written, and every wait of "Held alone" begins again.
+- An answer that is whole and recent but does not fit, says that the server is there and may be stopping a machine: an unknown phase, no list of holds, two holds for a machine, an `id` that is no number, a `machine_id` that can't be one, a `since` that is missing or after `as_of`, no runners, or a runner without its id, name, scope or labels (`bad_answer`), or another `hold_label` than the file's (`hold_label`). Nothing is written, and every wait of "Held alone" begins again.
 
 **Held alone.** A machine can be held while no hold explains it: the server was restored from a backup, or it is silent. A stop may still be under way, since the server sends one up to 15 minutes after its hold was asked for, and it can be alive while the keeper does not reach it. So the labels of the file go back only when all of this holds:
 
