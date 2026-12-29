@@ -368,6 +368,55 @@ func TestJobNotTakenOneAlwaysFails(t *testing.T) {
 	}
 }
 
+// A day beside a job that always fails, with syncs 7 or 8 minutes apart: the
+// older jobs are read soon, and so is a new one every two hours.
+func TestJobNotTakenDayBesideABadJob(t *testing.T) {
+	for _, status := range []int{http.StatusBadGateway, http.StatusNotFound} {
+		for _, every := range []time.Duration{7 * time.Minute, 8 * time.Minute} {
+			t.Run(fmt.Sprint(status, " ", every), func(t *testing.T) {
+				e := newNotTakenEnv(t)
+				start, newest := e.now(), int64(10)
+				e.job(1, 0, "")
+				e.fails(1, status)
+				e.job(2, time.Minute, notes(replaced))
+				e.job(3, 2*time.Minute, notes(replaced))
+				// The first 404 looks like a refusal, which holds for an hour.
+				soon := map[int]time.Duration{http.StatusBadGateway: 10 * time.Minute, http.StatusNotFound: 70 * time.Minute}[status]
+				ended, read, bad := map[int64]time.Duration{2: 0, 3: 0}, map[int64]bool{}, 0
+				for e.now().Sub(start) < 23*time.Hour {
+					at := e.now().Sub(start)
+					if at >= time.Duration(newest-9)*2*time.Hour {
+						newest++
+						ended[newest] = at
+						e.job(newest, 0, notes(replaced))
+					}
+					for _, id := range e.sync() {
+						if read[id] = true; id == 1 {
+							bad++
+						}
+					}
+					for id, since := range ended {
+						limit := 40 * time.Minute // half an hour's pause, and a sync
+						if id < 10 {
+							limit = soon
+						}
+						if !read[id] && at-since > limit {
+							t.Fatalf("job %d isn't read %s after it ended", id, at-since)
+						}
+					}
+					if status == http.StatusNotFound {
+						e.wantRefused(fmt.Sprint("after ", at), at < soon && !read[2])
+					}
+					e.advance(every)
+				}
+				if most := map[int]int{http.StatusBadGateway: 60, http.StatusNotFound: 6}[status]; newest < 20 || bad > most {
+					t.Errorf("%d new jobs; asked about the bad one %d times, at most %d", newest-10, bad, most)
+				}
+			})
+		}
+	}
+}
+
 // Many jobs behind a long sign-in failure: one request at a time for the
 // repository while it lasts, then at most five in a sync, until all are found.
 func TestJobNotTakenBacklog(t *testing.T) {
