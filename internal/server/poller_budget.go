@@ -613,10 +613,15 @@ func (b githubBudget) fastUsed(now time.Time) (used int) {
 
 // queuePerRead is how many counted requests one fast read may make, so that
 // reads at the interval of set stay within limit an hour, less what is left for
-// the scaler (scalerReserve). Runs with waiting jobs are read first
-// (queueCycle.run).
+// the scaler (scalerReserve) and, while it may stop machines, half as much again:
+// with more to spare one read for a hold covers more repositories (fastSpare).
+// Runs with waiting jobs are read first (queueCycle.run).
 func (c pollCredential) queuePerRead(set api.Settings, limit int) int {
-	return max(8, (limit-scalerReserve(c, set.Scaler, limit))*c.queueIntervalS(set.QueueIntervalS)/3600)
+	reserve := scalerReserve(c, set.Scaler, limit)
+	if set.Scaler.StopEnabled {
+		reserve += reserve / 2
+	}
+	return max(8, (limit-reserve)*c.queueIntervalS(set.QueueIntervalS)/3600)
 }
 
 // fastSpare is how many requests the reads of a hold may make now so that neither

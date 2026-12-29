@@ -182,11 +182,16 @@ The warning `hold_not_set` means that 2 minutes after the dashboard asked for a 
 
 A job that waits and could run on the machine ends the hold, so with one pool of equal runners machines are stopped only when nothing waits. See SPEC.md §3.10 "The hold before a stop".
 
-**In a busy hour the dashboard may put stops off.** Its checks before a stop get only those GitHub requests that are left when the reads of the waiting jobs and the starts have theirs. When there are none, the settings card says "there is too much to read at GitHub at once" and the 5 minutes begin again. After 15 minutes without a stop the machine gets its old labels back, and its turn comes again later. No job is lost by this, and starts come first; the machine only stays on longer. If the card says so in quiet hours too, there are three possible causes:
+**In a busy hour the dashboard may put stops off.** Its checks before a stop get only those GitHub requests that are left when the reads of the waiting jobs and the starts have theirs. When there are none, the settings card says "there is too much to read at GitHub at once" and the 5 minutes begin again. After 15 minutes without a stop the machine gets its old labels back, and its turn comes again later. No job is lost by this, and starts come first; the machine only stays on longer. If the card says so in quiet hours too, there are four possible causes:
 
 - Another tool uses up the requests of the same GitHub App. The Overview shows how many are left.
 - **GitHub App: requests per hour** (Settings → GitHub) is set too low. With fewer than about 520 an hour no machine is stopped.
-- Too many repositories may use the machine's runners. With more than about a dozen it is never stopped.
+- Too many repositories may use the machine's runners. How many are too many depends on the same setting: with the default a machine with more than 40 is never stopped, with 2,000 requests an hour one with more than 27, with 1,000 one with more than 13.
+- Too many runs are waiting or running in those repositories, even if these runners can't take their jobs. The last check asks GitHub once for each of them: with the default setting a machine with two repositories isn't stopped while more than about 270 runs are open in them.
+
+**Slow answers from GitHub lower both limits,** because the last check has only 14 seconds. When an answer takes 0.3 seconds, the limit is about 24 repositories, or about 144 open runs in two repositories. A machine with more is held again and again and not stopped, and the card says "GitHub could not be read whole".
+
+All these limits are for waiting jobs that are read every 60 seconds, the default with a GitHub App (`queue_interval_s`). Read every 30 seconds with 1,000 requests an hour, no machine is stopped at all.
 
 ## Limit starts on a shared Linux machine
 

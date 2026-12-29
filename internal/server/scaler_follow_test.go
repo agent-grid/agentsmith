@@ -915,12 +915,12 @@ func (l *liveFixture) fastRead() {
 }
 
 // The queue read leaves requests for starts and for the holds before stops only
-// while one of them can be real.
+// while one of them can be real, and more while machines can be stopped.
 func TestScalerReserve(t *testing.T) {
 	for _, c := range []struct {
 		stops, starts bool
 		want          int
-	}{{true, true, 45}, {false, true, 45}, {true, false, 45}, {false, false, 50}} {
+	}{{true, true, 42}, {false, true, 45}, {true, false, 42}, {false, false, 50}} {
 		l := newLiveFixture(t)
 		l.live(c.stops, c.starts)
 		hub := l.polled()
@@ -938,6 +938,31 @@ func TestScalerReserve(t *testing.T) {
 	login := pollCredential{Source: api.SourcePollToken}
 	if n := scalerReserve(login, api.ScalerSettings{Mode: api.ScalerDryRun, StartEnabled: true}, 1400); n != 0 {
 		t.Errorf("%d of a login's requests are kept free", n)
+	}
+}
+
+// Only stops take the extra part from the queue read. Without them, with the scaler
+// off and with a person's login a read makes as many requests as ever.
+func TestStopsAloneTakeMoreFromTheQueueRead(t *testing.T) {
+	const app, login = api.SourceAppToken, api.SourcePollToken
+	on, off := api.ScalerDryRun, api.ScalerOff
+	for _, c := range []struct {
+		source        string
+		mode          string
+		stops, starts bool
+		limit, every  int
+		want          int
+	}{
+		{app, on, false, false, 3000, 60, 50}, {app, on, false, true, 3000, 60, 45}, {app, on, true, false, 3000, 60, 42}, {app, on, true, true, 3000, 60, 42},
+		{app, on, false, false, 3000, 90, 75}, {app, on, false, true, 3000, 90, 67}, {app, on, true, true, 3000, 90, 63},
+		{app, on, false, false, 1000, 60, 16}, {app, on, false, true, 1000, 60, 15}, {app, on, true, true, 1000, 60, 14},
+		{app, on, false, true, 400, 60, 8}, {app, on, true, true, 400, 60, 8},
+		{app, off, true, true, 3000, 60, 50}, {login, on, true, true, 1400, 120, 46},
+	} {
+		set := api.Settings{QueueIntervalS: c.every, Scaler: api.ScalerSettings{Mode: c.mode, StopEnabled: c.stops, StartEnabled: c.starts}}
+		if got := (pollCredential{Source: c.source}).queuePerRead(set, c.limit); got != c.want {
+			t.Errorf("%+v: %d requests", c, got)
+		}
 	}
 }
 
@@ -1302,19 +1327,23 @@ func TestScalerHourlyJobReads(t *testing.T) {
 		}
 	}
 	for _, c := range []struct {
-		real       bool // starts and stops
-		used, left int
-		reset      time.Duration
-		want       int
+		stops, starts bool
+		used, left    int
+		reset         time.Duration
+		want          int
 	}{
-		{true, 79, 5000, time.Hour, 1}, {true, 98, 5000, time.Hour, 1}, {true, 99, 5000, time.Hour, 0},
-		{true, 0, 2, time.Hour, 1}, {true, 0, 1, time.Hour, 0},
-		{false, 88, 5000, time.Hour, 1}, {false, 89, 5000, time.Hour, 0}, // the last tenth is the queue's
-		{false, 0, 11, time.Hour, 0}, {false, 0, 12, time.Hour, 1}, {false, 0, 2, time.Minute, 1}, {false, 0, 1, time.Minute, 0},
+		{true, true, 79, 5000, time.Hour, 1}, {true, true, 98, 5000, time.Hour, 1}, {true, true, 99, 5000, time.Hour, 0},
+		{true, true, 0, 2, time.Hour, 1}, {true, true, 0, 1, time.Hour, 0},
+		// One of the two is enough to keep the last tenth for decisions.
+		{true, false, 98, 5000, time.Hour, 1}, {true, false, 99, 5000, time.Hour, 0}, {true, false, 0, 2, time.Hour, 1}, {true, false, 0, 1, time.Hour, 0},
+		{false, true, 98, 5000, time.Hour, 1}, {false, true, 0, 2, time.Hour, 1},
+		// With neither it is the queue's.
+		{false, false, 88, 5000, time.Hour, 1}, {false, false, 89, 5000, time.Hour, 0},
+		{false, false, 0, 11, time.Hour, 0}, {false, false, 0, 12, time.Hour, 1}, {false, false, 0, 2, time.Minute, 1}, {false, false, 0, 1, time.Minute, 0},
 	} {
 		l.e.advance(2 * time.Hour)
 		srv.renewAppToken(t.Context()) // the last one is over
-		l.live(c.real, c.real)
+		l.live(c.stops, c.starts)
 		l.spent(c.used, c.left, c.reset)
 		if n := ask(1); n != c.want {
 			t.Errorf("%+v: %d", c, n)
