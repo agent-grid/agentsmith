@@ -100,7 +100,7 @@ if ! ALWAYS_GUARD="$always_guard" "$YQ" -e '
 	.jobs.test as $job | ($job.steps[] | select(.id == "aggregate")) as $gate | $gate.env as $env
 	| [
 		($job.if == strenv(ALWAYS_GUARD)),
-		(($job.needs | join(" ")) == "race-server-first race-server-rest race-server-third race-server-fourth race-server-fifth policy"),
+		(($job.needs | join(" ")) == "race-server-first race-server-rest race-server-third race-server-fourth race-server-fifth race-server-sixth policy"),
 		(($job.steps | map(select(.id == "aggregate")) | length) == 1),
 		($gate.if == "always()"),
 		($env.FIRST == "${{ needs.race-server-first.result }}"),
@@ -113,6 +113,8 @@ if ! ALWAYS_GUARD="$always_guard" "$YQ" -e '
 		($env.FOURTH_DOCS_ONLY == "${{ needs.race-server-fourth.outputs.docs_only }}"),
 		($env.FIFTH == "${{ needs.race-server-fifth.result }}"),
 		($env.FIFTH_DOCS_ONLY == "${{ needs.race-server-fifth.outputs.docs_only }}"),
+		($env.SIXTH == "${{ needs.race-server-sixth.result }}"),
+		($env.SIXTH_DOCS_ONLY == "${{ needs.race-server-sixth.outputs.docs_only }}"),
 		($env.POLICY == "${{ needs.policy.result }}")
 	] | all
 ' "$ci" >/dev/null; then
@@ -120,7 +122,7 @@ if ! ALWAYS_GUARD="$always_guard" "$YQ" -e '
 	fail=1
 fi
 for mapping in race-server-first:first race-server-rest:rest race-server-third:third \
-	race-server-fourth:other race-server-fourth:fourth race-server-fifth:fifth; do
+	race-server-fourth:other race-server-fourth:fourth race-server-fifth:fifth race-server-sixth:sixth; do
 	job=${mapping%:*}
 	lane=${mapping#*:}
 	if ! JOB="$job" LANE="$lane" "$YQ" -e '
@@ -131,10 +133,10 @@ for mapping in race-server-first:first race-server-rest:rest race-server-third:t
 		fail=1
 	fi
 done
-# Folded jobs retain the formerly separate checks and use only five heavy
+# Folded jobs retain the formerly separate checks and use only six heavy
 # slots. A race step can run even after an earlier check in that job failed.
 if ! "$YQ" -e '
-	((.jobs | keys | sort | join(" ")) == "policy race-server-fifth race-server-first race-server-fourth race-server-rest race-server-third test ui")
+	((.jobs | keys | sort | join(" ")) == "policy race-server-fifth race-server-first race-server-fourth race-server-rest race-server-sixth race-server-third test ui")
 	and (.jobs."race-server-first".steps | any_c(.name == "build all targets"))
 	and (.jobs."race-server-first".steps | any_c(.name == "windows build and vet"))
 	and (.jobs."race-server-rest".steps | any_c(.name == "goreleaser snapshot"))
@@ -143,7 +145,7 @@ if ! "$YQ" -e '
 	echo "FAIL folded jobs or preserved build checks"
 	fail=1
 fi
-for mapping in race-server-first:first race-server-rest:rest race-server-third:third race-server-fourth:fourth race-server-fifth:fifth; do
+for mapping in race-server-first:first race-server-rest:rest race-server-third:third race-server-fourth:fourth race-server-fifth:fifth race-server-sixth:sixth; do
 	job=${mapping%:*}
 	lane=${mapping#*:}
 	race_guard="\${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup_go.outcome == 'success' }}"
@@ -161,8 +163,8 @@ done
 # steps are skipped with setup-go, whose success they need (checked above).
 paths_run=$("$YQ" -r '.jobs."race-server-first".steps[] | select(.id == "paths") | .run' "$ci")
 # Policy checks every run, so its steps have no condition.
-policy_steps=$("$YQ" -r 'explode(.) | .jobs.policy.steps | .[] | select(has("if")) | .name' "$ci")
-if [ "$policy_steps" != "Report job resource samples" ]; then
+policy_steps=$("$YQ" -r 'explode(.) | .jobs.policy.steps | .[] | select(has("if")) | .name + ": " + .if' "$ci")
+if [ "$policy_steps" != "Report job resource samples: always()" ]; then
 	echo "FAIL policy steps with a condition: $policy_steps"
 	fail=1
 fi
@@ -176,7 +178,7 @@ if [ "$waiting" != test ]; then
 	echo "FAIL only the required gate may wait for other jobs, got: $waiting"
 	fail=1
 fi
-for job in race-server-first race-server-rest race-server-third race-server-fourth race-server-fifth ui; do
+for job in race-server-first race-server-rest race-server-third race-server-fourth race-server-fifth race-server-sixth ui; do
 	unconditional=$(JOB="$job" "$YQ" -r '
 		explode(.) | .jobs[strenv(JOB)].steps | .[] | select(has("if") | not) | .name // .uses // .run' "$ci" | sed 's/@.*//' | tr '\n' ',')
 	want='Start job resource sampling,actions/checkout,Classify the changes,'
@@ -255,8 +257,8 @@ run=$("$YQ" -r '.jobs.test.steps[] | select(.id == "aggregate") | .run' "$ci")
 gate() { # gate EVENT DOCS_ONLY [NAME=VALUE...]
 	event=$1 docs=$2
 	shift 2
-	env GITHUB_EVENT_NAME="$event" FIRST=success REST=success THIRD=success FOURTH=success FIFTH=success POLICY=success \
-		FIRST_DOCS_ONLY="$docs" REST_DOCS_ONLY="$docs" THIRD_DOCS_ONLY="$docs" FOURTH_DOCS_ONLY="$docs" FIFTH_DOCS_ONLY="$docs" \
+	env GITHUB_EVENT_NAME="$event" FIRST=success REST=success THIRD=success FOURTH=success FIFTH=success SIXTH=success POLICY=success \
+		FIRST_DOCS_ONLY="$docs" REST_DOCS_ONLY="$docs" THIRD_DOCS_ONLY="$docs" FOURTH_DOCS_ONLY="$docs" FIFTH_DOCS_ONLY="$docs" SIXTH_DOCS_ONLY="$docs" \
 		"$@" sh -ec "$run"
 }
 for docs in true false; do
@@ -264,7 +266,7 @@ for docs in true false; do
 		echo "FAIL required test refuses a good pull request with docs_only=$docs"
 		fail=1
 	fi
-	for lane in FIRST REST THIRD FOURTH FIFTH POLICY; do
+	for lane in FIRST REST THIRD FOURTH FIFTH SIXTH POLICY; do
 		for result in failure skipped cancelled ''; do
 			if gate pull_request "$docs" "$lane=$result"; then
 				echo "FAIL required test accepted $lane=$result with docs_only=$docs"
@@ -273,7 +275,7 @@ for docs in true false; do
 		done
 	done
 	# One heavy job that disagrees, or says nothing, about what changed.
-	for lane in FIRST REST THIRD FOURTH FIFTH; do
+	for lane in FIRST REST THIRD FOURTH FIFTH SIXTH; do
 		for other in true false ''; do
 			[ "$other" != "$docs" ] || continue
 			if gate pull_request "$docs" "${lane}_DOCS_ONLY=$other"; then

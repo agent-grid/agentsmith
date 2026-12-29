@@ -101,7 +101,7 @@ func TestUnmeasuredTestsAreBalanced(t *testing.T) {
 	for i := range 40 {
 		names = append(names, fmt.Sprintf("TestNew%d", i))
 	}
-	for i := range 1000 {
+	for i := range 2000 {
 		name := fmt.Sprintf("TestMeasured%d", i)
 		names, weights[name] = append(names, name), 1_000
 	}
