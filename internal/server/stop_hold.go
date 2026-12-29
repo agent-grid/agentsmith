@@ -585,7 +585,7 @@ func (s *Server) readForHolds(ctx context.Context, machines []heldMachine, watch
 	if err != nil || !ok {
 		return err // no read either: the waits begin again
 	}
-	client, err := s.fastClientKeeping(cred, func(int) {}, queueRequestsOwn/10)
+	client, err := s.newFastClient(cred, func(int) {})
 	if err != nil {
 		return err
 	}

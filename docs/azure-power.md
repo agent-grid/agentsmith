@@ -172,6 +172,8 @@ Such a program reads the tool `scaler_holds` over [MCP](connect-an-agent.md). It
 
 A job that waits and could run on the machine ends the hold, so with one pool of equal runners machines are stopped only when nothing waits. See SPEC.md §3.10 "The hold before a stop".
 
+**In a busy hour the dashboard may put stops off.** Its checks before a stop use only those GitHub requests that reading the waiting jobs and starting machines can't need. When none are left, the settings card says "there is too much to read at GitHub at once" and the 5 minutes begin again. After 15 minutes without a stop the machine gets its old labels back, and its turn comes again later. No job is lost and no start waits for this; the machine only stays on longer. If the card says so in quiet hours too, look under Settings → GitHub: another tool may use up the requests of the same GitHub App, or **GitHub App: requests per hour** is set too low. With fewer than about 530 an hour no machine is stopped at all.
+
 ## Limit starts on a shared Linux machine
 
 In its entry in the scaler's `machines` list, set `"os":"linux"` and add a nonempty list such as `"linux_wake_labels":["docs","linux-checks"]`. A matching runner must have access to the repository and every requested label. Platform labels can narrow a match. They cannot start the machine on their own. Read them back from the scaler settings in the API.

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -611,9 +612,46 @@ func (b githubBudget) fastUsed(now time.Time) (used int) {
 }
 
 // queuePerRead is how many counted requests one fast read may make, so that
-// reads at intervalS stay within limit an hour. Runs with waiting jobs are
-// read first (queueCycle.run).
-func queuePerRead(limit, intervalS int) int { return max(8, limit*intervalS/3600) }
+// reads at the interval of set stay within limit an hour, less what is left for
+// the scaler (scalerReserve). Runs with waiting jobs are read first
+// (queueCycle.run).
+func (c pollCredential) queuePerRead(set api.Settings, limit int) int {
+	return max(8, (limit-scalerReserve(c, set.Scaler, limit))*c.queueIntervalS(set.QueueIntervalS)/3600)
+}
+
+// fastSpare is how many requests the reads of a hold may make now so that neither
+// the fast read nor a start has to wait for them. Of limit, the fast read's own
+// cap, they leave what its reads from now on can take, one every interval of
+// perRead requests, and two thirds of what is reserved for the scaler. Of what
+// GitHub has left above floor they leave what the full sync does (queueRoomDelay):
+// the whole cap until the reset, and the next sync, taken to be as large as the
+// largest minute of syncs in the last hour.
+func (b githubBudget) fastSpare(now time.Time, limit, floor, perRead int, interval time.Duration) int {
+	room := func(until time.Time) int {
+		return limit - limit/scalerAskPart*2/3 - perRead*(int(until.Sub(now)/interval)+1)
+	}
+	// A request counts for budgetWindow from its minute on. So the cap is nearest
+	// right before the requests of a minute expire, those of now or older ones.
+	spare, used := room(now.Truncate(time.Minute).Add(budgetWindow)), 0
+	for _, minute := range slices.Backward(slices.Sorted(maps.Keys(b.FastMinutes))) {
+		until := time.Unix(minute, 0).Add(budgetWindow)
+		if !until.After(now) {
+			break
+		}
+		used += b.FastMinutes[minute]
+		spare = min(spare, room(until)-used)
+	}
+	if left := b.Reset.Sub(now); b.Remaining != nil && left > 0 {
+		sync := 0
+		for minute, n := range b.Minutes {
+			if time.Unix(minute, 0).Add(budgetWindow).After(now) {
+				sync = max(sync, n)
+			}
+		}
+		spare = min(spare, *b.Remaining-floor-perRead-sync-int(float64(limit)*left.Hours()))
+	}
+	return spare
+}
 
 // fastPause is a pause of the fast queue read: GitHub asked to wait, its
 // remaining count is at floor or under, or the fast read's own cap, limit

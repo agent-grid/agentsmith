@@ -553,11 +553,12 @@ func (s *Server) mayAsk(ctx context.Context) bool {
 }
 
 // scalerReserve is what the queue read leaves of limit, its hourly cap, for
-// decisions: 300 of 3,000, enough for 20 starts whose jobs are asked for and
-// checked again, and for 100 jobs in vain. Only a real start needs it: while
-// none can be made, nothing is taken from the queue read.
+// decisions and for the reads of a hold (fastSpare): 300 of 3,000, enough for 20
+// starts whose jobs are asked for and checked again, and for 100 jobs in vain.
+// Only a real start or stop needs it: while there is none, nothing is taken from
+// the queue read.
 func scalerReserve(cred pollCredential, set api.ScalerSettings, limit int) int {
-	if set.Mode == api.ScalerOff || !set.StartEnabled || cred.Source != api.SourceAppToken {
+	if set.Mode == api.ScalerOff || !set.StartEnabled && !set.StopEnabled || cred.Source != api.SourceAppToken {
 		return 0
 	}
 	return limit / scalerAskPart
