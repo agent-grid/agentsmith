@@ -152,3 +152,34 @@ func TestForgottenRunnerReports(t *testing.T) {
 		t.Errorf("probably finished at %d", *f-at(0).Unix())
 	}
 }
+
+// A time that isn't ahead stays when only the other one is.
+func TestForgottenReportKeepsTheOther(t *testing.T) {
+	s, at, beat := listFixture(t)
+	s.Clock = func() time.Time { return at(100) }
+	if err := beat(90, 0, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ seen, idle, wantSeen, wantIdle int }{
+		{95, 3600, 95, 0},
+		{3600, 80, 0, 80},
+		{95, 80, 95, 80},
+	} {
+		unix := func(n int) int64 {
+			if n == 0 {
+				return 0
+			}
+			return at(n).Unix()
+		}
+		if _, err := s.DB.Exec(`UPDATE runners SET last_seen_at = ?, idle_at = ?`, unix(c.seen), unix(c.idle)); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ForgetReadsAhead(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		var seen, idle int64
+		if err := s.DB.QueryRow(`SELECT last_seen_at, idle_at FROM runners`).Scan(&seen, &idle); err != nil || seen != unix(c.wantSeen) || idle != unix(c.wantIdle) {
+			t.Errorf("seen %d, idle %d: %d and %d, %v", c.seen, c.idle, seen-at(0).Unix(), idle-at(0).Unix(), err)
+		}
+	}
+}
