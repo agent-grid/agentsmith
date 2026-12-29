@@ -73,15 +73,15 @@ func TestTheSecondQueuedListIsConditional(t *testing.T) {
 			}
 		})
 		// Those asked for at once come in any order.
-		asked, at := slices.Clone(lists), 0
+		asked, from := slices.Clone(lists), 0
 		for _, together := range queueLists {
-			end := min(at+len(together), len(asked))
-			if slices.Sort(asked[at:end]); !slices.Equal(asked[at:end], slices.Sorted(slices.Values(together))) {
+			to := min(from+len(together), len(asked))
+			if slices.Sort(asked[from:to]); !slices.Equal(asked[from:to], slices.Sorted(slices.Values(together))) {
 				t.Fatalf("lists asked for: %q", lists)
 			}
-			at = end
+			from = to
 		}
-		if at != len(asked) {
+		if from != len(asked) {
 			t.Fatalf("lists asked for: %q", lists)
 		}
 		return tags, e.fastCount() - before
