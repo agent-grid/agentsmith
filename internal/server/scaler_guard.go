@@ -56,8 +56,6 @@ type guardSeen struct {
 	// Moved is the read before the one that found a later time: the earliest
 	// that the renewal can have been. Zero: none was seen.
 	Moved time.Time `json:"moved"`
-	// Found is the read that found it: the latest that the renewal can have been.
-	Found time.Time `json:"found"`
 }
 
 // next is g after clock was read at now.
@@ -66,17 +64,17 @@ func (g guardSeen) next(clock string, now time.Time) guardSeen {
 	// clock was set back, and stands still while the host sleeps.
 	now = now.Round(0)
 	due := nextAt(clock, now)
-	out := guardSeen{Clock: clock, Due: due, Read: now, Since: g.Since, Moved: g.Moved, Found: g.Found}
+	out := guardSeen{Clock: clock, Due: due, Read: now, Since: g.Since, Moved: g.Moved}
 	gap := now.Sub(g.Read)
 	switch {
 	case gap < 0 || gap > guardMoved, // the clock was set back, or nobody looked for too long
 		clock != g.Clock && due.Before(g.Due),          // moved back by somebody
 		clock != g.Clock && due.Sub(g.Due) > guardJump: // the same, to before now: so it is due tomorrow
-		out.Since, out.Moved, out.Found = now, time.Time{}, time.Time{}
+		out.Since, out.Moved = now, time.Time{}
 	case clock != g.Clock:
-		out.Moved, out.Found = g.Read, now
+		out.Moved = g.Read
 	case !due.Equal(g.Due): // the same time a day later: it passed, and nobody renewed it
-		out.Since, out.Moved, out.Found = time.Time{}, time.Time{}, time.Time{} // stale until it moves, not waiting
+		out.Since, out.Moved = time.Time{}, time.Time{} // stale until it moves, not waiting
 	}
 	return out
 }
@@ -123,8 +121,6 @@ func (s *Server) readGuard(ctx context.Context, power machinePower, vmID string)
 	defer one.Unlock()
 
 	now, clock, why, detail := s.askShutdown(ctx, power, vmID)
-	g.mu.Lock()
-	defer g.mu.Unlock()
 	if ctx.Err() != nil {
 		return seen, cmp.Or(why, guardUnreadable), detail // the server stops: that is no fault of the guard
 	}
@@ -132,6 +128,8 @@ func (s *Server) readGuard(ctx context.Context, power machinePower, vmID string)
 	if why == guardUnreadable {
 		return seen, why, detail // says nothing about the time
 	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	s.loadGuard(ctx)
 	if why != "" {
 		delete(g.seen, key) // whatever comes after it has to prove itself again

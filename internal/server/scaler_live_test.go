@@ -3,6 +3,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,6 +30,7 @@ type fakePower struct {
 	vm     map[string]azureVM
 	clock  map[string]azureSchedule // the shutdown time
 	fail   map[string]error         // by call, "read", "schedule", "start" or "deallocate"
+	failVM map[string]error         // the read of one VM's shutdown time
 	sent   []string                 // "start 1", "deallocate 2"
 	quiet  bool                     // a start or stop is accepted and does nothing
 	during func(call string)        // while a call runs
@@ -56,7 +58,7 @@ func (p *fakePower) Read(ctx context.Context, id string) (azureVM, error) {
 func (p *fakePower) Schedule(_ context.Context, id string) (azureSchedule, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.clock[id], p.fail["schedule"]
+	return p.clock[id], cmp.Or(p.failVM[id], p.fail["schedule"])
 }
 
 func (p *fakePower) act(call, id string, power azurePowerState, dispatched func()) error {

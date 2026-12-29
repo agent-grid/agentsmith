@@ -154,7 +154,7 @@ As soon as `guard_lead_s` is set, also with starts off or the scaler in mode `of
 
 The alarm comes 40 to 50 minutes after the last renewal, so keep the loop's lead well above 50 minutes. Run the loop on another computer than the dashboard, or both go silent together.
 
-**A machine that you set aside** (`handsoff`) may be left out by the loop. Then whoever holds it moves its shutdown time on in Azure. If it is on, the alarm comes when less than half of `guard_lead_s`, or less than an hour, is left. If it is off, there is none. The dashboard knows only its own list: a machine that is left out by the loop alone raises the full alarm. So set it aside here too.
+**A machine that you set aside** (`handsoff`) may be left out by the loop. Then whoever holds it moves its shutdown time on in Azure. If it is on, the alarm comes when less than half of `guard_lead_s`, or less than an hour, is left. If it is off, there is none, except the warning `guard_missing` when its schedule is on but not a daily one in UTC. The dashboard knows only its own list: a machine that is left out by the loop alone raises the full alarm. So set it aside here too.
 
 **After you first set it, starts are refused for up to about 20 minutes** with "waiting to see its shutdown time in Azure renewed once". That is no fault: one look can't tell a time that is renewed from one that is left over. Turning starts on is refused until then as well. A restart of the dashboard does not begin the wait again.
 

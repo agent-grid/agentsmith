@@ -192,7 +192,7 @@ const SCALER_WORDS = {
   starts_held: 'No GitHub request left for a start: jobs wait',
   guard_ends: 'to be turned off by Azure soon, also during a job: shutdown time not renewed',
   guard_silent: 'off now, shutdown time not renewed',
-  guard_unread: "shutdown time in Azure can't be read",
+  guard_unread: 'shutdown time unreadable',
   guard_missing: 'may not be turned off by Azure if AgentSmith stopped',
 };
 
@@ -266,7 +266,8 @@ function attentionItems(d, machines, details, ls) {
     const m = byId.get(a.machine_id);
     // The public id separates repeated exclusions and their releases.
     const notice = a.code === 'hands_off_new';
-    const words = notice && !a.event_id ? 'Cannot read recent hands-off exclusions' : SCALER_WORDS[a.code];
+    const words = notice && !a.event_id ? 'Cannot read recent hands-off exclusions'
+      : a.code === 'guard_ends' && elapsed(a.due_at) ? 'turned off by Azure, or due to be: shutdown time not renewed' : SCALER_WORDS[a.code];
     const detail = a.code === 'hands_off_wait' ? a.requires : a.event_id;
     items.push({
       key: `scaler:${a.code}:${a.machine_id || ''}${detail ? ':' + detail : ''}`,

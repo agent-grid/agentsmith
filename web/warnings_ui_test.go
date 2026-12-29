@@ -90,8 +90,10 @@ console.log(show({ ...a, text: a.text + " Last read at 12:50 UTC.", machines: [.
 console.log(show({ ...a, machines: [...a.machines, { id: "m3", name: "build-3" }] }) ? "visible" : "dismissed");
 console.log(show({ ...a, since: "2026-01-02T15:00:00Z" }) ? "visible" : "dismissed");
 console.log(text.includes("Several machines to be turned off by Azure soon"));
+show({ ...a, due_at: new Date(Date.now() - 60000).toISOString() });
+console.log(text.includes("Several machines turned off by Azure, or due to be"), text.includes("Azure soon"));
 process.exit(0);`)
-	if got != "dismissed\ndismissed\nvisible\nvisible\ntrue" {
+	if got != "dismissed\ndismissed\nvisible\nvisible\ntrue\ntrue false" {
 		t.Errorf("same, another text, another machine, the next outage, words: %q", got)
 	}
 }

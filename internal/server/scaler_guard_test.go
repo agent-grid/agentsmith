@@ -600,8 +600,7 @@ func TestGuardAlertsOldRead(t *testing.T) {
 	l.wantAlerts()
 }
 
-// A fault is forgotten while the machine is not listed: when it comes back, one
-// failed read is not one of 10 minutes.
+// A record is forgotten while its machine is not listed, and without guard_lead_s.
 func TestGuardForgetsRecords(t *testing.T) {
 	t.Parallel()
 	l := guarded(t)
@@ -628,6 +627,8 @@ func TestGuardForgetsRecords(t *testing.T) {
 	}
 }
 
+// One that the owner set aside does not keep starts off for the others. Given
+// back, it needs its guard again.
 func TestGuardGateHandsOff(t *testing.T) {
 	l := guarded(t)
 	p := l.inventory()
@@ -662,7 +663,7 @@ func TestGuardGateHandsOff(t *testing.T) {
 	turnOn(409) // the others still need theirs
 }
 
-// The owner's loop leaves out one that is set aside, so nothing is said of it.
+// The owner's loop leaves out one that is set aside, so only the time left counts.
 func TestGuardAlertsHandsOff(t *testing.T) {
 	l := newLiveFixture(t)
 	p := l.inventory()
@@ -699,5 +700,3 @@ func TestGuardAlertsHandsOff(t *testing.T) {
 		t.Errorf("the owner's rules can't be read: %q", got)
 	}
 }
-
-// What was stored before there was Found is no false alarm.

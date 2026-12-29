@@ -105,7 +105,7 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 		}
 	}
 	live := scalerLive(set)
-	if !live && set.GuardLeadS == 0 && !slices.ContainsFunc(rows, func(a api.ScalerAction) bool { return a.Kind == api.ScalerAuto }) {
+	if !live && set.GuardLeadS == 0 && len(set.Machines) == 0 && !slices.ContainsFunc(rows, func(a api.ScalerAction) bool { return a.Kind == api.ScalerAuto }) {
 		return nil, nil
 	}
 	machines, err := s.Store.ListMachines(ctx)
@@ -266,7 +266,13 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 			add("azure_sign_in", mcp.SeverityCritical, "", nil, "Can't sign in to Azure: %s. %s", strings.TrimPrefix(err.Error(), "azurepower: "), effect)
 			return
 		case signIn:
-			add("azure_sign_in", mcp.SeverityCritical, "", nil, "Can't sign in to Azure: it refuses the certificate. %s", effect)
+			why := ""
+			if err := s.scaler.renewFault(); err != nil {
+				why = " The files there now can't be used: " + strings.TrimPrefix(err.Error(), "azurepower: ") + "."
+			} else if starts := power.CertStarts(); starts.After(now) {
+				why = " It is not valid before " + starts.UTC().Format("2006-01-02 15:04") + " UTC."
+			}
+			add("azure_sign_in", mcp.SeverityCritical, "", nil, "Can't sign in to Azure: it refuses the certificate.%s %s", why, effect)
 		}
 		ends := power.CertExpires()
 		if ends.Sub(now) >= scalerCertEnds {
@@ -327,7 +333,7 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 		case r.Action == "stop" && r.Reason == scaler.LastOn && r.Detail == scaler.MaxUSD && r.Requires != "":
 			kept = append(kept, r)
 		}
-		signIn = signIn || r.Reason == refusedAzure && r.Detail == azureCredential
+		signIn = signIn || (r.Reason == refusedAzure || r.Reason == guardUnreadable) && r.Detail == azureCredential
 		if r.Reason == scaler.MaxUSD && !money && !roomReserve[r.Requires] && set.StartEnabled && limitToday {
 			money = true
 			add("limit_reached", mcp.SeverityWarning, "", nil, "Jobs wait and no machine is started: the daily limit is reached. Raise it, or wait for 00:00 UTC.")
@@ -408,6 +414,11 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 			text = "%s can't be %s: %s."
 		}
 		if _, told := guardWords[r.Reason]; told && (guard.named[r.MachineID] || r.Reason == guardUnreadable && r.Detail == azureCredential) {
+			continue
+		}
+		// Azure answers nothing: guard_unread says so. A missing right on the VM,
+		// or no such VM, is another matter than its schedule.
+		if cause := guard.unread[r.MachineID]; r.Reason == refusedAzure && cause != "" && (r.Detail == cause || r.Detail != azureForbidden && r.Detail != azureNotFound) {
 			continue
 		}
 		if !ok || r.MachineID == "" || odd[r.MachineID] || signIn && r.Reason == refusedAzure {

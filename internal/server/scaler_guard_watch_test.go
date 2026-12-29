@@ -146,6 +146,17 @@ func (w *watchFixture) wantText(when, code string, parts ...string) {
 	}
 }
 
+// note is the state on the settings card.
+func (w *watchFixture) note() string {
+	w.t.Helper()
+	for _, a := range w.read().Alerts {
+		if a.Code == "guard_watch" {
+			return a.Text
+		}
+	}
+	return ""
+}
+
 // restart is a new process on the same store.
 func (w *watchFixture) restart() {
 	g := &w.e.srv.scaler.watch
@@ -218,6 +229,55 @@ func TestGuardWatched(t *testing.T) {
 	}
 }
 
+// Reads count as failing only while somebody tries.
+func TestGuardWatchedFailing(t *testing.T) {
+	t0 := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+	w := guardWatched{Asked: t0}.good("1800", t0)
+	for _, c := range []struct{ minute, failing int }{{5, 0}, {10, 5}, {190, 5}, {195, 10}} {
+		w = w.bad(guardUnreadable, "unavailable", t0.Add(time.Duration(c.minute)*time.Minute))
+		if w.Failing != time.Duration(c.failing)*time.Minute || !w.FaultSince.Equal(t0.Add(5*time.Minute)) {
+			t.Errorf("minute %d: failing for %v since %v", c.minute, w.Failing, w.FaultSince)
+		}
+	}
+}
+
+// An alarm that is up stays when nobody looked while the time passed.
+func TestGuardWatchPassedUnseen(t *testing.T) {
+	for want, off := range map[string][]int{"guard_ends! 1 2": nil, "guard_silent! 1 2": {0, 1}} {
+		t.Run(want, func(t *testing.T) {
+			t.Parallel()
+			w := newWatch(t, api.ScalerDryRun, 100, 4200)
+			w.hub(func() { w.runner[0].Busy, w.runner[1].Busy = off == nil, off == nil })
+			for _, i := range off {
+				w.off(i)
+			}
+			w.run(32) // the last renewal at 30, so they are due at 130
+			w.dead = true
+			w.run(60)
+			w.want("before", want)
+			w.blind = true
+			w.run(60)
+			w.want("nobody looks", want)
+			w.blind = false
+			for range 12 {
+				w.run(5)
+				w.want(fmt.Sprintf("minute %d", w.minute), want)
+			}
+		})
+	}
+	t.Run("no alarm was up", func(t *testing.T) {
+		t.Parallel()
+		w := newWatch(t, api.ScalerDryRun, 100, 4200)
+		w.run(32)
+		w.dead, w.blind = true, true
+		w.e.advance(2 * time.Hour)
+		w.look()
+		if got := w.note(); !strings.Contains(got, "0 of 2 renewed") || !strings.Contains(got, "2 machines watched since") {
+			t.Errorf("one look can't tell, but: %q", got)
+		}
+	})
+}
+
 func TestGuardWatchStops(t *testing.T) {
 	for _, mode := range []string{api.ScalerOff, api.ScalerDryRun, "live"} {
 		for name, c := range map[string]struct {
@@ -250,6 +310,7 @@ func TestGuardWatchStops(t *testing.T) {
 				w.failing("rate_limited")
 				w.run(30)
 				w.want("while reads fail", c.want)
+				w.wantText("while reads fail", strings.TrimRight(strings.Fields(c.want)[0], "!"), "Azure gave no answer since; last read at ")
 				w.failing("")
 				w.dead = false
 				w.run(16)
@@ -345,6 +406,14 @@ func TestGuardWatchLittleLeft(t *testing.T) {
 		w.run(5)
 	}
 	w.want("another cause beside it", "guard_ends! 1, guard_silent! 2")
+	w.wantText("off", "guard_silent", "off now, has not moved since ")
+	w.az.set(func() { w.az.failVM = map[string]error{testVM(1): &azureError{Code: "unavailable"}} })
+	w.move(0, 100)
+	w.run(5)
+	w.wantText("only the second is unread", "guard_silent", "last read at ")
+	if got := w.text("guard_ends"); strings.Contains(got, "last read at ") {
+		t.Errorf("the first was read: %q", got)
+	}
 }
 
 func TestGuardWatchUnread(t *testing.T) {
@@ -437,6 +506,57 @@ func TestGuardWatchUnread(t *testing.T) {
 		w.look()
 		w.want("after it", "")
 	})
+	t.Run("a downtime after one failed read", func(t *testing.T) {
+		t.Parallel()
+		w := newWatch(t, api.ScalerDryRun, 360, 19800)
+		w.run(33)
+		w.failing("unavailable")
+		w.run(4) // one failure
+		w.e.advance(3 * time.Hour)
+		w.restart()
+		w.want("before the first round", "")
+		w.look()
+		w.want("the first round fails too", "")
+	})
+	t.Run("a downtime, and the first round fails", func(t *testing.T) {
+		t.Parallel()
+		w := newWatch(t, api.ScalerDryRun, 360, 19800)
+		w.run(33)
+		w.e.advance(3 * time.Hour)
+		w.restart()
+		w.failing("unavailable")
+		w.look()
+		w.want("the network comes later", "")
+		w.e.advance(5 * time.Minute)
+		w.look()
+		w.want("5 minutes", "")
+		w.e.advance(5 * time.Minute)
+		w.look()
+		w.want("10 minutes, and no renewal seen for long", "guard_unread! 1 2")
+	})
+	t.Run("a downtime while the alert is up", func(t *testing.T) {
+		t.Parallel()
+		w := newWatch(t, api.ScalerDryRun, 360, 19800)
+		w.run(33)
+		w.failing("unavailable")
+		w.run(15)
+		w.want("before", "guard_unread 1 2")
+		w.e.advance(3 * time.Hour)
+		w.restart()
+		w.want("it stays, and gets no worse", "guard_unread 1 2")
+	})
+	t.Run("a downtime after a schedule was turned off", func(t *testing.T) {
+		t.Parallel()
+		w := newWatch(t, api.ScalerDryRun, 360, 19800)
+		w.run(33)
+		w.skip = map[int]bool{0: true}
+		w.schedule(0, func(s *azureSchedule) { s.Enabled = false })
+		w.run(5)
+		w.want("before", "guard_missing 1")
+		w.e.advance(3 * time.Hour)
+		w.restart()
+		w.want("before the first round", "guard_missing 1")
+	})
 	t.Run("the record makes no sense", func(t *testing.T) {
 		t.Parallel()
 		w := newWatch(t, api.ScalerDryRun, 100, 4200)
@@ -470,8 +590,16 @@ func TestGuardWatchSignIn(t *testing.T) {
 	w.run(60)
 	w.want("another alert says it", "")
 	w.wantAlerts("azure_sign_in")
+	if got := w.note(); !strings.Contains(got, "0 of 2 renewed") || !strings.Contains(got, "Not known for 2 machines") {
+		t.Errorf("settings: %q", got)
+	}
 	w.az.set(func() { w.az.ends = w.e.now().Add(-time.Hour) })
 	w.wantAlerts("azure_sign_in") // and not the certificate as well
+	w.az.starts = w.e.now().Add(time.Hour)
+	if got := w.read().Alerts[0].Text; !strings.Contains(got, "It is not valid before ") {
+		t.Errorf("the reason is missing: %q", got)
+	}
+	w.az.starts = time.Time{}
 	w.failing("")
 	w.az.set(func() { w.az.ends = w.e.now().Add(time.Hour) })
 	w.dead = false
@@ -479,6 +607,9 @@ func TestGuardWatchSignIn(t *testing.T) {
 	w.wantAlerts("certificate")
 	w.setGuard(0)
 	w.wantAlerts()
+	if got := w.note(); !strings.Contains(got, "none watched") {
+		t.Errorf("settings without a watch: %q", got)
+	}
 }
 
 func TestGuardWatchMissing(t *testing.T) {
@@ -634,6 +765,72 @@ func TestGuardWatchAside(t *testing.T) {
 		w.want("no alarm for an old renewal", "guard_unread 1 2")
 		w.wantText("marked", "guard_unread", "Set aside: ")
 	})
+	t.Run("its time can't be read, and it is off", func(t *testing.T) {
+		t.Parallel()
+		w, p := ownedWatch(t, 360, 19800)
+		w.run(31)
+		w.aside(p, 1)
+		w.skip[1] = true
+		w.off(1)
+		w.az.power(1, vmDeallocated)
+		w.run(5)
+		w.az.set(func() { w.az.failVM = map[string]error{testVM(1): &azureError{Code: "forbidden"}} })
+		w.run(60)
+		w.want("Azure says it is off", "")
+		if got := w.note(); !strings.Contains(got, "(off") || strings.Contains(got, "turns it off") {
+			t.Errorf("settings: %q", got)
+		}
+		w.e.advance(3 * time.Hour)
+		w.restart()
+		w.move(0, 360)
+		w.look()
+		w.want("after a downtime", "")
+		w.az.set(func() { w.az.fail["read"] = &azureError{Code: "unavailable"} })
+		w.run(38)
+		w.want("no answer for a while", "")
+		w.run(10)
+		w.want("nobody knows whether it is on", "guard_unread! 2")
+	})
+	t.Run("off through a downtime", func(t *testing.T) {
+		t.Parallel()
+		w, p := ownedWatch(t, 100, 4200)
+		w.run(31)
+		w.aside(p, 1)
+		w.skip[1] = true
+		w.off(1)
+		w.az.power(1, vmDeallocated)
+		w.run(50)
+		w.want("little left, but off", "")
+		w.e.advance(3 * time.Hour)
+		w.restart()
+		w.want("before the first round", "")
+	})
+	t.Run("off, with a schedule that is wrong", func(t *testing.T) {
+		t.Parallel()
+		w, p := ownedWatch(t, 360, 19800)
+		w.run(31)
+		w.aside(p, 1)
+		w.skip[1] = true
+		w.off(1)
+		w.az.power(1, vmDeallocated)
+		w.schedule(1, func(s *azureSchedule) { s.Clock = "" })
+		w.run(60)
+		w.want("a warning, never critical", "guard_missing 2")
+	})
+	t.Run("little left by the last read", func(t *testing.T) {
+		t.Parallel()
+		w, p := ownedWatch(t, 360, 19800)
+		w.run(31)
+		w.aside(p, 1)
+		w.skip[1] = true
+		w.move(1, 190) // 25 minutes more than has to be left
+		w.run(5)
+		w.az.set(func() { w.az.failVM = map[string]error{testVM(1): &azureError{Code: "unavailable"}} })
+		w.run(13)
+		w.want("enough left", "guard_unread 2")
+		w.run(10)
+		w.want("too little", "guard_unread! 2")
+	})
 	t.Run("no shutdown time", func(t *testing.T) {
 		t.Parallel()
 		w, p := ownedWatch(t, 360, 19800)
@@ -656,21 +853,13 @@ func TestGuardWatchViews(t *testing.T) {
 	t.Parallel()
 	w, p := ownedWatch(t, 100, 4200)
 	w.run(31)
-	note := func() string {
-		for _, a := range w.read().Alerts {
-			if a.Code == "guard_watch" {
-				return a.Text
-			}
-		}
-		return ""
-	}
-	if got := note(); !strings.Contains(got, "2 of 2 renewed, last read ") {
+	if got := w.note(); !strings.Contains(got, "2 of 2 renewed, last read ") {
 		t.Errorf("settings: %q", got)
 	}
 	w.aside(p, 1)
 	w.dead = true
 	w.run(48)
-	if got := note(); !strings.Contains(got, "0 of 1 renewed") || !strings.Contains(got, "Set aside: ") {
+	if got := w.note(); !strings.Contains(got, "0 of 1 renewed") || !strings.Contains(got, "Set aside: ") {
 		t.Errorf("settings, one set aside: %q", got)
 	}
 	overview := decode[api.Overview](t, w.e.mustStatus(200, "GET", "/api/ui/overview", nil))
@@ -696,4 +885,60 @@ func TestGuardWatchViews(t *testing.T) {
 		}
 	}
 	t.Error("not in MCP")
+}
+
+// A job in progress on GitHub speaks against off, however silent the agent is.
+func TestGuardWatchJobInProgress(t *testing.T) {
+	t.Parallel()
+	w := newWatch(t, api.ScalerDryRun, 360, 19800)
+	w.run(32)
+	w.dead = true
+	w.job("in_progress", "build-1-a", time.Minute)
+	w.off(0)
+	w.run(48)
+	w.want("the first has a job", "guard_ends! 1 2")
+	if w.found()[0].DueAt == nil || strings.Contains(w.text("guard_ends"), "Also not renewed") {
+		t.Errorf("it counts as off: %+v", w.found())
+	}
+}
+
+// Its due time is long past, and nobody could read since.
+func TestGuardWatchLongPast(t *testing.T) {
+	t.Parallel()
+	w := newWatch(t, api.ScalerDryRun, 100, 4200)
+	w.hub(func() { w.runner[0].Busy, w.runner[1].Busy = true, true })
+	w.run(32)
+	w.dead = true
+	w.run(48)
+	w.failing("unavailable")
+	w.run(110) // due at 130, now 190
+	w.want("still up", "guard_ends! 1 2")
+	w.wantText("still up", "guard_ends", "Azure was due to turn off 2 machines")
+}
+
+// Azure answers nothing at all: one alarm. A missing right on the VM is another cause.
+func TestGuardWatchAllFails(t *testing.T) {
+	for code, want := range map[string][]string{
+		azureUnavailable: {"guard_unread"},
+		"rate_limited":   {"guard_unread"},
+		azureForbidden:   {"cant_read 1", "guard_unread"},
+	} {
+		t.Run(code, func(t *testing.T) {
+			t.Parallel()
+			l := idling(t)
+			l.renew(100)
+			l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.GuardLeadS = 3600 })
+			l.az.set(func() {
+				l.az.fail["schedule"], l.az.fail["read"] = &azureError{Code: azureUnavailable}, &azureError{Code: code}
+			})
+			for range 14 {
+				l.e.srv.readGuards(t.Context())
+				l.minute()
+			}
+			if got := l.refusal(0, "stop"); got != "azure_unreadable "+code {
+				t.Fatalf("refused: %q", got)
+			}
+			l.wantAlerts(want...)
+		})
+	}
 }

@@ -330,10 +330,10 @@ console.log("a new one: " + scope(el, "scaler-state") + " | " + scope(el, "scale
 console.log(scope(el, "scaler-notes"));`)
 	want := strings.Join([]string{
 		"the mock, off:  0 0 0 0 ",
-		"Off | – not available Today, estimate | $100.00 Daily limit | 4 listed. Nothing looks at them while this is off, so their state is not known here.",
+		"Off | – not available Today, estimate | $100.00 Daily limit | 4 listed. No decision is made about them while this is off, so their state is not known here.",
 		"Switch off, Turn on stops…, Turn on starts… | gates: ",
 		"On · starts and stops · 3 machines on, at most 3 | $41.20 Today, estimate",
-		"Off | – not available Today, estimate | 4 listed. Nothing looks at them while this is off, so their state is not known here.",
+		"Off | – not available Today, estimate | 4 listed. No decision is made about them while this is off, so their state is not known here.",
 		"last actions keep their names: 4",
 		"Dry run · nothing is started or stopped | No decision yet · GitHub's list read TIME, 12s old | – not available Today, estimate | 4 listed. Their state is not known yet. | Switch off, Turn on stops…, Turn on starts…",
 		"The waiting jobs were read 4 min ago, so no machine is started or stopped. It holds back 1 machine. | other alerts: none",
