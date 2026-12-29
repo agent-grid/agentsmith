@@ -15,7 +15,6 @@ import (
 	"strings"
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
-	"github.com/agent-grid/agentsmith/internal/azurepower"
 )
 
 const (
@@ -84,6 +83,10 @@ func Load(path string) (File, error) {
 	if err := checkPath(path); err != nil {
 		return File{}, err
 	}
+	// Only root can have put it there. A pipe would still hang the open.
+	if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
+		return File{}, errors.New("the list is not a regular file")
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return File{}, err
@@ -100,6 +103,9 @@ func Load(path string) (File, error) {
 }
 
 func parse(raw []byte) (File, error) {
+	if err := plainKeys(json.NewDecoder(bytes.NewReader(raw))); err != nil {
+		return File{}, fmt.Errorf("the list is not valid: %w", err)
+	}
 	var f File
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
@@ -113,6 +119,38 @@ func parse(raw []byte) (File, error) {
 		return File{}, fmt.Errorf("the list is not valid: %w", err)
 	}
 	return f, nil
+}
+
+// plainKeys refuses a key that is there twice or not in lower case, anywhere in
+// the next value: encoding/json would take the last one without a word.
+func plainKeys(d *json.Decoder) error {
+	t, err := d.Token()
+	if err != nil {
+		return err
+	}
+	open, ok := t.(json.Delim)
+	if !ok {
+		return nil
+	}
+	seen := map[string]bool{}
+	for d.More() {
+		if open == '{' {
+			t, err := d.Token()
+			if err != nil {
+				return err
+			}
+			key, _ := t.(string)
+			if seen[key] || key != strings.ToLower(key) {
+				return fmt.Errorf("the key %q is there twice or not in lower case", key)
+			}
+			seen[key] = true
+		}
+		if err := plainKeys(d); err != nil {
+			return err
+		}
+	}
+	_, err = d.Token()
+	return err
 }
 
 func (f File) validate() error {
@@ -140,7 +178,7 @@ func (f File) validate() error {
 			return fmt.Errorf("machine %d has no valid machine_id", i+1)
 		case twice("machine", m.ID):
 			return fmt.Errorf("machine %s is there twice", m.ID)
-		case !azurepower.ValidVMID(m.AzureID):
+		case !validVMID(m.AzureID):
 			return fmt.Errorf("machine %s: azure_id is not the id of one VM", m.ID)
 		case twice("vm", m.AzureID):
 			return fmt.Errorf("machine %s: its azure_id is there twice", m.ID)

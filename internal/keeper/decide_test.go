@@ -1,6 +1,8 @@
 package keeper
 
 import (
+	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -18,8 +20,8 @@ func testFile(t *testing.T) File {
 	return f
 }
 
-func holdOf(m Machine, id int64, phase string) Hold {
-	return Hold{ID: id, MachineID: m.ID, Phase: phase, Since: t0, Runners: slices.Clone(m.Runners)}
+func holdOf(m Machine, id int, phase string) Hold {
+	return Hold{ID: fmt.Sprint(id), MachineID: m.ID, Phase: phase, Since: t0, Runners: slices.Clone(m.Runners)}
 }
 
 func answer(holds ...Hold) *Holds {
@@ -67,8 +69,17 @@ func TestDecideTable(t *testing.T) {
 	otherLabels.Runners[0].Labels = []string{"linux"}
 	renamed := seen(m1)
 	renamed[0].Name = "build-9-a"
+	swapped := seen(m1)
+	swapped[0].GitHubID, swapped[1].GitHubID = 12, 11
+	moved := seen(m1)
+	moved[0].Scope = "other"
+	goneHeld := seen(m1, "held", "held")[1:]
+	renamedHeld := seen(m1, "held", "held")
+	renamedHeld[0].Name = "build-9-a"
+	unlisted9 := holdOf(m1, 1, PhaseHold)
+	unlisted9.MachineID = "m9"
 	extra := append(seen(m1), Runner{GitHubID: 99, Name: "x", Scope: "acme", Labels: []string{"linux"}})
-	unlisted := Hold{ID: 9, MachineID: "m9", Phase: PhaseHold, Since: t0, Runners: m2.Runners}
+	unlisted := Hold{ID: "9", MachineID: "m9", Phase: PhaseHold, Since: t0, Runners: m2.Runners}
 
 	for _, c := range []struct {
 		name    string
@@ -103,10 +114,23 @@ func TestDecideTable(t *testing.T) {
 		{name: "release, the file has other labels", holds: answer(otherLabels), m1: seen(m1, "held", "held"), m2: seen(m2),
 			reports: []Report{{"m1", RosterDiffers}}},
 		{name: "same id, other name", holds: answer(holdOf(m1, 1, PhaseHold)), m1: renamed, m2: seen(m2), reports: []Report{{"m1", RosterDiffers}}},
+		{name: "ids swapped", holds: answer(holdOf(m1, 1, PhaseHold)), m1: swapped, m2: seen(m2), reports: []Report{{"m1", RosterDiffers}}},
+		{name: "another organization", holds: answer(holdOf(m1, 1, PhaseHold)), m1: moved, m2: seen(m2), reports: []Report{{"m1", RosterDiffers}}},
+		{name: "a stop sent, partly held", holds: answer(holdOf(m1, 1, PhaseStopSent)), m1: seen(m1, "normal", "held"), m2: seen(m2)},
+		{name: "release, one is gone", holds: answer(holdOf(m1, 1, PhaseRelease)), m1: goneHeld, m2: seen(m2),
+			writes: []Write{set(m1, 1, "normal")}, reports: []Report{{"m1", RosterDiffers}}},
+		{name: "release, one has another name", holds: answer(holdOf(m1, 1, PhaseRelease)), m1: renamedHeld, m2: seen(m2),
+			writes: []Write{set(m1, 1, "normal")}, reports: []Report{{"m1", RosterDiffers}}},
+		{name: "a refused hold takes no place", holds: answer(otherRoster, holdOf(m2, 2, PhaseHold)), m1: seen(m1), m2: seen(m2),
+			writes: []Write{set(m2, 0, "held")}, reports: []Report{{"m1", RosterDiffers}}},
+		{name: "the oldest first, whatever the order", holds: answer(holdOf(m1, 10, PhaseHold), holdOf(m2, 9, PhaseHold)), m1: seen(m1), m2: seen(m2),
+			writes: []Write{set(m2, 0, "held")}, reports: []Report{{"m1", HeldEnough}}},
+		{name: "our runners under another machine", holds: answer(unlisted9), m1: seen(m1), m2: seen(m2),
+			reports: []Report{{"m9", NotListed}, {"m1", RosterDiffers}}},
 		{name: "a runner missing", holds: answer(holdOf(m1, 1, PhaseHold)), m1: seen(m1)[:1], m2: seen(m2), reports: []Report{{"m1", RosterDiffers}}},
 		{name: "a runner too many", holds: answer(holdOf(m1, 1, PhaseHold)), m1: extra, m2: seen(m2), reports: []Report{{"m1", RosterDiffers}}},
 		{name: "wanted, not read", holds: answer(holdOf(m1, 1, PhaseHold)), m2: seen(m2), reports: []Report{{"m1", NotRead}}},
-		{name: "a machine that is not listed", holds: answer(unlisted), m1: seen(m1), m2: seen(m2), reports: []Report{{"m9", NotListed}}},
+		{name: "a machine that is not listed", holds: answer(unlisted), m1: seen(m1), m2: seen(m2), reports: []Report{{"m9", NotListed}, {"m2", RosterDiffers}}},
 		{name: "no hold, held", holds: answer(), m1: seen(m1, "held", "normal"), m2: seen(m2), reports: []Report{{"m1", HeldAlone}}},
 		{name: "no answer", m1: seen(m1, "held", "normal"), m2: seen(m2), reports: []Report{{"", NoAnswer}, {"m1", HeldAlone}}},
 	} {
@@ -135,42 +159,103 @@ func TestDecideComparesLabelsAsGitHub(t *testing.T) {
 	}
 }
 
-// Server down, answer cut off, old, or not to be understood: no write, whatever the labels.
-func TestDecideNeedsAWholeRecentAnswer(t *testing.T) {
+func write2(m Machine, to string) []Write { return []Write{set(m, 0, to), set(m, 1, to)} }
+
+func sameWrites(a, b []Write) bool { return len(a)+len(b) == 0 || reflect.DeepEqual(a, b) }
+
+// waited is a wait that is over.
+func waited(m Machine) map[string]Alone {
+	return map[string]Alone{m.ID: {Machine: m, Since: t0.Add(-time.Hour), Power: "running", PowerSince: t0.Add(-time.Hour)}}
+}
+
+// Without a whole, recent answer the server is silent. With one that does not
+// fit it is there and may be stopping machines: then even a held machine whose
+// wait is over keeps its hold, and the wait begins again.
+func TestDecideAnswers(t *testing.T) {
 	f := testFile(t)
 	m := f.Machines[0]
-	for name, change := range map[string]func(*Holds){
-		"61 s old":          func(h *Holds) { h.AsOf = t0.Add(-61 * time.Second) },
-		"from the future":   func(h *Holds) { h.AsOf = t0.Add(61 * time.Second) },
-		"no time":           func(h *Holds) { h.AsOf = time.Time{} },
-		"not complete":      func(h *Holds) { h.Complete = false },
-		"unknown phase":     func(h *Holds) { h.Holds[0].Phase = "paused" },
-		"no phase":          func(h *Holds) { h.Holds[0].Phase = "" },
-		"no machine":        func(h *Holds) { h.Holds[0].MachineID = "" },
-		"no id":             func(h *Holds) { h.Holds[0].ID = 0 },
-		"two for a machine": func(h *Holds) { h.Holds = append(h.Holds, holdOf(m, 2, PhaseRelease)) },
+	for name, c := range map[string]struct {
+		change func(*Holds)
+		code   string // "" : a good answer
+	}{
+		"60 s old":             {func(h *Holds) { h.AsOf = t0.Add(-60 * time.Second) }, ""},
+		"61 s old":             {func(h *Holds) { h.AsOf = t0.Add(-61 * time.Second) }, NoAnswer},
+		"from the future":      {func(h *Holds) { h.AsOf = t0.Add(61 * time.Second) }, NoAnswer},
+		"no time":              {func(h *Holds) { h.AsOf = time.Time{} }, NoAnswer},
+		"not complete":         {func(h *Holds) { h.Complete = false }, NoAnswer},
+		"unknown phase":        {func(h *Holds) { h.Holds[0].Phase = "paused" }, BadAnswer},
+		"no phase":             {func(h *Holds) { h.Holds[0].Phase = "" }, BadAnswer},
+		"no machine":           {func(h *Holds) { h.Holds[0].MachineID = "" }, BadAnswer},
+		"no id":                {func(h *Holds) { h.Holds[0].ID = "" }, BadAnswer},
+		"an id with a zero":    {func(h *Holds) { h.Holds[0].ID = "01" }, BadAnswer},
+		"no number":            {func(h *Holds) { h.Holds[0].ID = "x" }, BadAnswer},
+		"no since":             {func(h *Holds) { h.Holds[0].Since = time.Time{} }, BadAnswer},
+		"since after the read": {func(h *Holds) { h.Holds[0].Since = h.AsOf.Add(time.Second) }, BadAnswer},
+		"two for a machine":    {func(h *Holds) { h.Holds = append(h.Holds, holdOf(m, 2, PhaseRelease)) }, BadAnswer},
+		"one id twice":         {func(h *Holds) { h.Holds = append(h.Holds, holdOf(f.Machines[1], 1, PhaseHold)) }, BadAnswer},
+		"no hold label":        {func(h *Holds) { h.HoldLabel = "" }, HoldLabel},
+		"other case":           {func(h *Holds) { h.HoldLabel = "Stop-Hold" }, HoldLabel},
+		"other hold label":     {func(h *Holds) { h.HoldLabel = "other-hold" }, HoldLabel},
 	} {
 		t.Run(name, func(t *testing.T) {
-			a := answer(holdOf(m, 1, PhaseHold))
-			change(a)
+			h := holdOf(m, 1, PhaseHold)
+			h.Since = t0.Add(-2 * time.Minute)
+			a := answer(h)
+			c.change(a)
 			got := Decide(Input{File: f, Holds: a, Seen: allNormal(f), Now: t0})
-			if len(got.Writes) != 0 || !reflect.DeepEqual(got.Reports, []Report{{"", NoAnswer}}) {
-				t.Fatalf("%+v", got)
+			var want []Write
+			if c.code == "" {
+				want = write2(m, "held")
+			} else if !reflect.DeepEqual(got.Reports, []Report{{"", c.code}}) {
+				t.Errorf("reports %+v, want %s", got.Reports, c.code)
+			}
+			if !sameWrites(got.Writes, want) {
+				t.Errorf("writes %+v, want %+v", got.Writes, want)
+			}
+			// The same with the machine held and the wait over.
+			held := allNormal(f)
+			held["m1"] = seen(m, "held", "held")
+			got = Decide(Input{File: f, Holds: a, Seen: held, Now: t0, Power: map[string]string{"m1": "running"}, Alone: waited(m)})
+			want = nil
+			if c.code == NoAnswer {
+				want = write2(m, "normal")
+			}
+			if !sameWrites(got.Writes, want) || c.code != NoAnswer && len(got.Alone) != 0 {
+				t.Errorf("held: %+v, want %+v", got, want)
 			}
 		})
 	}
-	for _, label := range []string{"", "Stop-Hold", "other-hold"} {
-		a := answer(holdOf(m, 1, PhaseHold))
-		a.HoldLabel = label
-		got := Decide(Input{File: f, Holds: a, Seen: allNormal(f), Now: t0})
-		if len(got.Writes) != 0 || !reflect.DeepEqual(got.Reports, []Report{{"", HoldLabel}}) {
-			t.Fatalf("hold label %q: %+v", label, got)
-		}
+}
+
+// The example of SPEC.md §5.5, as the server's tests have it.
+func TestHoldsExample(t *testing.T) {
+	const example = `{
+  "as_of": "2026-12-28T09:15:00Z",
+  "complete": true,
+  "last_decision_at": "2026-12-28T09:14:31Z",
+  "hold_label": "stop-hold",
+  "holds": [
+    {
+      "id": "12",
+      "machine_id": "m_0a1b2c3d",
+      "phase": "hold",
+      "since": "2026-12-28T09:12:04Z",
+      "runners": [
+        {"github_id": 101, "name": "build-1-a", "scope": "acme", "labels": ["linux-checks", "Docs"]},
+        {"github_id": 101, "name": "build-1-b", "scope": "acme/web", "labels": ["linux-checks"]}
+      ]
+    }
+  ]
+}`
+	var h Holds
+	if err := json.Unmarshal([]byte(example), &h); err != nil {
+		t.Fatal(err)
 	}
-	a := answer(holdOf(m, 1, PhaseHold))
-	a.AsOf = t0.Add(-60 * time.Second)
-	if got := Decide(Input{File: f, Holds: a, Seen: allNormal(f), Now: t0}); len(got.Writes) != 2 {
-		t.Fatalf("an answer 60 s old: %+v", got)
+	if !h.recent(h.AsOf.Add(time.Minute)) || !h.understood() || h.HoldLabel != "stop-hold" || h.LastDecisionAt.IsZero() ||
+		len(h.Holds) != 1 || h.Holds[0].number() != 12 || !reflect.DeepEqual(h.Holds[0].Runners, []Runner{
+		{GitHubID: 101, Name: "build-1-a", Scope: "acme", Labels: []string{"linux-checks", "Docs"}},
+		{GitHubID: 101, Name: "build-1-b", Scope: "acme/web", Labels: []string{"linux-checks"}}}) {
+		t.Fatalf("%+v", h)
 	}
 }
 
@@ -187,9 +272,10 @@ func TestDecideHeldAlone(t *testing.T) {
 		at    time.Duration
 		power string
 	}
-	run := func(answers bool, reads ...read) (last Decision) {
+	// run returns the last round, and how many before it wrote anything.
+	run := func(answers bool, reads ...read) (last Decision, early int) {
 		var alone map[string]Alone
-		for _, r := range reads {
+		for i, r := range reads {
 			in := Input{File: f, Seen: held, Now: t0.Add(r.at), Power: map[string]string{"m1": r.power}, Alone: alone}
 			if answers {
 				in.Holds = answer()
@@ -197,8 +283,11 @@ func TestDecideHeldAlone(t *testing.T) {
 			}
 			last = Decide(in)
 			alone = last.Alone
+			if i < len(reads)-1 && len(last.Writes) > 0 {
+				early++
+			}
 		}
-		return last
+		return last, early
 	}
 	for _, c := range []struct {
 		name  string
@@ -221,9 +310,13 @@ func TestDecideHeldAlone(t *testing.T) {
 		{"a read that failed", []read{{0, "running"}, {20 * min, ""}}, false},
 	} {
 		for _, answers := range []bool{true, false} {
-			got := run(answers, c.reads...)
-			if (len(got.Writes) == 2) != c.back || len(got.Writes) == 2 && got.Writes[0].Hold {
-				t.Errorf("%s, server answers %t: %+v", c.name, answers, got)
+			got, early := run(answers, c.reads...)
+			var want []Write
+			if c.back {
+				want = write2(m, "normal")
+			}
+			if !sameWrites(got.Writes, want) || early != 0 {
+				t.Errorf("%s, server answers %t: %+v, %d early", c.name, answers, got, early)
 			}
 			cloud := slices.Contains(got.Reports, Report{"m1", CloudNotRead})
 			if want := c.name == "a read that failed"; cloud != want {
@@ -232,31 +325,71 @@ func TestDecideHeldAlone(t *testing.T) {
 		}
 	}
 
-	waited := map[string]Alone{"m1": {Since: t0.Add(-time.Hour), Power: "running", PowerSince: t0.Add(-time.Hour)}}
-	in := Input{File: f, Holds: answer(), Seen: held, Now: t0, Power: map[string]string{"m1": "running"}, Alone: waited}
-	if got := Decide(in); len(got.Writes) != 2 {
+	in := Input{File: f, Holds: answer(), Seen: held, Now: t0, Power: map[string]string{"m1": "running"}, Alone: waited(m)}
+	if got := Decide(in); !sameWrites(got.Writes, write2(m, "normal")) {
 		t.Fatalf("after an hour: %+v", got)
 	}
-	// A hold that turns up again ends the wait.
+	// A hold that turns up again ends the wait, under whatever machine id.
 	in.Holds = answer(holdOf(m, 1, PhaseStopSent))
 	if got := Decide(in); len(got.Alone) != 0 || len(got.Writes) != 0 {
 		t.Fatalf("with a hold again: %+v", got)
 	}
-	// Only what we hold: an operator's label stays, and so does another roster.
+	in.Holds.Holds[0].MachineID = "m9"
+	if got := Decide(in); len(got.Alone) != 0 || len(got.Writes) != 0 {
+		t.Fatalf("held as another machine: %+v", got)
+	}
+	in.Holds.Holds[0].MachineID = "m1"
+	in.Holds.Holds[0].Runners = in.Holds.Holds[0].Runners[:1]
+	if got := Decide(in); len(got.Alone) != 0 || len(got.Writes) != 0 {
+		t.Fatalf("held with other runners: %+v", got)
+	}
+	// Another VM or roster under the same machine id waits for itself.
 	in.Holds = nil
+	for name, change := range map[string]func(*Machine){
+		"another VM":     func(m *Machine) { m.AzureID = testAzure + "build-7" },
+		"another runner": func(m *Machine) { m.Runners[0].Labels = []string{"linux"} },
+	} {
+		other := in
+		other.File = testFile(t)
+		change(&other.File.Machines[0])
+		if got := Decide(other); len(got.Writes) != 0 || !got.Alone["m1"].Since.Equal(t0) {
+			t.Fatalf("%s: %+v", name, got)
+		}
+	}
+	// Only what we hold, and each runner for itself.
 	in.Seen = map[string][]Runner{"m1": seen(m, "my-hold", "held")}
-	if got := Decide(in); len(got.Writes) != 1 || got.Writes[0].Runner.GitHubID != 12 {
+	if got := Decide(in); !sameWrites(got.Writes, []Write{set(m, 1, "normal")}) {
 		t.Fatalf("an operator's label: %+v", got)
 	}
 	in.Seen["m1"] = seen(m, "held", "held")[:1]
-	if got := Decide(in); len(got.Writes) != 0 {
-		t.Fatalf("a runner missing: %+v", got)
+	if got := Decide(in); !sameWrites(got.Writes, []Write{set(m, 0, "normal")}) {
+		t.Fatalf("a runner gone: %+v", got)
 	}
-	// GitHub not read: no write, and the wait goes on, but not the cloud's minute.
-	in.Seen["m1"] = nil
-	if got := Decide(in); len(got.Writes) != 0 || !got.Alone["m1"].Since.Equal(t0.Add(-time.Hour)) || got.Alone["m1"].Power != "" {
-		t.Fatalf("not read: %+v", got)
+}
+
+// GitHub not read: no write, but both waits go on. A read that fails now and
+// then must not keep a machine held for ever.
+func TestDecideHeldAloneWithGaps(t *testing.T) {
+	f := testFile(t)
+	m := f.Machines[0]
+	var alone map[string]Alone
+	for i := range 90 {
+		in := Input{File: f, Seen: allNormal(f), Now: t0.Add(time.Duration(i) * 15 * time.Second), Power: map[string]string{"m1": "running"}, Alone: alone}
+		in.Seen["m1"] = seen(m, "held", "held")
+		if i%2 == 0 && i > 0 {
+			in.Seen = nil
+		}
+		got := Decide(in)
+		alone = got.Alone
+		if len(got.Writes) == 0 {
+			continue
+		}
+		if i != 81 || !sameWrites(got.Writes, write2(m, "normal")) {
+			t.Fatalf("round %d: %+v", i, got.Writes)
+		}
+		return
 	}
+	t.Fatal("never put back")
 }
 
 // However it is interrupted, the next round goes on from what the two lists say.
@@ -266,7 +399,7 @@ func TestDecideAfterEachWrite(t *testing.T) {
 	for _, c := range []struct{ phase, from, to string }{{PhaseHold, "normal", "held"}, {PhaseRelease, "held", "normal"}} {
 		now := allNormal(f)
 		now["m1"] = seen(m, c.from, c.from)
-		for rounds := 0; ; rounds++ {
+		for rounds := range 9 {
 			got := Decide(Input{File: f, Holds: answer(holdOf(m, 1, c.phase)), Seen: now, Now: t0})
 			if len(got.Writes) == 0 {
 				if rounds != 2 || !reflect.DeepEqual(now["m1"], seen(m, c.to, c.to)) {
@@ -305,12 +438,23 @@ func TestDecideHoldsAtMostMaxHeld(t *testing.T) {
 // one then, as after an outage, only takes the machine away.
 func TestDecideSetsNoOldHold(t *testing.T) {
 	f := testFile(t)
-	for age, want := range map[time.Duration]int{15 * time.Minute: 2, 15*time.Minute + time.Second: 0} {
+	for _, c := range []struct {
+		age, ahead time.Duration // of the hold by our clock, and the server's clock before ours
+		writes     int
+	}{
+		{15 * time.Minute, 0, 2},
+		{15*time.Minute + time.Second, 0, 0},
+		{15 * time.Minute, time.Second, 0},                // too old by the server's clock
+		{15*time.Minute + time.Second, -time.Second, 0},   // by ours
+		{14*time.Minute + 30*time.Second, time.Minute, 0}, // by the server's
+	} {
 		h := holdOf(f.Machines[0], 1, PhaseHold)
-		h.Since = t0.Add(-age)
-		got := Decide(Input{File: f, Holds: answer(h), Seen: allNormal(f), Now: t0})
-		if len(got.Writes) != want || (want == 0) != reflect.DeepEqual(got.Reports, []Report{{"m1", HoldOld}}) {
-			t.Errorf("%s old: %+v", age, got)
+		h.Since = t0.Add(-c.age)
+		a := answer(h)
+		a.AsOf = t0.Add(c.ahead)
+		got := Decide(Input{File: f, Holds: a, Seen: allNormal(f), Now: t0})
+		if len(got.Writes) != c.writes || (c.writes == 0) != reflect.DeepEqual(got.Reports, []Report{{"m1", HoldOld}}) {
+			t.Errorf("%+v: %+v", c, got)
 		}
 	}
 }

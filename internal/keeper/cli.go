@@ -18,17 +18,19 @@ const usage = "usage: agentsmith keeper check [--json]"
 var path = DefaultPath()
 
 // Main is `agentsmith keeper` (SPEC.md §3.12, §8).
-func Main(args []string, stdout io.Writer) error {
+func Main(args []string, stdout, stderr io.Writer) error {
 	if runtime.GOOS == "windows" {
 		return cliutil.Usagef("the keeper runs on macOS or Linux")
 	}
 	if len(args) == 0 || args[0] != "check" {
 		return cliutil.Usagef("%s", usage)
 	}
-	flags := flag.NewFlagSet("keeper check", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	asJSON := flags.Bool("json", false, "")
-	if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 {
+	flags := flag.NewFlagSet("agentsmith keeper check", flag.ContinueOnError)
+	asJSON := flags.Bool("json", false, "print the result as one JSON object")
+	if err := cliutil.Parse(flags, args[1:], stdout, stderr); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
 		return cliutil.Usagef("%s", usage)
 	}
 	f, err := Load(path)

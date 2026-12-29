@@ -110,7 +110,7 @@ func run(argv []string, stdout, stderr io.Writer) int {
 			err = server.Main(args)
 		}
 	case "keeper":
-		err = keeper.Main(args, stdout)
+		err = keeper.Main(args, stdout, stderr)
 	case "join":
 		err = joinAgent(args)
 	case "mcp":
