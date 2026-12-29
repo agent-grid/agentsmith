@@ -51,8 +51,17 @@ pattern=$(printf '%s' "$want" | sed 's/\./\\./g')
 pin_line=" *(go-version: \"$pattern\"|go-version-file: go\\.mod)\$"
 url_line="[[:space:]]*url=https://go\\.dev/dl/go$pattern\\.[a-z0-9-]+\\.tar\\.gz\$"
 go_pins_ok() { # go_pins_ok GITHUB_DIR CI_TOOL: prints what is wrong
-	steps=$(grep -rhE '^[^#]*actions/setup-go@' "$1" | wc -l)
-	pins=$(grep -rhE "^$pin_line" "$1" | wc -l)
+	# A step goes from its list item to the next one. Prints each setup-go step
+	# and how many version lines it has.
+	steps=$(pin="^$pin_line" find "$1" -name '*.y*ml' -exec awk '
+		function done() { if (go) print FILENAME ":" go ": setup-go step, version lines: " pins; go = pins = 0 }
+		FNR == 1 { done() }
+		/^ *#/ { next }
+		/^ *- / { done() }
+		/actions\/setup-go@/ { go = FNR }
+		$0 ~ ENVIRON["pin"] { pins++ }
+		END { done() }' {} \;)
+	unpinned=$(printf '%s\n' "$steps" | grep -v ' 1$' || :)
 	urls=$(grep -cE "^$url_line" "$2" || :)
 	wrong=$(
 		grep -rn 'go-version' "$1" | grep -vE ":[0-9]+:$pin_line" || :
@@ -62,8 +71,8 @@ go_pins_ok() { # go_pins_ok GITHUB_DIR CI_TOOL: prints what is wrong
 		printf 'not go%s, the toolchain in go.mod:\n%s\n' "$want" "$wrong"
 		return 1
 	fi
-	if [ "$steps" -eq 0 ] || [ "$steps" -ne "$pins" ] || [ "$urls" -eq 0 ]; then
-		echo "$((steps)) setup-go steps, $((pins)) with go$want; $((urls)) Go downloads in ci-tool.sh"
+	if [ -z "$steps" ] || [ -n "$unpinned" ] || [ "$urls" -eq 0 ]; then
+		printf 'each setup-go step needs one version line, and ci-tool.sh a Go download (has %s):\n%s\n' "$urls" "$unpinned"
 		return 1
 	fi
 }
@@ -98,6 +107,9 @@ expect_pins fail "a step with another version" "$other_pin" "$good_url"
 expect_pins fail "a step with another version, the right one in a comment" "$other_pin # $good_pin" "$good_url"
 expect_pins fail "a step that reads another file" "go-version-file: other/go.mod" "$good_url"
 expect_pins fail "a step without a version" "cache: false" "$good_url"
+expect_pins fail "a step without a version after one with two" "$good_pin
+          go-version-file: go.mod
+      - uses: actions/setup-go@0123 # v7" "$good_url"
 expect_pins fail "another download" "$good_pin" "$other_url"
 expect_pins fail "another download, the right one in a comment" "$good_pin" "$other_url # $good_url"
 
