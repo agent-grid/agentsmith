@@ -4,7 +4,7 @@ go 1.26.0
 
 // Patched toolchain (GO-2026-6859). CI and release set the same version
 // explicitly; scripts/check-go-toolchain.sh fails a release built with older.
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	github.com/shirou/gopsutil/v4 v4.26.10
