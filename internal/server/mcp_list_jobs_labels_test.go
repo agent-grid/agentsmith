@@ -134,12 +134,14 @@ func TestMCPListJobsLongLabelsFitCap(t *testing.T) {
 		name  string
 		char  string
 		count int
+		jobs  int
 	}{
-		{"two short labels", "", 2},
-		{"four full labels", "a", 4},
-		{"every label full", "a", mcpMaxLabels},
-		// "<" is escaped in JSON, and again in the text copy: one job must still fit.
-		{"every label escaped", "<", mcpMaxLabels},
+		{"two short labels", "", 2, 100},
+		{"four full labels", "a", 4, 100},
+		{"every label full", "a", mcpMaxLabels, 100},
+		// "<" is escaped in JSON, and again in the text copy: one job must
+		// still fit. Each fills a page, and a token has 60 calls a minute.
+		{"every label escaped", "<", mcpMaxLabels, 30},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := jobTestServer(t, false)
@@ -149,7 +151,7 @@ func TestMCPListJobsLongLabelsFitCap(t *testing.T) {
 				}
 				return p + strings.Repeat(c.char, mcp.MaxText-len(p))
 			}
-			jobs := make([]github.Job, 100)
+			jobs := make([]github.Job, c.jobs)
 			for i := range jobs {
 				jobs[i].Name, jobs[i].Workflow, jobs[i].Branch = long("job"), long("CI"), long("main")
 				for l := range c.count {

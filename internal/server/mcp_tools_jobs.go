@@ -376,6 +376,7 @@ func (s *Server) toolListJobs(ctx context.Context, raw json.RawMessage) (any, in
 	// Resume[i] continues at Items[i], so a page over 64 KiB can be cut
 	// short with the right next_cursor (JobList.Cut).
 	out.Resume = []string{""}
+	size := 0
 	for i, r := range records {
 		if i == limit {
 			out.NextCursor = jobCursor(records[i-1])
@@ -390,6 +391,17 @@ func (s *Server) toolListJobs(ctx context.Context, raw json.RawMessage) (any, in
 			row.Labels, row.MoreLabels = listedLabels(r.Labels)
 		}
 		out.Items = append(out.Items, row)
+		// A result has its rows twice. Once they can't fit, the page is cut
+		// whatever follows: leave the rest out, as each cut encodes the page
+		// again and 100 jobs with long labels are megabytes.
+		b, err := json.Marshal(row)
+		if err != nil {
+			return nil, 0, err
+		}
+		if size += len(b); size > mcp.MaxResult/2 && i+1 < len(records) {
+			out.NextCursor = jobCursor(r)
+			break
+		}
 	}
 	return &out, len(out.Items), nil
 }
