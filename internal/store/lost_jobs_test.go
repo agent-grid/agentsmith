@@ -49,7 +49,7 @@ func TestLostJobOfADroppedRunner(t *testing.T) {
 	const later = 2 * 60 * 60
 	for _, c := range []struct {
 		name string
-		then string // "machine: runner" that a machine reports, "removed" for none any more, "@n" the time
+		then string // what a machine reports: name#id and scope ("?": none), "none" or "removed"; "job": its machine or #id; "@n": the time
 		want string
 	}{
 		{"removed", "m_1 a#101 acme/web; @130 m_1 removed", "acme/web#7"},
@@ -71,6 +71,26 @@ func TestLostJobOfADroppedRunner(t *testing.T) {
 		{"another machine had it before", "@-50 m_2 a#101 acme/web; @-40 m_2 none; @-30 m_1 a#101 acme/web; @130 m_1 removed", ""},
 		{"another machine had it under its owner", "@-50 m_2 a#101 acme; @-40 m_2 none; @-30 m_1 a#101 acme/web; @130 m_1 removed", ""},
 		{"another machine has one of another owner", "m_1 a#101 acme/web; @130 m_1 removed; @140 m_2 a#101 other/web", "acme/web#7"},
+		{"dropped in the second of the decision", "m_1 a#101 acme/web; @0 m_1 removed", "acme/web#7"},
+		{"the job is another machine's", "m_1 a#101 acme/web; @130 m_1 removed; job m_2", ""},
+		{"the job has no id, nor had the runner", "m_1 a#0 acme/web; @130 m_1 removed; job #0", ""},
+		{"another machine had it before, without an id", "@-50 m_2 a#0 acme/web; @-40 m_2 none; @-30 m_1 a#101 acme/web; @130 m_1 removed", ""},
+		{"another machine had it since", "m_1 a#101 acme/web; @130 m_1 removed; @140 m_2 a#101 acme/web; @150 m_2 none", ""},
+		{"another machine has one, scope unknown", "m_1 a#101 acme/web; @130 m_1 removed; @140 m_2 a#101 ?", ""},
+		{"another machine had one, scope unknown", "m_1 a#101 acme/web; @130 m_1 removed; @140 m_2 a#101 ?; @150 m_2 none", ""},
+		{"another machine has one, name unknown", "m_1 a#101 acme/web; @130 m_1 removed; @140 m_2 #101 acme/web", ""},
+		{"another machine had one, name unknown", "m_1 a#101 acme/web; @130 m_1 removed; @140 m_2 #101 acme/web; @150 m_2 none", ""},
+		{"another machine has one, only its name known", "m_1 a#101 acme/web; @130 m_1 removed; @140 m_2 a#0 ?", ""},
+		{"another machine has one, scope flattened", "m_1 a#101 acme/web; @130 m_1 removed; @140 m_2 a#101 Acme-web", ""},
+		{"another machine has another one, name unknown", "m_1 a#101 acme/web; @130 m_1 removed; @140 m_2 #105 acme/web", "acme/web#7"},
+		{"another machine has another one, scope unknown", "m_1 a#101 acme/web; @130 m_1 removed; @140 m_2 a#105 ?", "acme/web#7"},
+		{"still there", "m_1 A#101 acme/web", "acme/web#7"},
+		{"still there, tied to the job", "m_1 b#102 acme/web; job m_1", "acme/web#7"},
+		{"still there, no id was reported", "m_1 a#0 acme/web", "acme/web#7"},
+		{"still there, the job has no id", "m_1 a#101 acme/web; job #0", "acme/web#7"},
+		{"still there, another id", "m_1 a#102 acme/web", ""},
+		{"still there, another repository's", "m_1 a#0 acme/api", ""},
+		{"still there, the job is another machine's", "m_1 a#101 acme/web; @70 m_2 a#205 acme/web; job m_2", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s, err := Open(filepath.Join(t.TempDir(), "test.db"))
@@ -85,7 +105,7 @@ func TestLostJobOfADroppedRunner(t *testing.T) {
 				INSERT INTO jobs (id, run_id, repo, name, status, created_at, started_at, runner_id, runner_name) VALUES (7, 1, 'acme/web', 'build', 'in_progress', ?1, ?1 + 70, 101, 'a')`, at(0).Unix()); err != nil {
 				t.Fatal(err)
 			}
-			now := -100
+			now, tied := -100, ""
 			for _, step := range strings.Split(c.then, "; ") {
 				f := strings.Fields(step)
 				if n, ok := strings.CutPrefix(f[0], "@"); ok {
@@ -95,6 +115,18 @@ func TestLostJobOfADroppedRunner(t *testing.T) {
 					}
 					now, f = int(d/time.Second), f[1:]
 				}
+				if f[0] == "job" {
+					set, to := "machine_id", f[1]
+					if id, ok := strings.CutPrefix(to, "#"); ok {
+						set, to = "runner_id", id
+					} else {
+						tied = to
+					}
+					if _, err := s.DB.Exec(`UPDATE jobs SET `+set+` = ?`, to); err != nil {
+						t.Fatal(err)
+					}
+					continue
+				}
 				if f[1] == "removed" {
 					if err := s.RevokeMachine(t.Context(), f[0], at(now)); err != nil {
 						t.Fatal(err)
@@ -103,9 +135,9 @@ func TestLostJobOfADroppedRunner(t *testing.T) {
 				}
 				hb := api.Heartbeat{SentAt: at(now), Host: api.Host{OS: "linux"}, RunnersOK: true}
 				if name, id, ok := strings.Cut(f[1], "#"); ok {
-					r := api.RunnerState{RootHash: "a00000000001", Name: name, Scope: f[2], Listener: true}
+					r := api.RunnerState{RootHash: "a00000000001", Name: name, Scope: strings.TrimPrefix(f[2], "?"), Listener: true}
 					if id != "0" {
-						r.GitHubRunnerID = map[string]int64{"101": 101, "102": 102, "105": 105}[id]
+						r.GitHubRunnerID = map[string]int64{"101": 101, "102": 102, "105": 105, "205": 205}[id]
 					}
 					hb.Runners = append(hb.Runners, r)
 				}
@@ -120,10 +152,9 @@ func TestLostJobOfADroppedRunner(t *testing.T) {
 			if _, err := s.MarkScalerLostJobs(t.Context(), at(120).Add(ScalerLostWindow)); err != nil {
 				t.Fatal(err)
 			}
-			var got string
-			var machine *string
-			if err := s.DB.QueryRow(`SELECT lost_job, (SELECT machine_id FROM jobs) FROM scaler_actions`).Scan(&got, &machine); err != nil || got != c.want || machine != nil {
-				t.Errorf("lost job %q, want %q (its machine %v, %v)", got, c.want, machine, err)
+			var got, machine string
+			if err := s.DB.QueryRow(`SELECT lost_job, (SELECT COALESCE(machine_id, '') FROM jobs) FROM scaler_actions`).Scan(&got, &machine); err != nil || got != c.want || machine != tied {
+				t.Errorf("lost job %q, want %q (its machine %q, %v)", got, c.want, machine, err)
 			}
 		})
 	}
