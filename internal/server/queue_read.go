@@ -219,7 +219,11 @@ func (s *Server) fastRead(ctx context.Context, now time.Time, inSync bool) (time
 		// The end of its own hourly cap frees only a minute's requests, too few
 		// for a whole read.
 		if c.pause.kind != api.GitHubPauseBudget {
-			s.jobs.queueBy = time.Now().Add(c.pause.at.Sub(s.Now()))
+			// A read goes by whole seconds (now), so it is still paused in the
+			// second in which the pause ends. Never sooner than in one second: a
+			// read that ran past the end would be followed at once.
+			end := c.pause.at.Add(time.Second - 1).Truncate(time.Second)
+			s.jobs.queueBy = time.Now().Add(max(time.Second, end.Sub(s.Now())))
 		}
 	case !ok:
 		if !q.Failed || q.FailedSince == nil {
