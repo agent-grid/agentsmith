@@ -1084,10 +1084,10 @@ func (s *Server) setRefused(row api.ScalerAction, why scaler.Refusal) {
 	if row.Action == "stop" && why.Reason != refusedNoHold {
 		c := &s.scaler.holds
 		c.mu.Lock()
-		delete(c.want, row.MachineID) // an older request: this try got further, or found something against it
+		c.withdraw(row.MachineID) // an older request: this try got further, or found something against it
 		c.mu.Unlock()
 		if why.Reason != "" && !slices.Contains(refusedOnce, why.Reason) {
-			s.stopTried(row.MachineID, holdWhy{why.Reason, why.Detail})
+			s.stopTried(row.MachineID, holdWhy{why.Reason, why.Detail}, false)
 		}
 	}
 	s.scaler.actMu.Lock()
