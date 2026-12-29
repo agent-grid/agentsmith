@@ -170,6 +170,13 @@ func (r Run) Older(o Run) bool {
 	return r.Updated.Before(o.Updated)
 }
 
+// Replaces reports whether r, from a list read after the one with o, is what
+// counts of their run: the newer state, and the one in progress when neither is
+// newer. GitHub can answer a list from before another.
+func (r Run) Replaces(o Run) bool {
+	return o.Older(r) || !r.Older(o) && r.Status == "in_progress"
+}
+
 // ForkPR reports whether the run is a pull request from a fork of repo:
 // its head repository is known and is another repository.
 func (r Run) ForkPR(repo string) bool {

@@ -10,7 +10,8 @@ import (
 )
 
 // Every run of the three lists is there once, at its newest state: the last
-// list here is from before run 1 was started again.
+// list here is from before run 1 was started again. Run 5 has the same time in
+// two lists: the one in progress counts.
 func TestRunsBeforeStopKeepsTheNewestState(t *testing.T) {
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	run := func(id int64, status string, attempt int, after time.Duration) Run {
@@ -18,8 +19,8 @@ func TestRunsBeforeStopKeepsTheNewestState(t *testing.T) {
 	}
 	lists := [][]Run{
 		{run(1, "queued", 1, 0), run(2, "queued", 1, 0)},
-		{run(1, "in_progress", 2, time.Minute), run(3, "in_progress", 1, 0)},
-		{run(1, "queued", 1, 0), run(2, "queued", 1, time.Minute), run(4, "queued", 1, 0)},
+		{run(1, "in_progress", 2, time.Minute), run(3, "in_progress", 1, 0), run(5, "in_progress", 1, 0)},
+		{run(1, "queued", 1, 0), run(2, "queued", 1, time.Minute), run(4, "queued", 1, 0), run(5, "queued", 1, 0)},
 	}
 	asked := 0
 	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -39,7 +40,7 @@ func TestRunsBeforeStopKeepsTheNewestState(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := client.RunsBeforeStop(t.Context(), "acme/web")
-	want := []Run{lists[1][0], lists[2][1], lists[1][1], lists[2][2]}
+	want := []Run{lists[1][0], lists[2][1], lists[1][1], lists[1][2], lists[2][2]}
 	if err != nil || asked != 3 || len(got) != len(want) {
 		t.Fatalf("%d requests, %+v, %v", asked, got, err)
 	}

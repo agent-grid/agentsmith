@@ -683,9 +683,8 @@ func refusesAll(err error) bool {
 var queueLists = []string{"queued", "in_progress", "queued"}
 
 // list reads name's queued and in-progress runs and stores them. Of a run in
-// more than one list the newest state counts, and the one in progress when
-// updated_at is the same: GitHub can answer a list from before another. complete:
-// no list was cut at queueListPages.
+// more than one list the newest state counts (github.Run.Replaces). complete: no
+// list was cut at queueListPages.
 func (c *queueCycle) list(name string) (listed map[int64]github.Run, complete, ok bool) {
 	listed, complete = map[int64]github.Run{}, true
 	for _, status := range queueLists {
@@ -695,7 +694,7 @@ func (c *queueCycle) list(name string) (listed map[int64]github.Run, complete, o
 		}
 		runs = slices.DeleteFunc(runs, func(run github.Run) bool {
 			had, ok := listed[run.ID]
-			return ok && !had.Older(run) && (run.Older(had) || run.Status != "in_progress")
+			return ok && !run.Replaces(had)
 		})
 		if len(runs) > 0 {
 			if err := c.server.Store.SaveRunPage(c.ctx, name, runs); err != nil {

@@ -164,7 +164,13 @@ func TestScalerRoomLabelsRecheck(t *testing.T) {
 		"no budget left": {func(l *liveFixture, o *otherRepo) { o.spent = true }, refusedGitHub},
 		"too many pages": {func(l *liveFixture, o *otherRepo) { o.runs, o.pages = ruledOutReads, true }, refusedTooMuch},
 		"not readable":   {func(l *liveFixture, o *otherRepo) { o.down = true }, refusedGitHub},
-		"too much":       {func(l *liveFixture, o *otherRepo) { o.runs = ruledOutReads - 1 }, refusedTooMuch},
+		"too much":       {func(l *liveFixture, o *otherRepo) { o.runs = ruledOutReads - len(github.ListsBeforeStop) + 1 }, refusedTooMuch},
+		"too many repositories": {func(l *liveFixture, o *otherRepo) {
+			for i := range ruledOutReads / len(github.ListsBeforeStop) { // and acme/api
+				id := l.job("queued", "", 30*time.Minute)
+				l.exec(`UPDATE jobs SET repo=?, labels_json='["self-hosted","linux","gpu"]' WHERE id=?`, fmt.Sprintf("acme/api-%d", i), id)
+			}
+		}, refusedTooMuch},
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := roomFixture(t)
@@ -180,6 +186,9 @@ func TestScalerRoomLabelsRecheck(t *testing.T) {
 			}
 			if name == "no budget left" && o.asked != 1 {
 				t.Errorf("%d requests, want none after the budget was gone", o.asked)
+			}
+			if name == "too many repositories" && o.asked != 0 {
+				t.Errorf("%d requests, want none", o.asked)
 			}
 			if name == "too much" { // the runs alone say so, and the next minute doesn't ask again
 				if l.minute(); o.asked != len(github.ListsBeforeStop) {
