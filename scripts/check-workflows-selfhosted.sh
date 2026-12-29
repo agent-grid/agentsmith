@@ -21,8 +21,8 @@
 # files, so no other event may produce them.
 #
 # wake-check.yml (that exact file name) is a temporary manual check (#872). It
-# may wait for one of four wake-check labels, and only as written in wake_check
-# below: same trigger, input, runner, permissions and step, comments aside.
+# may wait for one of four wake-check labels, and passes only byte for byte as
+# reviewed: wake_check_sha256 below is its checksum, comments included.
 #
 # This is a cost and hygiene guard, not a security boundary: a PR can edit
 # it. Set YQ to a yq binary to skip the download.
@@ -39,8 +39,10 @@ if [ -z "$yq" ]; then
 	yq="$bin/yq"
 fi
 
-# shellcheck disable=SC2016  # the Actions expressions are literal
-wake_check='{"name":"Wake check","on":{"workflow_dispatch":{"inputs":{"runner":{"description":"Which runner to wait for","type":"choice","required":true,"options":["a","b","c","d"]}}}},"permissions":{},"concurrency":{"group":"wake-check","cancel-in-progress":false},"jobs":{"wake-check":{"if":"${{ github.event_name != '\''pull_request'\'' || github.event.pull_request.head.repo.full_name == github.repository }}","runs-on":{"group":"agentsmith-ci","labels":["wake-check-${{ inputs.runner }}"]},"timeout-minutes":5,"steps":[{"run":"echo \"wake check done\""}]}}}'
+wake_check_sha256=24131e69ae290f91f9b87aa1835293284d13eb92d854d01cd788a19dcb514ab7
+sha256() { # sha256 FILE: like ci-tool.sh, sha256sum on Linux and shasum on macOS
+	if command -v sha256sum >/dev/null 2>&1; then sha256sum <"$1"; else shasum -a 256 <"$1"; fi | cut -d' ' -f1
+}
 
 bad=0
 found=0
@@ -72,9 +74,8 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 			fi
 			;;
 		wake-check.yml)
-			if ! content=$("$yq" -o=json -I=0 '.' "$f" 2>/dev/null) ||
-				[ "$content" != "$wake_check" ]; then
-				echo "$f: the wake check must be exactly the workflow in scripts/check-workflows-selfhosted.sh" >&2
+			if [ "$(sha256 "$f")" != "$wake_check_sha256" ]; then
+				echo "$f: the wake check must be exactly the reviewed file (wake_check_sha256)" >&2
 				bad=1
 			fi
 			;;

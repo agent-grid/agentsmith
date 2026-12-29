@@ -431,7 +431,7 @@ wake_file="$here/../.github/workflows/wake-check.yml"
 wake=$(cat "$wake_file")
 wake_label='labels: ["wake-check-${{ inputs.runner }}"]'
 expect ok wake-check "$wake" wake-check.yml
-expect ok wake-check-other-comment "# another comment
+expect fail wake-check-other-comment "# another comment
 $wake" wake-check.yml
 for renamed in wake-check.yaml Wake-check.yml wake-check-2.yml .wake-check.yml ci.yml bench-wake-check.yml release.yml; do
 	expect fail "wake-check-as-$renamed" "$wake" "$renamed"
@@ -471,6 +471,11 @@ wake_changed pull-request '  workflow_dispatch:' '  pull_request:
 wake_changed schedule '  workflow_dispatch:' '  schedule: [{cron: "7 7 * * *"}]
   workflow_dispatch:'
 wake_changed permissions 'permissions: {}' 'permissions: {contents: read}'
+# Other spellings of the same values are not the reviewed file either.
+wake_changed tag 'permissions: {}' 'permissions: !example {}'
+wake_changed hex-number 'timeout-minutes: 5' 'timeout-minutes: 0x5'
+wake_changed duplicate-key 'permissions: {}' 'permissions: {}
+permissions: {}'
 wake_changed cancels 'cancel-in-progress: false' 'cancel-in-progress: true'
 wake_changed longer 'timeout-minutes: 5' 'timeout-minutes: 60'
 wake_changed other-command 'echo "wake check done"' 'env'
@@ -482,11 +487,20 @@ wake_changed hosted-job 'jobs:' 'jobs:
   other: {runs-on: ubuntu-latest}'
 wake_changed second-job 'jobs:' "jobs:
   other: {runs-on: $light_selector}"
+# In every other file the labels are refused, and only for the selector.
 for target in ci.yml:policy ci.yml:race-server-first pages.yml:build bench-self-hosted.yml:benchmark \
 	deploy-build.yml:build release.yml:release w.yml:wake-check; do
+	file=${target%:*} job=${target#*:} on='on: workflow_dispatch'
+	[ "$file" = deploy-build.yml ] && on=$main_only
 	for label in wake-check-a '"wake-check-${{ inputs.runner }}"'; do
-		expect fail "$label-in-$target" "on: workflow_dispatch
-jobs: {${target#*:}: {runs-on: {group: agentsmith-ci, labels: [$label]}}}" "${target%:*}"
+		name="$label-in-$target"
+		expect fail "$name" "$on
+jobs: {$job: {runs-on: {group: agentsmith-ci, labels: [$label]}}}" "$file"
+		said=$(sh "$check" "$tmp/$name" 2>&1 | grep -c "^$tmp") || true
+		if [ "$said" != 1 ] || ! sh "$check" "$tmp/$name" 2>&1 | grep -q "job $job must use an approved runs-on selector"; then
+			echo "FAIL $name: not refused for its selector alone"
+			fail=1
+		fi
 	done
 done
 
