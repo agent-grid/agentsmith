@@ -14,7 +14,7 @@ import (
 var ListsBeforeStop = []string{"queued", "in_progress", "queued"}
 
 // RunsBeforeStop reads active runs without the polling cache. Of a run in more
-// than one list the last answer counts.
+// than one list the newest state counts: an answer can be older than another.
 // A partial listing is never evidence that the runner can be switched off.
 func (c *Client) RunsBeforeStop(ctx context.Context, repo string) ([]Run, error) {
 	var runs []Run
@@ -36,7 +36,9 @@ func (c *Client) RunsBeforeStop(ctx context.Context, repo string) ([]Run, error)
 		}
 		for _, r := range rs {
 			if i, listed := at[r.ID]; listed {
-				runs[i] = r
+				if !r.Older(runs[i]) {
+					runs[i] = r
+				}
 				continue
 			}
 			at[r.ID] = len(runs)

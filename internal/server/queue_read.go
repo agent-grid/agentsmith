@@ -697,8 +697,10 @@ func (c *queueCycle) list(name string) (listed map[int64]github.Run, complete, o
 			had, ok := listed[run.ID]
 			return ok && !had.Older(run) && (run.Older(had) || run.Status != "in_progress")
 		})
-		if err := c.server.Store.SaveRunPage(c.ctx, name, runs); err != nil {
-			return nil, false, c.fail(name, "store workflow runs", err)
+		if len(runs) > 0 {
+			if err := c.server.Store.SaveRunPage(c.ctx, name, runs); err != nil {
+				return nil, false, c.fail(name, "store workflow runs", err)
+			}
 		}
 		for _, run := range runs {
 			listed[run.ID] = run
