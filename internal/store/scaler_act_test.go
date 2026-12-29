@@ -363,3 +363,38 @@ func TestAStoppedVMKeepsItsStartOpen(t *testing.T) {
 		})
 	}
 }
+
+// A job that succeeded is never lost, even when GitHub's clock puts its
+// completion after the stop ended on this server's clock.
+func TestScalerLostJobSucceededAfterStop(t *testing.T) {
+	s := openTokens(t)
+	ctx := t.Context()
+	// The stop ended at 120; the job began before it and GitHub says it
+	// succeeded at 121.
+	if _, err := s.DB.Exec(`INSERT INTO scaler_actions
+		(at, machine_id, kind, action, stage, tried_at, ended_at, ended)
+		VALUES (100, 'm1', 'auto', 'stop', 'sent', 100, 120, 'off')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`INSERT INTO jobs
+		(id, run_id, repo, name, status, conclusion, created_at, started_at, completed_at, machine_id)
+		VALUES (1, 1, 'acme/web', 'build', 'completed', 'success', 90, 110, 121, 'm1')`); err != nil {
+		t.Fatal(err)
+	}
+	found, err := s.MarkScalerLostJobs(ctx, time.Unix(200, 0))
+	if err != nil || found != 0 {
+		t.Fatalf("found %d, err %v, want no lost job", found, err)
+	}
+	var lost string
+	if err := s.DB.QueryRow(`SELECT lost_job FROM scaler_actions`).Scan(&lost); err != nil || lost != "" {
+		t.Fatalf("lost_job %q, err %v", lost, err)
+	}
+	// The same shape with a failure is still lost.
+	if _, err := s.DB.Exec(`UPDATE jobs SET conclusion = 'failure'`); err != nil {
+		t.Fatal(err)
+	}
+	found, err = s.MarkScalerLostJobs(ctx, time.Unix(200, 0))
+	if err != nil || found != 1 {
+		t.Fatalf("found %d, err %v, want the failed job lost", found, err)
+	}
+}
