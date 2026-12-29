@@ -3,9 +3,11 @@
 # in every workflow runs on our own runners; no file may name a GitHub-hosted
 # one, in any form. Only the exact selectors below pass.
 #
-# release.yml (that exact file name) may use only the agentsmith-release label,
-# and no other file may use it: no PR job is pointed at the release runner, and
-# no release job lands on a runner that PR and branch jobs share.
+# release.yml (that exact file name) uses the agentsmith-release group and no
+# other file may: its test job the agentsmith-release-build label, its release
+# job agentsmith-release-publish. Each job there gets a new VM of its own
+# (scripts/release-vm). The file must start by hand only, and only its release
+# job may hold more than read access.
 #
 # Each workflow is parsed as YAML (yq, pinned by scripts/ci-tool.sh), so
 # quoted or escaped keys and flow mappings are seen as GitHub sees them.
@@ -64,6 +66,18 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 				bad=1
 			fi
 			;;
+		release.yml)
+			if ! events=$("$yq" -o=json -I=0 '.on | (select(tag == "!!map") | keys) // .' "$f" 2>/dev/null) ||
+				{ [ "$events" != '["workflow_dispatch"]' ] && [ "$events" != '"workflow_dispatch"' ]; }; then
+				echo "$f: releases must run on workflow_dispatch only" >&2
+				bad=1
+			fi
+			if ! access=$("$yq" -o=json -I=0 '[.permissions, .jobs.test.permissions, .jobs.release.permissions // {"contents": "write"}]' "$f" 2>/dev/null) ||
+				[ "$access" != '[{"contents":"read"},null,{"contents":"write"}]' ]; then
+				echo "$f: only the release job may have write access, and only to contents" >&2
+				bad=1
+			fi
+			;;
 	esac
 	# Convert only literal string labels. Check the length below so that
 	# a selector containing a non-string value cannot pass after filtering.
@@ -83,14 +97,16 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 			or ($file == "bench-self-hosted.yml" and .key == "benchmark")
 			or ($file == "deploy-build.yml" and .key == "build")
 			or ($file == "pages.yml" and (.key == "build" or .key == "deploy"))) as $linux
-		| ($file == "release.yml") as $release
 		| (($selector | type) == "!!map" and ($selector | keys | length) == 2
-			and ($list | type) == "!!seq" and ($list | length) == $count
-			and (($linux and $selector.group == "self-hosted-ci"
-					and $count == 2 and $labels[0] == "general-ci" and $labels[1] == "linux")
-				or ($release and $selector.group == "agentsmith-ci"
-					and $count == 1 and $labels[0] == "agentsmith-release"))) as $approved
-		| select(((.value | has("uses") | not) and $approved) | not)
+			and $selector.group == "self-hosted-ci" and ($list | type) == "!!seq"
+			and ($list | length) == 2 and $count == 2
+			and $linux and $labels[0] == "general-ci" and $labels[1] == "linux") as $shared
+		| (($selector | type) == "!!map" and ($selector | keys | length) == 2
+			and $selector.group == "agentsmith-release" and ($list | type) == "!!seq"
+			and ($list | length) == 1 and $count == 1 and $file == "release.yml"
+			and ((.key == "test" and $labels[0] == "agentsmith-release-build")
+				or (.key == "release" and $labels[0] == "agentsmith-release-publish"))) as $publisher
+		| select(((.value | has("uses") | not) and ($shared or $publisher)) | not)
 		| .key' "$f" 2>&1); then
 		echo "$f: unable to check runs-on: $jobs" >&2
 		bad=1
@@ -107,7 +123,7 @@ if [ "$found" = 0 ]; then
 	exit 2
 fi
 if [ "$bad" = 1 ]; then
-	echo "check-workflows-selfhosted: every job must run on our self-hosted runners; no workflow may use a GitHub-hosted runner, and agentsmith-release is for release.yml only." >&2
+	echo "check-workflows-selfhosted: every job must run on our self-hosted runners; no workflow may use a GitHub-hosted runner, and the agentsmith-release group is for release.yml only." >&2
 	exit 1
 fi
 echo "check-workflows-selfhosted: ok"
