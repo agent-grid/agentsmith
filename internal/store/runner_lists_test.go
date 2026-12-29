@@ -267,3 +267,51 @@ func TestFarAheadListsStillPlace(t *testing.T) {
 		}
 	}
 }
+
+// The clock is set back twice, and between them no report proves the runner idle: a
+// job may have run that nobody saw. Its old idle time is over then.
+func TestIdleForgottenTwice(t *testing.T) {
+	for name, unproven := range map[string]api.RunnerState{
+		"can't be seen for sure": {Listener: true, Exposed: []string{api.ExposedUnknown}},
+		"no listener":            {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, at, _ := listFixture(t)
+			now := 0
+			s.Clock = func() time.Time { return at(now) }
+			beat := func(n int, r api.RunnerState) {
+				t.Helper()
+				now, r.RootHash, r.Name = n, "000000000001", "build-1-a"
+				if _, err := s.ApplyHeartbeat(t.Context(), "m_a", at(n), api.Heartbeat{SentAt: at(0), Host: api.Host{OS: "linux", UptimeS: uint64(n + 10_000)},
+					RunnersOK: true, Runners: []api.RunnerState{r}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			forget := func(n int) {
+				t.Helper()
+				now = n
+				if err := s.ForgetReadsAhead(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			since := func(what string, want int, idle bool) {
+				t.Helper()
+				quiet, err := s.RunnerIdleSince(t.Context(), at(now))
+				if got, ok := quiet[[2]string{"m_a", "000000000001"}]; err != nil || ok != idle || ok && !got.Equal(at(want)) {
+					t.Errorf("%s: idle since %v, want %d (%v), %v", what, quiet, want, idle, err)
+				}
+			}
+			proven := api.RunnerState{Listener: true}
+			beat(-1000, proven)
+			beat(3600, proven)
+			forget(1800)
+			since("set back once", -1000, true)
+			beat(1810, unproven)
+			since("not proven idle", 0, false)
+			forget(0)
+			since("set back twice", 0, false)
+			beat(10, proven)
+			since("idle again", 10, true)
+		})
+	}
+}
