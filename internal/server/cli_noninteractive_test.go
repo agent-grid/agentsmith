@@ -353,6 +353,21 @@ func TestMisplacedSecretsAreNotEchoed(t *testing.T) {
 	}
 }
 
+// unblockFIFO opens path for writing until done says that its reader ended, for
+// a test that found it blocked there: it must not outlive the test.
+func unblockFIFO[T any](path string, done <-chan T) {
+	for range 50 {
+		if f, err := os.OpenFile(path, os.O_RDWR|syscall.O_NONBLOCK, 0); err == nil {
+			_ = f.Close()
+		}
+		select {
+		case <-done:
+			return
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
 // --password-file must never point at something that exists: not the
 // database, not a FIFO (refused without blocking), not a planted file.
 func TestPasswordFileRefusesUnsafeTargets(t *testing.T) {
@@ -371,13 +386,17 @@ func TestPasswordFileRefusesUnsafeTargets(t *testing.T) {
 	}
 	for _, target := range []string{db, configPath(srv), fifo} {
 		done := make(chan error, 1)
-		go func() { done <- newTestCLI("").main([]string{"passwd", "--data-dir", srv, "--password-file", target}) }()
+		go func() {
+			defer close(done)
+			done <- newTestCLI("").main([]string{"passwd", "--data-dir", srv, "--password-file", target})
+		}()
 		select {
 		case err := <-done:
 			if cliutil.Code(err) != cliutil.Usage {
 				t.Errorf("%s: %v, want a usage error", filepath.Base(target), err)
 			}
 		case <-time.After(5 * time.Second):
+			unblockFIFO(fifo, done)
 			t.Fatalf("%s: passwd blocked", filepath.Base(target))
 		}
 	}

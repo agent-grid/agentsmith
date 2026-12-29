@@ -68,8 +68,7 @@ func roomServes(now time.Time, m routeMachine, demand []scaler.Demand, needs map
 // ruledOutReads is the most that one stop asks GitHub about repositories whose
 // waiting jobs only their labels ruled out: the listings of
 // github.ListsBeforeStop each, and one read for every active run, more for a
-// listing of several pages. A stop that would
-// need more is not sent.
+// listing of several pages. A stop that would need more is not sent.
 const ruledOutReads = 30
 
 var errRuledOutReads = errors.New("too much to read about jobs that only their labels rule out")

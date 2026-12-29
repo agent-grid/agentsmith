@@ -21,7 +21,8 @@ func TestDevUIRefusesTraversal(t *testing.T) {
 	if err := os.Symlink(dir, filepath.Join(static, "up")); err != nil {
 		t.Fatal(err)
 	}
-	if err := syscall.Mkfifo(filepath.Join(static, "fifo"), 0o644); err != nil {
+	fifo := filepath.Join(static, "fifo")
+	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	e := newDevEnv(t, dir)
@@ -48,6 +49,7 @@ func TestDevUIRefusesTraversal(t *testing.T) {
 		select {
 		case <-done:
 		case <-time.After(5 * time.Second):
+			unblockFIFO(fifo, done)
 			t.Fatalf("%s blocked", p)
 		}
 	}

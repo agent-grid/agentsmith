@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -34,13 +35,7 @@ func TestOperateWriteAdmission(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	s.Now = func() time.Time { return now }
 	firstStarted, finishFirst := make(chan struct{}), make(chan struct{})
-	t.Cleanup(func() {
-		select {
-		case <-finishFirst:
-		default:
-			close(finishFirst)
-		}
-	})
+	finish := sync.OnceFunc(func() { close(finishFirst) })
 	s.Tools = append(s.Tools, Tool{
 		Name: "drain_machine", Access: OperateWriteTool, InputSchema: Obj(nil),
 		Call: func(ctx context.Context, _ json.RawMessage) (any, int, error) {
@@ -73,7 +68,8 @@ func TestOperateWriteAdmission(t *testing.T) {
 	}
 
 	firstResult := make(chan resp, 1)
-	go func() { firstResult <- request("tk_first", drain, drain) }()
+	go func() { defer close(firstResult); firstResult <- request("tk_first", drain, drain) }()
+	defer func() { finish(); <-firstResult }() // also when a check stops the test
 	select {
 	case <-firstStarted:
 	case <-time.After(5 * time.Second):
@@ -93,7 +89,7 @@ func TestOperateWriteAdmission(t *testing.T) {
 	if r := request("tk_first", undrain, undrain); result(r)["isError"] != true {
 		t.Fatal("sweep discarded an active write slot")
 	}
-	close(finishFirst)
+	finish()
 	if r := <-firstResult; result(r)["isError"] != false {
 		t.Fatalf("first write failed: %s", r.raw)
 	}
