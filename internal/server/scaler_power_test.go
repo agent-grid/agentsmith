@@ -317,44 +317,61 @@ func TestDroppedStopIsRecorded(t *testing.T) {
 }
 
 // Its stop was dropped as of unknown power, and it is on again. The next try waits
-// for its turn over several decisions. That is one row, not one for each decision.
+// for its turn over several decisions. That is one row, not one for each decision,
+// also when one still found the machine silent and others found it not due.
 func TestDroppedStopThenOnAgain(t *testing.T) {
-	l := idling(t)
-	l.set(func(s *api.ScalerSettings) { l.setUp(s); s.StopEnabled, s.StartEnabled, s.IdleS = true, true, 120 })
-	tried := false
-	l.az.set(func() {
-		l.az.during = func(string) {
-			if !tried {
-				tried = true
-				l.lost()
-				l.e.advance(31 * time.Second)
+	for name, silent := range map[string]int{"at once": 0, "after a decision": 1} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			l := idling(t)
+			l.set(func(s *api.ScalerSettings) { l.setUp(s); s.StopEnabled, s.StartEnabled, s.IdleS = true, true, 120 })
+			tried := false
+			l.az.set(func() {
+				l.az.during = func(string) {
+					if !tried {
+						tried = true
+						l.lost()
+						l.e.advance(31 * time.Second)
+					}
+				}
+			})
+			for range 5 {
+				if l.minute(); tried {
+					break
+				}
 			}
-		}
-	})
-	for range 5 {
-		if l.minute(); tried {
-			break
-		}
+			c := &l.e.srv.scaler
+			key := refusedKey{l.id[0], true}
+			if why := c.refused[key].why.Reason; why != scaler.PowerUnknown {
+				t.Fatalf("the stop was refused as %q", why)
+			}
+			l.minutes(silent)
+			l.wantMissed("silent", silent, 0)
+			l.hub(func() { l.up[0], l.names[0], l.gh.gone[101] = true, "build-1-a", false })
+			for range cap(c.stops) { // other stops have every turn
+				c.stops <- struct{}{}
+			}
+			defer func() {
+				for range cap(c.stops) {
+					<-c.stops
+				}
+				l.e.srv.Wait()
+			}()
+			due := false
+			for range 5 {
+				l.scalerFixture.minute()
+				c.actMu.Lock()
+				_, stands := c.refused[key]
+				due = due || stands && c.acting[l.id[0]]
+				c.actMu.Unlock()
+			}
+			if !due {
+				t.Error("it was not due while the refusal stood")
+			}
+			l.wantMissed("on again", 1, 0)
+			l.wantSent()
+		})
 	}
-	c := &l.e.srv.scaler
-	if why := c.refused[refusedKey{l.id[0], true}].why.Reason; why != scaler.PowerUnknown {
-		t.Fatalf("the stop was refused as %q", why)
-	}
-	l.hub(func() { l.up[0], l.names[0], l.gh.gone[101] = true, "build-1-a", false })
-	for range cap(c.stops) { // other stops have every turn
-		c.stops <- struct{}{}
-	}
-	defer func() {
-		for range cap(c.stops) {
-			<-c.stops
-		}
-		l.e.srv.Wait()
-	}()
-	for range 5 {
-		l.scalerFixture.minute()
-	}
-	l.wantMissed("on again", 1, 0)
-	l.wantSent()
 }
 
 // Draining: a person knows about it.
@@ -467,6 +484,7 @@ func TestPowerSince(t *testing.T) {
 		"off":                       {m: offAt(ago(time.Minute)), last: scalerLast{PowerUnknown: at(ago(time.Hour))}, off: ago(time.Minute)},
 		"off, says the cloud":       {m: offAt(ago(time.Hour)), known: scaler.Known{Off: ago(time.Minute)}, off: ago(time.Minute)},
 		"off, by an older list":     {m: offAt(ago(2 * time.Hour)), last: scalerLast{PowerUnknown: at(ago(time.Hour))}, unknown: ago(time.Hour)},
+		"off by an older list, gap": {m: scaler.Machine{Power: scaler.Off, Slots: []scaler.Slot{{ListAt: ago(2 * time.Hour)}}, AgentAt: ago(time.Minute), ReportAt: ago(time.Minute)}, last: scalerLast{At: ago(47 * time.Hour), PowerUnknown: at(ago(48 * time.Hour)), MissedFrom: at(ago(48 * time.Hour))}, unknown: ago(time.Minute)},
 		"a newer list had it on":    {m: offAt(ago(2 * time.Minute)), last: scalerLast{At: ago(time.Minute), OnlineAt: at(ago(time.Minute))}, unknown: now},
 		"its agent was on after it": {m: called(offAt(ago(2*time.Minute)), ago(3*time.Minute)), last: scalerLast{At: ago(time.Minute), OnSince: at(ago(time.Hour)), OnlineAt: at(ago(4 * time.Minute))}, off: ago(2 * time.Minute)},
 		"a list from the future":    {m: offAt(ago(2 * time.Minute)), last: scalerLast{At: ago(time.Minute), OnlineAt: at(now.Add(time.Hour))}, off: ago(2 * time.Minute)},
