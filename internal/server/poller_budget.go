@@ -542,9 +542,16 @@ func (c pollCredential) queueIntervalS(setting int) int {
 }
 
 // queueFloor is GitHub's remaining count under which the fast queue read
-// stops: the floor of a sync on request (syncNowFloor), which is above every
-// floor of the full sync.
-func (c pollCredential) queueFloor() int { return max(syncNowFloor, c.rateFloor()) }
+// stops. On a GitHub user's login that is the login's reserve, where the full
+// sync stops too: stops of machines need the fast read, which costs less. On a
+// credential with an allowance of its own it is the floor of a sync on request
+// (syncNowFloor), above that of the full sync, which goes on alone.
+func (c pollCredential) queueFloor() int {
+	if c.userLogin() {
+		return c.rateFloor()
+	}
+	return max(syncNowFloor, c.rateFloor())
+}
 
 // queueLimit is the fast read's own hourly cap for the full sync's, limit. On a
 // credential with an allowance of its own (an App installation has 5,000 or
