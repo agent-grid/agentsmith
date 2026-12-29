@@ -377,9 +377,6 @@ func (s *Server) attentionAll(ctx context.Context) (mcp.Attention, error) {
 	// Without a credential or a watched repository nobody is meant to read GitHub.
 	read := cred.Source != api.SourceNone && len(settings.WatchedRepos) > 0
 	github := func(it mcp.AttentionItem) { it.Ended = !read; add(it) }
-	if read && (status.Stale || status.Queue != nil && status.Queue.DisplayStale) {
-		unjudged(ctx, mcp.KindQueueRising, "")
-	}
 	if err := s.attentionQueue(ctx, now, status, settings.WatchedRepos, github); err != nil {
 		return out, err
 	}

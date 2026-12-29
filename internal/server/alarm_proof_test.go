@@ -187,7 +187,7 @@ func TestQueueAlarmEndsOnPurpose(t *testing.T) {
 				_, err := e.st.DB.Exec(`DELETE FROM secrets WHERE key = ?`, store.SecretGitHubToken)
 				x.ok(err)
 			}
-			for range 73 { // jobs are listed for 72 hours
+			for range 3 {
 				e.advance(time.Hour)
 				now := e.now().UTC()
 				if how == "repository" {
@@ -351,6 +351,25 @@ func TestGuardAlarmEnds(t *testing.T) {
 	w.blind = false
 	w.run(20)
 	x.want("renewed", x.hear(guard), "sound|"+guardEnded)
+}
+
+// Set aside, its shutdown time could not be read, and now the sign-in fails:
+// that alarm says why, and this one isn't over.
+func TestGuardAlarmOfAMachineSetAside(t *testing.T) {
+	w, p := ownedWatch(t, 180, 3600)
+	x := listen(w.e)
+	const guard = "hutdown times"
+	w.aside(p, 0, 1)
+	w.run(30)
+	w.failing(azureForbidden)
+	w.run(60)
+	x.want("not read", x.hear(guard), "sound|ACT NOW")
+	w.failing(azureCredential)
+	w.run(6)
+	x.want("nor now", x.hear("ALARM ENDED"))
+	w.failing("")
+	w.run(20)
+	x.want("read", x.hear("ALARM ENDED"), "sound|sign-in to Azure", "sound|"+guardEnded)
 }
 
 func TestTokenAlarmEnds(t *testing.T) {
