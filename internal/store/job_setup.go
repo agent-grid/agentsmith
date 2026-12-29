@@ -90,12 +90,12 @@ func (s *Store) noteSetups(ctx context.Context, tx *sql.Tx, run github.Run, jobs
 	return again, nil
 }
 
-// SetupFailures lists the jobs that failed that way since then, without the
-// copies that a re-run makes of them.
+// SetupFailures lists the jobs that failed that way since then and are still
+// failed by their last read, without the copies that a re-run makes of them.
 func (s *Store) SetupFailures(ctx context.Context, since time.Time) ([]SetupFailure, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT j.id,j.repo,j.workflow_name,j.event,j.labels_json,j.completed_at,CAST(st.value_json AS INTEGER)>0
 		FROM state st JOIN jobs j ON j.id=CAST(substr(st.key,?) AS INTEGER)
-		WHERE st.key>=? AND st.key<? AND j.completed_at>=? AND `+notCopied("j.")+` ORDER BY j.completed_at,j.id`,
+		WHERE st.key>=? AND st.key<? AND j.completed_at>=? AND j.status='completed' AND j.conclusion='failure' AND `+notCopied("j.")+` ORDER BY j.completed_at,j.id`,
 		len(jobSetupPrefix)+1, jobSetupPrefix, jobSetupEnd, since.Unix())
 	if err != nil {
 		return nil, err

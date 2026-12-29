@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -370,4 +371,24 @@ func TestReleaseJobRefused(t *testing.T) {
 	e.want("not known, so not said", e.hear("release job"))
 	fail(6, releaseLabels, ok, refused)
 	e.want("the steps came", e.hear("release job"), "sound|ACT NOW · No. 4")
+
+	// A later read of the same job shows another outcome, before anybody was told.
+	for id, now := range map[int64][2]string{9: {"completed", "success"}, 10: {"completed", "cancelled"}, 11: {"in_progress", ""}} {
+		run := fail(id, releaseLabels, ok, refused)
+		item := mcp.KindReleaseJobRefused + ":" + strconv.FormatInt(id, 10)
+		if got := e.listed(item); got != mcp.SeverityCritical {
+			t.Errorf("failed: %d listed as %q", id, got)
+		}
+		at := e.now()
+		run.Attempt, run.Status, run.Conclusion = 2, now[0], now[1]
+		job := github.Job{ID: id, Attempt: 2, Name: "build", Status: now[0], Conclusion: now[1], Created: at.Add(-time.Hour), Started: &at, RunnerName: "vm-1", Labels: releaseLabels}
+		if now[0] == "completed" {
+			job.Completed = &at
+		}
+		seedRun(t, e.srv, "acme/web", run, job)
+		if got := e.listed(item); got != "" {
+			t.Errorf("%v: %d still listed as %s", now, id, got)
+		}
+	}
+	e.want("not failed any more", e.hear("release job"))
 }
