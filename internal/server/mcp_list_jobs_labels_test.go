@@ -140,8 +140,8 @@ func TestMCPListJobsLongLabelsFitCap(t *testing.T) {
 		{"four full labels", "a", 4, 100},
 		{"every label full", "a", mcpMaxLabels, 100},
 		// "<" is escaped in JSON, and again in the text copy: one job must
-		// still fit. Each fills a page, and a token has 60 calls a minute.
-		{"every label escaped", "<", mcpMaxLabels, 30},
+		// still fit. Each fills a page, and a token has mcp.CallBurst calls at once.
+		{"every label escaped", "<", mcpMaxLabels, 10},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := jobTestServer(t, false)
