@@ -8,17 +8,15 @@
 # Each workflow is parsed as YAML (yq, pinned by scripts/ci-tool.sh), so
 # quoted or escaped keys and flow mappings are seen as GitHub sees them.
 # Jobs may use Linux x64 in self-hosted-ci (optionally with one size) or the
-# legacy agentsmith-ci selector. In ci.yml, the Go lanes and their required
-# test check use exactly agentsmith-linux and linux. Policy and release-snapshot
-# also require posix. GitHub matches labels case-insensitively.
-# ci.yml's jobs may instead name the group agentsmith-ci with the one label
-# agentsmith-linux, as main does: machines are started for that label only.
+# legacy agentsmith-ci selector. The jobs of ci.yml use the shared runners, as
+# on main: group self-hosted-ci with exactly the labels general-ci and linux.
+# GitHub matches labels case-insensitively.
 # Reusable workflow calls (jobs with `uses:`) are refused because they route
 # through selectors in the called workflow.
 #
 # The two benchmark workflows left on this line have their own selectors,
 # each that exact file and its one runner only: bench-self-hosted.yml on
-# general-ci, posix, linux, and bench-self-hosted-macos.yml on general-ci,
+# general-ci, linux, and bench-self-hosted-macos.yml on general-ci,
 # macos, arm64, both in self-hosted-ci. They run on workflow_dispatch only
 # (docs/benchmarks.md, "Controlled benchmark"). No file may name a
 # GitHub-hosted or third-party runner.
@@ -76,44 +74,32 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 		| ($labels | length) as $count
 		| (strenv(WORKFLOW_FILE) == "release.yml" or strenv(WORKFLOW_FILE) == "pages.yml") as $hosted_file
 		| (strenv(WORKFLOW_FILE) == "ci.yml" and
-			(.key == "go-checks" or .key == "race-server-first" or .key == "race-server-rest" or .key == "test")) as $ci_go
+			(.key == "go-checks" or .key == "race-server-first" or .key == "race-server-rest" or .key == "test"
+				or .key == "policy" or .key == "release-snapshot")) as $ci
 		| (strenv(BENCHMARK) == "true") as $bench
-		| (strenv(WORKFLOW_FILE) == "ci.yml"
-			and (.key == "policy" or .key == "release-snapshot")) as $ci_posix
 		| (
 			($list | type) == "!!seq" and ($list | length) == $count
 			and (
 				(($selector | type) == "!!seq" and (
-					(($hosted_file | not) and ($bench | not) and ($ci_go | not) and ($ci_posix | not) and $count == 2
+					(($hosted_file | not) and ($bench | not) and ($ci | not) and $count == 2
 						and $labels[0] == "self-hosted" and $labels[1] == "agentsmith-ci")
 				))
 				or (($hosted_file | not) and ($selector | type) == "!!map"
 					and ($selector | keys | length) == 2 and $selector.group == "self-hosted-ci"
 					and (
-						(($ci_go or $ci_posix)
-							and ($labels | any_c(. == "agentsmith-linux"))
-							and ($labels | any_c(. == "linux"))
-							and (($ci_go and $count == 2)
-								or ($ci_posix and $count == 3 and ($labels | any_c(. == "posix")))))
+						(($ci or strenv(WORKFLOW_FILE) == "bench-self-hosted.yml") and $count == 2
+							and ($labels | any_c(. == "general-ci"))
+							and ($labels | any_c(. == "linux")))
 						or (strenv(WORKFLOW_FILE) == "bench-self-hosted-macos.yml" and $count == 3
 							and ($labels | any_c(. == "general-ci"))
 							and ($labels | any_c(. == "macos"))
 							and ($labels | any_c(. == "arm64")))
-						or (strenv(WORKFLOW_FILE) == "bench-self-hosted.yml" and $count == 3
-							and ($labels | any_c(. == "general-ci"))
-							and ($labels | any_c(. == "posix"))
-							and ($labels | any_c(. == "linux")))
-						or (($bench | not) and ($ci_go | not) and ($ci_posix | not) and $labels[0] == "self-hosted"
+						or (($bench | not) and ($ci | not) and $labels[0] == "self-hosted"
 							and ($labels | any_c(. == "linux"))
 							and ($labels | any_c(. == "x64"))
 							and ($count == 3 or ($count == 4 and ($labels | any_c(test("^size-[sml]$"))))))
 					)
-				)
-				# ci.yml on the present runners (v0.1 line): the group
-				# agentsmith-ci with the one label agentsmith-linux.
-				or (($selector | type) == "!!map" and ($selector | keys | length) == 2
-					and $selector.group == "agentsmith-ci" and ($ci_go or $ci_posix) and $count == 1
-					and $labels[0] == "agentsmith-linux"))
+				))
 		) as $valid_list
 		# This line has no release.yml or pages.yml: both run from main. A
 		# file of either name is refused, on a hosted runner and on ours.
