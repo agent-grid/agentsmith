@@ -190,6 +190,21 @@ func TestHoldLastLookHoldsBack(t *testing.T) {
 	}
 }
 
+// When the look is over the machine's agent is asked again too: that can be 20 s
+// later, and it may have reported meanwhile without a list of its runners.
+func TestHoldLastLookAsksTheAgent(t *testing.T) {
+	h := newHeldFixture(t)
+	off := h.due()
+	h.atLook(func() { h.exec(`UPDATE machines SET runner_snapshot_current = 0 WHERE id = ?`, h.id[0]) })
+	h.minute()
+	h.wantSent()
+	if why, now := h.waits(); why != (holdWhy{holdAgentUnclear, ""}) || !now.Equal(off) {
+		t.Fatalf("it waits for %+v, off since %v; want its agent, %v", why, now, off)
+	}
+	h.follow()
+	h.stops(2)
+}
+
 // A stop is for the wait that was over when it began. When that one began again
 // right before the last look there is none, nor when it did while the look was read,
 // even if it is over again.
