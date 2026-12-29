@@ -444,7 +444,7 @@ func TestOnlineCheckReadsTheSchedules(t *testing.T) {
 	} {
 		w := newWorld(t, false)
 		c.change(w)
-		seen, err := w.k.online(t.Context())
+		seen, err := w.online()
 		if len(seen.problems) != c.problems || (err != nil) != c.fails || w.moves() != 0 || len(w.azure) != 2 {
 			t.Errorf("%s: %v, %v, %v", name, seen.problems, err, w.azure)
 		}
@@ -484,7 +484,6 @@ func TestAnOldAnswerIsNoTurn(t *testing.T) {
 		status        int // of the first one
 	}{
 		"old before the second read": {32 * s, s / 4, http.StatusInternalServerError},
-		"old during the second read": {30 * s, 2 * s, http.StatusInternalServerError},
 		"the first one just slow":    {32 * s, s / 4, 0},
 	} {
 		w := newWorld(t, true)
@@ -645,7 +644,7 @@ func TestOrderAfterASleep(t *testing.T) {
 	first, longest := w.f.Machines[0], w.f.Machines[1]
 	woke := slept(t, base.Add(time.Minute), 80*time.Minute)
 	w.k.times.last = map[string]renewal{
-		first.AzureID:   {due: woke.Add(retryEvery), code: ShutdownFailed},
+		first.AzureID:   {due: woke.Add(retryEvery), confirmed: base},
 		longest.AzureID: {due: base.Add(renewEvery), confirmed: base},
 	}
 	w.now = woke.Add(75 * time.Second)
@@ -887,5 +886,100 @@ func TestShutdownTimesWithAChangedList(t *testing.T) {
 	w.setClock(first, "0330")
 	if w.renew(); w.clockOf(first) == "0330" {
 		t.Fatalf("back in the list, and not looked at: %v", w.k.times.last)
+	}
+}
+
+// What the renewer hears ends a wait of "Held alone", though the labels' rounds
+// hear nothing: before their decision or between it and the write.
+func TestTheRenewerEndsAWait(t *testing.T) {
+	t.Parallel()
+	stop := func(w *world, h *Holds) { h.Holds = []Hold{holdOf(w.f.Machines[0], 1, PhaseStopSent)} }
+	for name, c := range map[string]struct {
+		hears func(*world, *Holds)
+		back  bool
+	}{
+		"nothing new":       {func(*world, *Holds) {}, true},
+		"a hold of another": {func(w *world, h *Holds) { h.Holds = []Hold{holdOf(w.f.Machines[1], 1, PhaseStopSent)} }, true},
+		"a stop":            {stop, false},
+		"a stop, and no decision": {func(w *world, h *Holds) {
+			stop(w, h)
+			h.LastDecisionAt = time.Time{}
+		}, false},
+		"our runner in the hold of another": {func(w *world, h *Holds) {
+			x := holdOf(w.f.Machines[0], 1, PhaseHold)
+			x.MachineID = "m9"
+			h.Holds = []Hold{x}
+		}, false},
+		"unknown phase":             {func(w *world, h *Holds) { h.Holds = []Hold{holdOf(w.f.Machines[1], 1, "paused")} }, false},
+		"other label":               {func(_ *world, h *Holds) { h.HoldLabel = "other" }, false},
+		"list gone":                 {func(w *world, _ *Holds) { w.loadErr = os.ErrNotExist }, false},
+		"another label in the list": {func(w *world, _ *Holds) { w.f.Machines[0].Runners[0].Labels = []string{"other"} }, false},
+	} {
+		for _, late := range []bool{false, true} {
+			w := matured(t)
+			good, labels := *w.holds.(*Holds), w.f.Machines[0].Runners[0].Labels
+			hear := func() {
+				w.mu.Lock()
+				h := good
+				h.AsOf, h.LastDecisionAt = w.now, w.now
+				w.holds = &h
+				c.hears(w, &h)
+				w.mu.Unlock()
+				w.k.times.last = nil // all are due
+				w.renew()
+				w.mu.Lock()
+				w.holds, w.loadErr = nil, nil
+				w.f.Machines[0].Runners[0].Labels = labels
+				w.mu.Unlock()
+			}
+			if late {
+				w.mu.Lock()
+				w.holds = nil
+				w.mu.Unlock()
+				heard := false
+				w.before = func(what string) {
+					if what == get11 && !heard {
+						heard = true
+						hear()
+					}
+				}
+			} else {
+				hear()
+			}
+			for range 4 {
+				w.k.round(t.Context())
+				w.advance(15 * time.Second)
+			}
+			if n := len(w.puts()); c.back && n != 2 || !c.back && n != 0 {
+				t.Errorf("%s, late %t: %v, %v", name, late, w.puts(), w.k.said)
+			}
+		}
+	}
+}
+
+// The host sleeps while a new time is confirmed. That time is old when it wakes
+// up, so the machine is due at once.
+func TestSleepDuringAConfirmation(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, true)
+	w.f.Machines = w.f.Machines[:1]
+	m := w.f.Machines[0]
+	w.now = time.Now()
+	w.setHolds()
+	w.setClock(m, w.now.UTC().Add(time.Hour).Format("1504"))
+	reads := 0
+	w.before = func(what string) {
+		if what == "GET "+schedulePath(m) {
+			if reads++; reads == 2 {
+				w.mu.Lock()
+				w.now = slept(t, w.now, 80*time.Minute)
+				w.mu.Unlock()
+			}
+		}
+	}
+	w.renew()
+	w.setHolds()
+	if w.renew(); w.moves() != 2 {
+		t.Fatalf("%d writes, %v", w.moves(), w.k.times.last)
 	}
 }

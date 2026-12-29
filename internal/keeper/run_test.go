@@ -3,14 +3,20 @@ package keeper
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"log/slog"
 	"maps"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -415,7 +421,7 @@ func TestChangedListWhileRunning(t *testing.T) {
 		t.Fatalf("%v", w.k.said)
 	}
 	w.k.first = short
-	if seen, err := w.k.online(t.Context()); err != nil || len(seen.problems) != 3 {
+	if seen, err := w.online(); err != nil || len(seen.problems) != 3 {
 		t.Fatalf("check: %v %v", seen.problems, err)
 	}
 }
@@ -423,16 +429,16 @@ func TestChangedListWhileRunning(t *testing.T) {
 func TestOnlineCheck(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, false)
-	if seen, err := w.k.online(t.Context()); err != nil || len(seen.problems) != 0 {
+	if seen, err := w.online(); err != nil || len(seen.problems) != 0 {
 		t.Fatalf("%v %v", seen.problems, err)
 	}
 	w.runners[0].Labels[0].Type = "read-only"
 	w.put(21, "my-hold")
-	if seen, err := w.k.online(t.Context()); err != nil || len(seen.problems) != 2 {
+	if seen, err := w.online(); err != nil || len(seen.problems) != 2 {
 		t.Fatalf("%v %v", seen.problems, err)
 	}
 	w.holds = nil
-	if _, err := w.k.online(t.Context()); err == nil {
+	if _, err := w.online(); err == nil {
 		t.Fatal("no answer, no problem")
 	}
 	if len(w.puts()) != 0 {
@@ -940,13 +946,13 @@ func TestOnlineCheckComparesTheHolds(t *testing.T) {
 		w.put(12, "stop-hold")
 		h := holdOf(w.f.Machines[0], 1, PhaseRelease)
 		w.setHolds(h)
-		if seen, err := w.k.online(t.Context()); err != nil || len(seen.problems) != 0 {
+		if seen, err := w.online(); err != nil || len(seen.problems) != 0 {
 			t.Fatalf("%v %v", seen.problems, err)
 		}
 		h.Runners = slices.Clone(h.Runners)
 		change(&h)
 		w.setHolds(h)
-		if seen, err := w.k.online(t.Context()); err != nil || len(seen.problems) == 0 {
+		if seen, err := w.online(); err != nil || len(seen.problems) == 0 {
 			t.Errorf("%s: %v %v", name, seen.problems, err)
 		}
 	}
@@ -955,7 +961,7 @@ func TestOnlineCheckComparesTheHolds(t *testing.T) {
 	h := holdOf(w.f.Machines[0], 1, PhaseHold)
 	h.MachineID = "m9"
 	w.setHolds(h)
-	if seen, err := w.k.online(t.Context()); err != nil || len(seen.problems) != 2 {
+	if seen, err := w.online(); err != nil || len(seen.problems) != 2 {
 		t.Errorf("%v %v", seen.problems, err)
 	}
 }
@@ -970,7 +976,7 @@ func TestServerWordsAreNotRepeated(t *testing.T) {
 		h.MachineID, h.Runners = id, []Runner{{GitHubID: 99, Name: "x", Scope: "acme", Labels: []string{"linux"}}}
 		w.setHolds(h)
 		w.round()
-		seen, err := w.k.online(t.Context())
+		seen, err := w.online()
 		w.setHolds()
 		w.round()
 		if said := fmt.Sprint(seen.problems, err, w.log.String()); strings.Contains(said, fakeDashboard) || !strings.Contains(said, "over") {
@@ -1013,7 +1019,7 @@ func TestOnlineCheckNamesWhatIsHeld(t *testing.T) {
 	} {
 		w := newWorld(t, false)
 		c.change(w)
-		seen, err := w.k.online(t.Context())
+		seen, err := w.online()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1092,15 +1098,15 @@ func TestNothingIsWrittenOnAHalfAnswer(t *testing.T) {
 		w := matured(t)
 		w.raw = raw
 		w.round()
-		if len(w.puts()) != 0 || len(w.k.alone) != 0 || !slices.Contains(w.k.said, Report{"", BadAnswer}) {
-			t.Errorf("%s: %v, %v, %d waits", name, w.puts(), w.k.said, len(w.k.alone))
+		if len(w.puts()) != 0 || len(w.k.waits.of) != 0 || !slices.Contains(w.k.said, Report{"", BadAnswer}) {
+			t.Errorf("%s: %v, %v, %d waits", name, w.puts(), w.k.said, len(w.k.waits.of))
 		}
 	}
 	// The check of the check: whole answers do let it go.
 	for name, raw := range map[string]string{"release": answer("", release), "none": answer("", "")} {
 		w := matured(t)
 		if name == "release" { // by the server's word, not by the wait
-			w.k.alone = nil
+			w.k.waits.of = nil
 		}
 		w.raw = raw
 		w.round()
@@ -1344,5 +1350,93 @@ func TestARefusalIsATurn(t *testing.T) {
 	after := w.asked[before:]
 	if at := slices.Index(after, get21); at < 0 || slices.Contains(after[:at], get12) {
 		t.Fatalf("%v, then %v", w.asked[:before], after)
+	}
+}
+
+// The vault's sign-in hangs. That of the shutdown times goes on, since it is
+// another client. Not parallel: it changes http.DefaultTransport.
+func TestShutdownTimesHaveTheirOwnSignIn(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the keeper doesn't run there")
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, testKey().Public(), testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := testFile(t)
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.Azure.CertFile, f.Azure.KeyFile = filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	for path, block := range map[string]*pem.Block{
+		f.Azure.CertFile: {Type: "CERTIFICATE", Bytes: der},
+		f.Azure.KeyFile:  {Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(testKey())},
+	} {
+		if err := os.WriteFile(path, pem.EncodeToMemory(block), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dialed := make(chan struct{}, 9)
+	old := http.DefaultTransport
+	http.DefaultTransport = &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		dialed <- struct{}{}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}}
+	t.Cleanup(func() { http.DefaultTransport = old })
+	k, err := newKeeper(f, true, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	for name, call := range map[string]func(){
+		"vault":          func() { _, _ = k.gh.sign(ctx, make([]byte, 32)) },
+		"shutdown times": func() { _, _ = k.times.shutdown.token(ctx, "") },
+	} {
+		go call()
+		select {
+		case <-dialed:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("the sign-in for %s waits for the other one", name)
+		}
+	}
+}
+
+// The check asks Azure for the power state too: that right is needed only when
+// something went wrong, and then it is too late to find out. It looks at GitHub
+// last, and says what an address of the alarm is worth.
+func TestOnlineCheckTriesEverything(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, false)
+	w.slow[w.f.Machines[1].AzureID] = true
+	w.k.limits.cloud = 10 * time.Millisecond
+	w.power[w.f.Machines[0].AzureID] = "running"
+	if _, err := w.k.online(t.Context()); err == nil || !strings.Contains(err.Error(), "m2") {
+		t.Errorf("no power state: %v", err)
+	}
+	w = newWorld(t, false)
+	if err := os.WriteFile(w.k.alarm.file, []byte("http://alarm.example.com/FAKE-ID"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if seen, err := w.online(); err != nil || len(seen.problems) != 1 || strings.Contains(seen.problems[0], "FAKE-ID") {
+		t.Errorf("address of the alarm: %v %v", seen.problems, err)
+	}
+	w = newWorld(t, false)
+	var order []string
+	w.before = func(what string) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		order = append(order, what)
+		if what == "GET /orgs/acme/actions/runners" { // the decision gets too old while GitHub answers
+			w.now = w.now.Add(20 * time.Second)
+		}
+	}
+	w.holds.(*Holds).LastDecisionAt = t0.Add(10*time.Second - maxDecisionAge)
+	seen, err := w.online()
+	if err != nil || seen.deciding || order[len(order)-1] != "GET /orgs/acme/actions/runners" || slices.Index(order, "POST /mcp") < 2 {
+		t.Errorf("%+v %v %v", seen, err, order)
 	}
 }

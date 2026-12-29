@@ -328,6 +328,11 @@ func (in Input) inTime(h Hold, now time.Time) bool {
 	return in.Holds.AsOf.Sub(h.Since)+in.age(now) <= maxHoldAge && now.Sub(h.Since) <= maxHoldAge
 }
 
+// asks reports whether the answer has a hold for the machine.
+func (in Input) asks(machine string) bool {
+	return in.unusable() == "" && slices.ContainsFunc(in.Holds.Holds, func(h Hold) bool { return h.MachineID == machine })
+}
+
 // expired reports whether what was decided with is older than an answer may be.
 // The limits of a round leave that to a sleep or a clock that was set.
 func (in Input) expired(now time.Time) bool {
@@ -481,7 +486,7 @@ func Decide(in Input) Decision {
 	return out
 }
 
-// overdue: a wait that takes so much longer than it has to does not end by itself.
+// overdue: a machine that is held so long without a hold should be back by now.
 const overdue = aloneFor + 5*time.Minute
 
 // unsettled looks at every listed machine, whatever its hold is and Decide says
@@ -503,7 +508,7 @@ func unsettled(in Input, d Decision) (more []Report, ok bool) {
 		return r.Code != HeldEnough && r.Code != HoldOld && r.Code != HeldAlone
 	})
 	for _, a := range d.Alone {
-		ok = ok && a.Power != "" && elapsed(a.Since, in.Now) < overdue
+		ok = ok && a.Power != ""
 	}
 	return more, ok
 }

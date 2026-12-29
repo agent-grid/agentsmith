@@ -219,6 +219,7 @@ func TestKeeperNeedsItsOwnAccount(t *testing.T) {
 		file      string // in the account's home
 		role      string // of a system unit
 		runsAs    string
+		dropIn    string
 		good      bool
 	}{
 		"own":                          {uid: "501", sudo: "500", good: true},
@@ -233,6 +234,9 @@ func TestKeeperNeedsItsOwnAccount(t *testing.T) {
 		"runs the agent, by an alias":  {uid: "501", sudo: "500", role: "agent", runsAs: "Alias"},
 		"runs it, by number":           {uid: "501", sudo: "500", role: "agent", runsAs: "501"},
 		"another one runs it":          {uid: "501", sudo: "500", role: "agent", runsAs: "runner", good: true},
+		"an unknown one runs it":       {uid: "501", sudo: "500", role: "agent", runsAs: "nobody-knows"},
+		"a drop-in names it":           {uid: "501", sudo: "500", role: "agent", runsAs: "runner", dropIn: "[Service]\nUser = Alias\n"},
+		"a drop-in for something else": {uid: "501", sudo: "500", role: "agent", runsAs: "runner", dropIn: "[Service]\nNice=5\n", good: true},
 	} {
 		home := t.TempDir()
 		if c.file != "" {
@@ -249,6 +253,11 @@ func TestKeeperNeedsItsOwnAccount(t *testing.T) {
 			path := filepath.Join(home, "unit")
 			if c.role != "" {
 				if err := os.WriteFile(path, data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.dropIn != "" {
+				if err := errors.Join(os.MkdirAll(path+".d", 0o700), os.WriteFile(filepath.Join(path+".d", "x.conf"), []byte(c.dropIn), 0o600)); err != nil {
 					t.Fatal(err)
 				}
 			}

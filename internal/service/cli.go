@@ -149,17 +149,32 @@ func keeperAlone(target *user.User, sudoUID string, units []string, lookup func(
 			return cliutil.Usagef("%s: this one holds a dashboard's or an agent's files", own)
 		}
 	}
-	for _, path := range units {
-		data, err := os.ReadFile(path)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		} else if err != nil {
-			return fmt.Errorf("could not see which account another service has: %w", err)
-		}
-		for _, found := range unitAccount.FindAllSubmatch(data, -1) {
-			name := string(found[1]) + string(found[2])
-			if u, err := lookup(name); name == target.Username || name == target.Uid || err == nil && u.Uid == target.Uid {
-				return cliutil.Usagef("%s: a dashboard or an agent runs as this one", own)
+	for _, unit := range units {
+		more, _ := filepath.Glob(unit + ".d/*.conf") // may name another account
+		for i, path := range append([]string{unit}, more...) {
+			data, err := os.ReadFile(path)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			} else if err != nil {
+				return fmt.Errorf("could not see which account another service has: %w", err)
+			}
+			accounts := unitAccount.FindAllSubmatch(data, -1)
+			if i == 0 && len(accounts) == 0 {
+				return fmt.Errorf("could not see which account another service has: %s names none", path)
+			}
+			for _, found := range accounts {
+				name := string(found[1]) + string(found[2])
+				if name == target.Username || name == target.Uid {
+					return cliutil.Usagef("%s: a dashboard or an agent runs as this one", own)
+				}
+				if _, err := strconv.ParseUint(name, 10, 32); err == nil {
+					continue
+				}
+				if u, err := lookup(name); err != nil {
+					return fmt.Errorf("could not see which account another service has: %s names one that can't be looked up", path)
+				} else if u.Uid == target.Uid {
+					return cliutil.Usagef("%s: a dashboard or an agent runs as this one", own)
+				}
 			}
 		}
 	}

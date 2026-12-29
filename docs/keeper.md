@@ -11,7 +11,7 @@ It is a program apart from the dashboard, with its own account and its own right
 | Where | Right | Nothing else |
 |---|---|---|
 | GitHub | an App of its own with the organization permission **Self-hosted runners: read and write** | it only lists runners, reads one and sets its labels, and only for runners in its list |
-| Azure VMs | an app registration of its own, for the listed VMs only: `Microsoft.Compute/virtualMachines/read`, `Microsoft.Compute/virtualMachines/instanceView/read` (is it on?), `Microsoft.DevTestLab/schedules/read` and `Microsoft.DevTestLab/schedules/write` | no start, no stop: not the role of [azure-power.md](azure-power.md) |
+| Azure VMs | an app registration of its own, for the listed VMs only: `Microsoft.Compute/virtualMachines/read`, `Microsoft.Compute/virtualMachines/instanceView/read` (is it on?), `Microsoft.DevTestLab/schedules/read` and `Microsoft.DevTestLab/schedules/write` | no start, no stop: not the role of [azure-power.md](azure-power.md). Assign the first two on each VM and the last two on each VM's **schedule**, which is a resource of its own (`…/providers/Microsoft.DevTestLab/schedules/shutdown-computevm-build-1`) |
 | Azure Key Vault | the same app registration: **sign** with the one key of the GitHub App | it can't read the key |
 | Dashboard | a read-only API token | |
 
@@ -21,7 +21,9 @@ Azure's documentation doesn't say whether writing a shutdown schedule also needs
 
 ## Before you begin
 
-The keeper only helps beside a dashboard that has the MCP tool `scaler_holds` and whose scaler decides. Without a decision in the last 15 minutes it moves no shutdown time, and Azure turns the machines off at the time they have. So whatever moves these times on today stays on until step 5 is done.
+The keeper only helps beside a dashboard that has the MCP tool `scaler_holds` and whose scaler decides. Without a decision in the last 15 minutes it moves no shutdown time, and Azure turns the machines off at the time they have. So whatever moves these times on today stays on until step 5 says to stop it.
+
+**The lead must fit the dashboard's start guard.** If `guard_lead_s` is set in the scaler's settings ([azure-power.md](azure-power.md)), the dashboard starts no machine with less time left than that. The keeper moves the time to `lead_s` from now, about every 15 minutes, so `lead_s` must be at least `guard_lead_s` plus 1800. With a guard of `19800` that is `21600`, the 6 hours of the loop described there. When you replace such a loop, take over its lead. A shorter one looks fine at first, because the old times are still far away, and hours later no machine starts any more (`guard_short`).
 
 ## 1. The account
 
@@ -35,7 +37,7 @@ Its home directory must exist and belong to it: on macOS the service writes its 
 
 ## 2. The outside alarm
 
-A keeper that is dead can't tell you. Use a service that expects a regular request and tells you when it stops coming, at a secret `https` address. The keeper sends one once a minute, and only while everything is in order; a request that is refused is sent again after 15 seconds. A grace time of ten minutes is a good start. The secret must be in the path or the query of the address, not after a `#`.
+A keeper that is dead can't tell you. Use a service that expects a regular request and tells you when it stops coming, at a secret `https` address. The keeper sends one once a minute, and only while everything is in order; a request that is refused is sent again in the next good round. A grace time of ten minutes is a good start. The secret must be in the path or the query of the address, not after a `#`.
 
 ## 3. The list
 
@@ -46,7 +48,7 @@ A keeper that is dead can't tell you. Use a service that expects a regular reque
   "act": false,
   "hold_label": "stop-hold",
   "max_held": 1,
-  "lead_s": 7200,
+  "lead_s": 21600,
   "alarm_url_file": "/var/lib/agentsmith-keeper/alarm",
   "server": {"url": "https://agentsmith.example.com", "token_file": "/var/lib/agentsmith-keeper/token"},
   "github": {"app_id": "123", "installation_id": 456,
@@ -63,9 +65,9 @@ A keeper that is dead can't tell you. Use a service that expects a regular reque
 
 - `hold_label` is always `stop-hold`; any other is refused.
 - While the keeper runs with `act`, nobody else edits the shutdown schedules of these machines: stop it before you change, turn off or delete one. Azure would lose an edit made in the moment between its read and its write.
-- List **every** runner of a machine. If one is missing, the machine is never held.
-- A runner whose labels include GitHub's own (`self-hosted`, `Linux`, `X64`) can't be held, because GitHub doesn't let anyone take those off. Register it with `--no-default-labels`.
-- No workflow may ask for the hold label, or for a runner group without a label: such jobs would still reach a held runner.
+- List **every** runner of a machine. Count them on the machine itself: a runner that is missing in this list and in the dashboard shows up nowhere as missing, and goes on taking jobs while its machine is "held".
+- A runner whose labels include GitHub's own (`self-hosted`, `Linux`, `X64`) can't be held, because GitHub doesn't let anyone take those off. Register it with GitHub's own `config.sh --no-default-labels --labels …`; `agentsmith runner add` can't do that.
+- Nobody else may use the hold label, also not to set a runner aside by hand: the keeper would put that runner back after 20 minutes. No workflow may ask for it, or for a runner group without a label: such jobs would still reach a held runner.
 - Each VM needs a daily shutdown in UTC in Azure. The keeper never makes one.
 
 ## 4. Try it without changing anything
@@ -80,11 +82,12 @@ agentsmith keeper run --watch-only
 The first compares the list with GitHub, Azure and the dashboard, and names what doesn't fit. The second does everything but write, and says what it would write. Both also work while `act` is false. Go on only when
 
 - the check ends with exit 0, and doesn't say that the dashboard has decided nothing (with `--json`: `"deciding": true`),
-- the preview ran for half an hour and reports nothing that stays, and what it would write is what you expect.
+- the preview ran for half an hour and reports nothing that stays, and what it would write is what you expect,
+- `lead_s` fits `guard_lead_s`, as said above.
 
 ## 5. Switch it on
 
-There must be only one program that moves the shutdown times, and only one that sets labels. The times reach `lead_s` ahead, so there is time for the change:
+There must be only one program that moves the shutdown times, and only one that sets labels. The times reach hours ahead, so there is time for the change:
 
 1. See that the shutdown times are at least an hour away.
 2. Stop whatever moved them until now. Don't remove it yet.
@@ -94,9 +97,10 @@ There must be only one program that moves the shutdown times, and only one that 
    sudo agentsmith service install keeper --user keeper
    ```
 
-4. Wait for the first request at the outside alarm. It comes after the first good round, within a few minutes, and proves that the keeper runs, that the dashboard decides and that every shutdown time was confirmed. An address that is only valid proves nothing.
-5. If it doesn't come within ten minutes, set `act` to false, uninstall the service as below and start the old program again. The log says why.
-6. Only now rely on the keeper, and switch automatic stops on at the dashboard.
+4. Wait for the first request at the outside alarm. It comes after the first good round, when every shutdown time was looked at once: within a minute or two for a few machines, up to 15 minutes for a hundred. It proves that the keeper runs, that the dashboard decides and that every shutdown time was confirmed. An address that is only valid proves nothing.
+5. If it doesn't come within that time, set `act` to false, uninstall the service as below and start the old program again. The log says why.
+6. If `guard_lead_s` is set, wait until the dashboard's settings say that all listed machines are renewed, and no alert names the guard. That takes up to 40 minutes. Look again once the time of the old program is over (its lead after you stopped it): only then the new lead alone counts.
+7. Only now remove the old program, rely on the keeper, and switch automatic stops on at the dashboard.
 
 After a change of the switch, an organization, a sign-in or an address, or after `agentsmith upgrade`, run the install command again: the running keeper doesn't take those up by itself. When it sees such a change in the list it writes nothing more until then. Changed machines, runners, `max_held` and `lead_s` count from the next round.
 
@@ -115,7 +119,15 @@ If a runner has only the hold label after that, don't set its labels by hand yet
 
 ## Taking a machine out of the list
 
-Only while it is not held and no hold is open for it, as `agentsmith keeper check --online` says: otherwise nobody puts its labels back. The keeper reports such a runner as `still_held`. Put the machine back into the list, with exactly its runners and labels, and it is released when its hold ends, or as `held_alone` below. A runner that was never in the list has to be put right by hand, with the care of step 6.
+A hold can come at any moment, also between your look and your edit. So:
+
+1. Switch automatic stops off at the dashboard.
+2. As the keeper's account run `agentsmith keeper check --online` until it ends with **exit 0** and says `Held now: none. Holds open for: none.`
+3. Take the machine out of the list. Keep a copy of its entry.
+4. Wait a minute and check again as in step 2. If it names a held runner or a hold for a machine that is not in the list, put the entry back exactly as it was: the keeper then releases the machine. Begin at step 2.
+5. See that something else moves this machine's shutdown time on, or turn that off in Azure. Then switch automatic stops on again.
+
+The keeper reports a held runner outside the list as `still_held`. With the machine's old entry back in the list it is released when its hold ends, or as `held_alone` below. A runner that was never in the list has to be put right by hand, with the care of the last paragraph of step 6 above.
 
 ## What the log says
 
@@ -128,7 +140,7 @@ One line when something begins, one when it is over.
 | `no_decision` | the dashboard has decided nothing for 15 minutes | look at the dashboard: Azure will turn the machines off |
 | `github_failed`, `not_read` | GitHub gave no complete list of runners | look at the App's rights and GitHub's status |
 | `roster_differs` | the runners of a machine are not those of the list | correct the list |
-| `labels_changed` | a runner has labels that are neither normal nor the hold label alone | set the normal ones by hand, but on a machine with an open hold only after its stop is over |
+| `labels_changed` | a runner has labels that are neither normal nor the hold label alone | set the normal ones by hand, but only when the dashboard has no hold open for the machine and Azure has said for some minutes that it is running or deallocated, as at the end of step 6. After the dashboard was restored from a backup its list of holds can be empty while a stop is still under way |
 | `default_label` | a runner has a label that can't be taken off | register it again without default labels |
 | `not_listed`, `still_held` | something is held that is not in the list | `agentsmith keeper check --online` names the hold or the runner; put its machine back into the list |
 | `held_alone` | a machine is held and no hold explains it | nothing at first: it is released after 20 minutes, when Azure said for at least a minute that it is running or deallocated. One that is stopped but not deallocated waits for ever: start or deallocate it. After 25 minutes the outside alarm hears nothing more |

@@ -68,6 +68,14 @@ func TestPingOnlyAfterACompleteGoodRound(t *testing.T) {
 			w.setClock(w.f.Machines[1], "0400")
 			w.fail["PUT "+schedulePath(w.f.Machines[1])] = 409
 		}, false},
+		"another organization": {func(w *world) { w.f.Connection.GitHub.AppID = "9" }, false},
+		"times confirmed long ago": {func(w *world) {
+			w.renew()
+			for id, r := range w.k.times.last {
+				r.confirmed = t0.Add(-31 * time.Minute)
+				w.k.times.last[id] = r
+			}
+		}, false},
 		"list refused": {func(w *world) { w.k.load = func() (File, error) { return File{}, os.ErrPermission } }, false},
 	} {
 		w := newWorld(t, true)
@@ -148,6 +156,112 @@ func TestPingErrorsKeepTheAddress(t *testing.T) {
 	}
 	if _, err := a.address(); err == nil || strings.Contains(err.Error(), "FAKE-ID") {
 		t.Errorf("a file that others can read: %v", err)
+	}
+}
+
+// The list is gone after a request that was not taken: that is not over.
+func TestPingFailureOutlivesABadList(t *testing.T) {
+	w := newWorld(t, true)
+	w.fail["GET /ping/FAKE-ID"] = http.StatusInternalServerError
+	w.round()
+	for _, bad := range []func(){func() { w.loadErr = os.ErrNotExist }, func() { w.loadErr = nil; w.f.Act = false }} {
+		bad()
+		w.advance(15 * time.Second)
+		if w.round(); !slices.Contains(w.k.said, Report{"", AlarmFailed}) || strings.Contains(w.log.String(), "msg=over machine_id=\"\" code=alarm_failed") {
+			t.Fatalf("%v\n%s", w.k.said, w.log.String())
+		}
+	}
+}
+
+// A machine that is held alone goes back after 20 minutes, and until then the
+// watcher is told that all is well. But something that comes back every ten minutes
+// begins that wait again and again: then the watcher hears nothing after 25
+// minutes, until the machine is back.
+func TestNoPingWhileAWaitBeginsAgain(t *testing.T) {
+	t.Parallel()
+	for name, disturb := range map[string]func(*world){
+		"nothing":        nil,
+		"another form":   func(w *world) { w.raw = "{}" },
+		"other label":    func(w *world) { h := *w.holds.(*Holds); h.HoldLabel = "x"; w.holds = &h },
+		"list refused":   func(w *world) { w.loadErr = os.ErrNotExist },
+		"restart needed": func(w *world) { w.f.Act = false },
+		"nobody looked":  func(w *world) { w.advance(maxGap + time.Second) },
+		"the renewer":    func(w *world) { w.k.waits.again() },
+	} {
+		w := newWorld(t, true)
+		w.put(21, "stop-hold")
+		w.power[w.f.Machines[1].AzureID] = "running"
+		last, longest := t0, time.Duration(0)
+		step := func(i int) {
+			before := w.pings
+			if disturb != nil && i%40 == 39 {
+				disturb(w)
+				w.round()
+				w.raw, w.loadErr, w.f.Act = "", nil, true
+				w.setHolds()
+			} else {
+				w.round()
+			}
+			if now := w.clock(); w.pings != before {
+				longest, last = max(longest, now.Sub(last)), now
+			}
+			w.advance(15 * time.Second)
+		}
+		for i := range 4 * 24 {
+			step(i)
+		}
+		if longest > 4*time.Minute {
+			t.Errorf("%s: %s without a ping, too early", name, longest)
+		}
+		for i := range 4 * 26 { // to 50 minutes
+			step(4*24 + i)
+		}
+		if disturb == nil {
+			if len(w.puts()) != 1 || w.clock().Sub(last) > 2*time.Minute {
+				t.Errorf("undisturbed: %v, the last ping %s ago", w.puts(), w.clock().Sub(last))
+			}
+			continue
+		}
+		if len(w.puts()) != 0 || w.clock().Sub(last) < 23*time.Minute {
+			t.Errorf("%s: %v, the last ping %s ago", name, w.puts(), w.clock().Sub(last))
+		}
+		disturb = nil
+		for i := range 4 * 22 {
+			step(i)
+		}
+		if len(w.puts()) != 1 || w.clock().Sub(last) > 2*time.Minute {
+			t.Errorf("%s, then quiet: %v, the last ping %s ago", name, w.puts(), w.clock().Sub(last))
+		}
+	}
+}
+
+// A stop that takes long explains why its machine is held. And a decision that
+// gets too old while labels are written is too old for a request.
+func TestPingBesideAHold(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, true)
+	w.put(21, "stop-hold")
+	w.setHolds(holdOf(w.f.Machines[1], 1, PhaseStopSent))
+	for range 4 * 40 {
+		w.round()
+		w.advance(15 * time.Second)
+	}
+	if w.pings < 38 {
+		t.Errorf("%d pings in 40 minutes", w.pings)
+	}
+	w = newWorld(t, true)
+	w.renew()
+	w.setHolds(holdOf(w.f.Machines[0], 1, PhaseHold))
+	w.holds.(*Holds).LastDecisionAt = t0.Add(10*time.Second - maxDecisionAge)
+	w.before = func(what string) {
+		if what == get11 {
+			w.mu.Lock()
+			w.now = w.now.Add(20 * time.Second)
+			w.mu.Unlock()
+		}
+	}
+	if w.k.round(t.Context()); len(w.puts()) != 2 || w.pings != 0 {
+		t.Errorf("%v, %d pings, %v", w.puts(), w.pings, w.k.said)
 	}
 }
 

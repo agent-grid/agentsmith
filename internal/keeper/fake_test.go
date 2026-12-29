@@ -128,7 +128,7 @@ func newWorld(t *testing.T, act bool) *world {
 	key := &vault{keyID: w.f.GitHub.VaultKeyID, base: srv.URL, http: newHTTP(requestTimeout),
 		token: func(context.Context, string) (string, error) { return fakeVault, nil }}
 	server := &holdReader{url: address, tokenFile: tokenFile, http: newHTTP(requestTimeout)}
-	w.k = &keeper{common: common{load: w.load, first: w.f, act: act, holds: server.read, now: w.clock, limits: usual, log: slog.New(slog.NewTextHandler(w, nil))},
+	w.k = &keeper{common: common{load: w.load, first: w.f, act: act, waits: &waits{}, holds: server.read, now: w.clock, limits: usual, log: slog.New(slog.NewTextHandler(w, nil))},
 		power: func(ctx context.Context, id string) (string, error) {
 			w.mu.Lock()
 			slow := w.slow[id]
@@ -180,6 +180,16 @@ func (w *world) advance(d time.Duration) {
 
 // round is one of each loop, first that for the shutdown times.
 func (w *world) round() bool { w.t.Helper(); w.renew(); return w.k.round(context.Background()) }
+
+// online is the check, with an Azure that knows all power states.
+func (w *world) online() (found, error) {
+	for _, m := range w.k.first.Machines {
+		if w.power[m.AzureID] == "" {
+			w.power[m.AzureID] = "running"
+		}
+	}
+	return w.k.online(context.Background())
+}
 
 // renew is a round for the shutdown times.
 func (w *world) renew() { w.share(); w.k.times.round(context.Background()) }
