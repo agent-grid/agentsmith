@@ -11,6 +11,9 @@ import (
 	"github.com/agent-grid/agentsmith/internal/cliutil"
 )
 
+// errUnfit is not silence: the server is there, and may be stopping a machine.
+var errUnfit = errors.New("the dashboard's list of holds has another form")
+
 // holdReader asks the dashboard for its holds with a read-only API token.
 type holdReader struct {
 	url       *url.URL
@@ -19,7 +22,7 @@ type holdReader struct {
 }
 
 // read is one answer of the MCP tool scaler_holds. Whether it may be acted on
-// is for Holds.usable to say.
+// is for Decide to say. errUnfit: it answered in a form this version doesn't know.
 func (r *holdReader) read(ctx context.Context) (*Holds, error) {
 	token, err := cliutil.ReadSecretFile(r.tokenFile, 1024)
 	if err != nil || !strings.HasPrefix(token, "ask_") || strings.ContainsAny(token, " \t\r\n") {
@@ -44,13 +47,16 @@ func (r *holdReader) read(ctx context.Context) (*Holds, error) {
 		ID     int             `json:"id"`
 		Error  json.RawMessage `json:"error"`
 		Result struct {
-			IsError bool   `json:"isError"`
-			Holds   *Holds `json:"structuredContent"`
+			IsError bool            `json:"isError"`
+			Holds   json.RawMessage `json:"structuredContent"`
 		} `json:"result"`
 	}
-	if json.Unmarshal(answer, &out) != nil || out.ID != 1 || out.Error != nil || out.Result.IsError ||
-		out.Result.Holds == nil || out.Result.Holds.Holds == nil {
+	if json.Unmarshal(answer, &out) != nil || out.ID != 1 || out.Error != nil || out.Result.IsError {
 		return nil, errors.New("the dashboard gave no list of holds")
 	}
-	return out.Result.Holds, nil
+	var holds Holds
+	if json.Unmarshal(out.Result.Holds, &holds) != nil || holds.Holds == nil {
+		return nil, errUnfit
+	}
+	return &holds, nil
 }

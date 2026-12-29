@@ -110,13 +110,14 @@ func (k *keeper) round(ctx context.Context) bool {
 	// The holds last: they are the freshest when a label is written.
 	if in.Holds, err = k.holds(ctx); err != nil {
 		k.log.Warn("holds not read", "error", err)
+		in.Unfit = errors.Is(err, errUnfit)
 	}
 	in.Now = k.now()
 	d := Decide(in)
 	k.alone = d.Alone
 	reports = append(reports, d.Reports...)
 	ok := in.Holds != nil && len(all) > 0 && !slices.ContainsFunc(reports, func(r Report) bool {
-		return r.Code == NoAnswer || r.Code == HoldLabel || r.Code == CloudNotRead
+		return r.Code == NoAnswer || r.Code == BadAnswer || r.Code == HoldLabel || r.Code == CloudNotRead
 	})
 	failed := k.write(ctx, f, d.Writes)
 	return k.report(ok && len(failed) == 0, append(reports, failed...))
@@ -257,8 +258,8 @@ func (k *keeper) online(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !holds.usable(k.now()) {
-		return nil, errors.New("the dashboard gave no whole, recent list of holds")
+	if !holds.recent(k.now()) || !holds.understood() {
+		return nil, errors.New("the dashboard gave no whole, recent list of holds that this version knows")
 	}
 	f := k.first
 	var problems []string
@@ -269,7 +270,7 @@ func (k *keeper) online(ctx context.Context) ([]string, error) {
 	seen := seenBy(f, all)
 	for _, m := range f.Machines {
 		v := f.view(m, seen[m.ID])
-		if v.state != known {
+		if !v.read || v.differs {
 			add("machine %s: its runners at GitHub are not those of the list", m.ID)
 		}
 		if v.fixed {

@@ -2775,7 +2775,7 @@ A test reads the codes from the source and fails when one has no level. A critic
 
 ### 3.12 The keeper: hold and release runners before a stop
 
-`agentsmith keeper` (#916) is a program of its own on the management host, under its own OS account. It is not the agent's keeper of managed runners (§3.2). It takes the labels off the runners of a machine that is about to be stopped, so that GitHub gives them no new job, and puts them back. Later it also moves the cloud's own shutdown time on. The server decides, asks for a hold, proves it and sends the power request (§3.10). The keeper only carries out, and never decides that a machine may stop.
+`agentsmith keeper` (#916) is a program of its own on the management host, under its own OS account. It is not the agent's keeper of managed runners (§3.2). It takes the labels off the runners of a machine that is about to be stopped, so that GitHub gives them no new job by label, and puts them back. A job that names only a runner group can still reach a held runner; the server's proof looks for those (§3.10). Later it also moves the cloud's own shutdown time on. The server decides, asks for a hold, proves it and sends the power request (§3.10). The keeper only carries out, and never decides that a machine may stop.
 
 **Built so far:** the list, the decision and `keeper check`. Nothing runs it and nothing calls GitHub or Azure yet.
 
@@ -2783,7 +2783,7 @@ A test reads the codes from the source and fails when one has no level. A critic
 
 #### The list
 
-`/etc/agentsmith/keeper.json`, on macOS `/Library/Application Support/agentsmith/keeper.json`. Only an administrator writes it: the root rule of `provision.json` (§3.5) is checked before every read, and no flag or variable names another file. Without the file the keeper is off. A file that breaks the root rule, has an unknown field, or a machine, cloud id or runner twice is refused as a whole, and nothing is touched.
+`/etc/agentsmith/keeper.json`, on macOS `/Library/Application Support/agentsmith/keeper.json`. Only an administrator writes it: the root rule of `provision.json` (§3.5) is checked before every read, and no flag or variable names another file. Without the file the keeper is off. A file that breaks the root rule, is over 1 MiB, has an unknown field, a field twice or not in lower case, or a machine, cloud id or runner twice is refused as a whole, and nothing is touched.
 
 ```json
 {"hold_label": "stop-hold", "max_held": 1, "lead_s": 7200,
@@ -2793,7 +2793,7 @@ A test reads the codes from the source and fails when one has no level. A critic
 
 - `max_held`: the most machines held at once, whatever the server asks (1 to 200).
 - `lead_s`: how far ahead the shutdown time is moved (5400 to 43200).
-- `machines`: at most 200, each with **every** runner it has and that runner's exact normal labels. `scope` is an organization.
+- `machines`: at most 200, each with **every** runner (at most 50) it has and that runner's exact normal labels. `scope` is an organization.
 - The labels are a limit, not a second record of a hold: when the server's stored labels and the file differ, nothing is touched. Only "Held alone" below goes by the file by itself.
 
 #### Labels
@@ -2806,28 +2806,33 @@ Each round compares the server's holds (`scaler_holds`) with what GitHub shows o
 | `hold` | normal | sets exactly `[hold_label]`, one request per runner |
 | `hold` | some held, some normal | goes on with the normal ones |
 | `hold` | anything else on one runner | nothing more; `labels_changed` |
-| `hold`, asked for over 15 minutes ago | normal | nothing; `hold_old`. The server sends no stop under it any more |
+| `hold`, asked for over 15 minutes ago by the server's or the keeper's clock | normal | nothing; `hold_old`. The server sends no stop under it any more |
 | `hold`, `max_held` machines are held | normal | waits; `held_enough`. The oldest hold goes first. A machine whose runners could not be read counts as held |
 | `stop_sent` | any | nothing, whatever its age |
 | `release` | held or partly held | puts the normal labels back, each round until GitHub shows them. A runner with other labels stays as it is; `labels_changed` |
-| any | the runners differ from the file or from the hold (id, name, scope, number) | nothing; `roster_differs` |
-| any | not every runner was read | nothing; `not_read` |
+| `hold` | a runner is gone, has another name or is one too many | nothing; `roster_differs` |
+| `release` | the same | the runners of the file that are there and held go back to normal; `roster_differs`. One that is gone must not keep the others |
+| any, but the hold has other runners or labels than the file, or a hold of another machine has a runner of this one | any | nothing; `roster_differs` |
+| any | the list was not read | nothing; `not_read` |
 | for a machine that is not in the file | | nothing; `not_listed` |
-| none, or no usable answer | held | "Held alone" |
+| none, or the server is silent | held | "Held alone" |
 
-**A usable answer** is complete, at most 60 seconds old, has at most one hold for a machine and no unknown phase. Anything else counts as no answer (`no_answer`), and an answer with another `hold_label` than the file's as none either (`hold_label`): no hold is set or released by it.
+**Silent or in disagreement.** Two different things:
+
+- The server is **silent** when there is no answer, or one that is not `complete`, or whose `as_of` is over 60 seconds from the keeper's clock, before or after (`no_answer`). No hold is set or released by it, and "Held alone" goes on.
+- An answer that is whole and recent but does not fit, says that the server is there and may be stopping a machine: an unknown phase, two holds for a machine, an `id` that is no number, a `since` that is missing or after `as_of` (`bad_answer`), or another `hold_label` than the file's (`hold_label`). Nothing is written, and every wait of "Held alone" begins again.
 
 **Held alone.** A machine can be held while no hold explains it: the server was restored from a backup, or it is silent. A stop may still be under way, since the server sends one up to 15 minutes after its hold was asked for, and it can be alive while the keeper does not reach it. So the labels of the file go back only when all of this holds:
 
-- for 20 minutes no usable answer named a hold for the machine;
-- Azure has said `running`, or `deallocated`, and the same in every read, for at least a minute. `stopping`, `starting`, `stopped` or a failed read begins that minute again (`cloud_not_read` once the 20 minutes are over and Azure can't be read);
+- for 20 minutes no answer named a hold for the machine, or a runner of it in the hold of another one, and none was in disagreement. The wait belongs to the entry in the file: another VM, runner or label under the same `machine_id` begins it again;
+- Azure has said `running`, or `deallocated`, and the same in every read, for at least a minute. `stopping`, `starting`, `stopped` or a failed read begins that minute again; a round that could not read GitHub does not (`cloud_not_read` once the 20 minutes are over and Azure can't be read);
 - the runner has exactly the hold label.
 
 The wait is only in memory. A restart begins it again, which is the safe side.
 
 #### `keeper check`
 
-Reads the list and says whether it is valid, with `--json` as an object. Exit 0 valid, 3 no list, 6 refused. It sends nothing.
+Reads the list and says whether it is valid, with `--json` as an object. Exit 0 valid, 3 no list, 6 refused. It sends nothing, so it can't say whether GitHub has these runners, whether one has a default label that can't be taken off, or whether a machine that was taken out is still held.
 
 ## 4. Security model
 

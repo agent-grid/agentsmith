@@ -2,8 +2,10 @@ package keeper
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -36,8 +38,17 @@ func TestCheckCommand(t *testing.T) {
 	if out, code := run("check"); code != cliutil.OK || !strings.Contains(out, "2 machines, 3 runners") {
 		t.Fatalf("%d %q", code, out)
 	}
-	if out, code := run("check", "--json"); code != cliutil.OK || !strings.Contains(out, `"max_held": 1`) && !strings.Contains(out, `"max_held":1`) {
-		t.Fatalf("%d %q", code, out)
+	out, code := run("check", "--json")
+	var got map[string]any
+	if err := json.Unmarshal([]byte(out), &got); err != nil || code != cliutil.OK {
+		t.Fatalf("%d %v %q", code, err, out)
+	}
+	want := map[string]any{"ok": true, "machines": 2.0, "runners": 3.0, "hold_label": "stop-hold", "max_held": 1.0, "lead_s": 7200.0}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("%v, want %v", got, want)
+	}
+	if out, code := run("check", "-h"); code != cliutil.OK || !strings.Contains(out, "json") {
+		t.Fatalf("help: %d %q", code, out)
 	}
 	if os.Geteuid() != 0 {
 		// Off by default: the list alone switches nothing on.

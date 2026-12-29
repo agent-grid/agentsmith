@@ -230,6 +230,45 @@ func TestSilentServer(t *testing.T) {
 	}
 }
 
+// A server that answers something else is there and may be stopping a machine:
+// its machines stay held however long it takes, and the wait begins after it.
+func TestServerInAnotherFormIsNotSilent(t *testing.T) {
+	at := t0.Format(time.RFC3339)
+	for name, answer := range map[string]any{
+		"an id that is a number": map[string]any{"as_of": at, "complete": true, "hold_label": "stop-hold", "holds": []any{map[string]any{"id": 1}}},
+		"no holds":               map[string]any{"as_of": at, "complete": true, "hold_label": "stop-hold"},
+		"a list":                 []any{},
+	} {
+		w := newWorld(t, true)
+		m := w.f.Machines[0]
+		w.setHolds(holdOf(m, 1, PhaseHold))
+		w.round()
+		w.mu.Lock()
+		w.holds, w.power[m.AzureID] = nil, "running"
+		w.mu.Unlock()
+		for range 70 {
+			w.advance(15 * time.Second)
+			w.round()
+		}
+		silent := w.holds
+		w.holds = answer
+		for range 30 {
+			w.advance(15 * time.Second)
+			if w.round() || !slices.Contains(w.k.said, Report{"", BadAnswer}) {
+				t.Fatalf("%s: %v", name, w.k.said)
+			}
+		}
+		w.holds = silent
+		for range 80 {
+			w.advance(15 * time.Second)
+			w.round()
+		}
+		if n := len(w.puts()); n != 2 {
+			t.Fatalf("%s: %d writes, want only the 2 of the hold", name, n)
+		}
+	}
+}
+
 func TestWatchOnlyWritesNothing(t *testing.T) {
 	w := newWorld(t, false) // the fake checks that the token may only read
 	w.setHolds(holdOf(w.f.Machines[0], 1, PhaseHold))

@@ -31,16 +31,18 @@ func Main(args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 || args[0] != "check" && args[0] != "run" {
 		return cliutil.Usagef("%s", usage)
 	}
-	flags := flag.NewFlagSet("keeper", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
+	flags := flag.NewFlagSet("agentsmith keeper "+args[0], flag.ContinueOnError)
 	var asJSON, online, watchOnly bool
 	if args[0] == "check" {
-		flags.BoolVar(&asJSON, "json", false, "")
-		flags.BoolVar(&online, "online", false, "")
+		flags.BoolVar(&asJSON, "json", false, "print the result as one JSON object")
+		flags.BoolVar(&online, "online", false, "also read the server, GitHub and Azure; changes nothing")
 	} else {
-		flags.BoolVar(&watchOnly, "watch-only", false, "")
+		flags.BoolVar(&watchOnly, "watch-only", false, "say what would be written, and write nothing")
 	}
-	if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 {
+	if err := cliutil.Parse(flags, args[1:], stdout, stderr); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
 		return cliutil.Usagef("%s", usage)
 	}
 	f, err := Load(path)

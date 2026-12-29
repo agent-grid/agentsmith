@@ -2,6 +2,7 @@ package keeper
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -40,6 +41,10 @@ func TestParse(t *testing.T) {
 	for name, change := range map[string][2]string{
 		"unknown field":          {`"max_held": 1`, `"max_held": 1, "max_hold": 2`},
 		"unknown runner field":   {`"github_id": 11`, `"github_id": 11, "id": 3`},
+		"max_held twice":         {`"max_held": 1`, `"max_held": 1, "max_held": 2`},
+		"max_held in capitals":   {`"max_held": 1`, `"max_held": 1, "MAX_HELD": 2`},
+		"runner id twice in one": {`"github_id": 11`, `"github_id": 13, "github_id": 11`},
+		"max_held too big":       {`"max_held": 1`, `"max_held": 201`},
 		"no hold label":          {`"hold_label": "stop-hold"`, `"hold_label": ""`},
 		"hold label with comma":  {`"hold_label": "stop-hold"`, `"hold_label": "a,b"`},
 		"hold label is normal":   {`"hold_label": "stop-hold"`, `"hold_label": "LINUX"`},
@@ -84,6 +89,33 @@ func TestParse(t *testing.T) {
 	}
 }
 
+func TestParseKeepsTheLimits(t *testing.T) {
+	f, err := parse([]byte(goodFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	machines, runners := f, f
+	for i := range maxMachines {
+		machines.Machines = append(machines.Machines, Machine{ID: fmt.Sprint("x", i), AzureID: testAzure + fmt.Sprint("x", i),
+			Runners: []Runner{{GitHubID: int64(1000 + i), Name: fmt.Sprint("x", i), Scope: "acme", Labels: []string{"linux"}}}})
+	}
+	if err := machines.validate(); err == nil {
+		t.Errorf("%d machines", len(machines.Machines))
+	}
+	machines.Machines = machines.Machines[2:]
+	if err := machines.validate(); err != nil {
+		t.Errorf("%d machines: %v", len(machines.Machines), err)
+	}
+	many := Machine{ID: "m1", AzureID: testAzure + "build-1"}
+	for i := range maxRunners + 1 {
+		many.Runners = append(many.Runners, Runner{GitHubID: int64(1 + i), Name: fmt.Sprint("x", i), Scope: "acme", Labels: []string{"linux"}})
+	}
+	runners.Machines = []Machine{many}
+	if err := runners.validate(); err == nil {
+		t.Errorf("%d runners", len(many.Runners))
+	}
+}
+
 // The file is worth something only when the account of the keeper can't write
 // it, nor put another in its place.
 func TestLoadNeedsTheRootRule(t *testing.T) {
@@ -111,6 +143,9 @@ func TestLoadNeedsTheRootRule(t *testing.T) {
 	checkPath = func(string) error { return nil }
 	if _, err := Load(path + ".none"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("a missing file: %v", err)
+	}
+	if _, err := Load(filepath.Dir(path)); err == nil {
+		t.Fatal("read a folder")
 	}
 	if err := os.WriteFile(path, []byte(goodFile+strings.Repeat(" ", maxFileSize)), 0o644); err != nil {
 		t.Fatal(err)
