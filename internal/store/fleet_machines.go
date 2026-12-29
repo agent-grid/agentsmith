@@ -230,8 +230,12 @@ func (s *Store) RunnerCountsByMachine(ctx context.Context) (map[string]RunnerCou
 // ListRunners returns the runners of one machine, by name then root hash.
 // GitHub's view (labels, status) is joined from gh_runners when known.
 func (s *Store) ListRunners(ctx context.Context, machineID string) ([]api.Runner, error) {
+	return s.listRunners(ctx, s.DB, machineID)
+}
+
+func (s *Store) listRunners(ctx context.Context, q queryer, machineID string) ([]api.Runner, error) {
 	now := s.now()
-	rows, err := s.DB.QueryContext(ctx, windowsServiceRunners(windowsMachineScope)+`
+	rows, err := q.QueryContext(ctx, windowsServiceRunners(windowsMachineScope)+`
 		SELECT r.root_hash, r.name, r.scope, r.github_runner_id, r.listener, r.busy, r.managed, r.failing,
 		       r.version, r.labels_json, r.last_seen_at, r.identity_source, r.service_scope_hint, r.exposed, r.service_state,
 		       g.labels_json, g.status

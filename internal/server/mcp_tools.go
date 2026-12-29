@@ -85,7 +85,7 @@ func (s *Server) mcpFleetTools() []mcp.Tool {
 			Name:   "get_machine",
 			Title:  "Get machine",
 			Description: "One machine: its row, host facts, a bucketed series of CPU, memory, disk, load and busy runners, " +
-				"its runners and its last 5 jobs. Name it by id or exact display name. " + mcp.IdleText,
+				"its runners and its last 5 jobs. Name it by id or exact display name. " + mcp.RunnerListText + mcp.IdleText,
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
 				"machine": mcp.Str("Machine id (m_…) or exact display name, case-insensitive.").With("maxLength", 256),
 				"window":  mcp.WindowArg("24h", "1h", "24h", "7d"),
@@ -619,6 +619,10 @@ func (s *Server) toolGetMachine(ctx context.Context, raw json.RawMessage) (any, 
 	if err != nil {
 		return nil, 0, err
 	}
+	var list store.RunnerList
+	if list, m.runners, err = s.Store.RunnerList(ctx, m.m.ID, s.Now()); err != nil {
+		return nil, 0, err
+	}
 	now := s.mcpNow()
 	bucket := mcpSeriesBucket(a.Window)
 	// Start on a bucket boundary so the window holds whole buckets only.
@@ -641,6 +645,7 @@ func (s *Server) toolGetMachine(ctx context.Context, raw json.RawMessage) (any, 
 		JobsFrozenSince: frozen,
 		AsOf:            mcp.Time(now), Window: a.Window, Machine: m.row, RunnersTotal: len(m.runners),
 		RunnerStart: min(runnerStart, len(m.runners)),
+		RunnersAsOf: mcp.TimePtr(list.AsOf), RunnersCurrent: list.Current,
 		Host: mcp.HostFacts{
 			Hostname: mcp.Clean(h.Hostname), CPUModel: mcp.Clean(h.CPUModel), Cores: h.Cores,
 			MemTotal: h.MemTotal, SwapTotal: h.SwapTotal, Kernel: mcp.Clean(h.Kernel), UptimeS: h.UptimeS,
