@@ -116,6 +116,66 @@ func TestHoldReadsAFinishedRunOnce(t *testing.T) {
 	h.wantHold(store.HoldRelease, holdWhy{holdJobEnded, holdWeb})
 }
 
+// GitHub can show a run as over before it lists its jobs, or before it shows each
+// of them as over. Such a run is read again, also one that is on no list any more,
+// and so is one that is shown as open once more.
+func TestHoldReadsAFinishedRunAgain(t *testing.T) {
+	for name, c := range map[string]struct {
+		jobs []github.Job
+		old  bool   // it was started again
+		then string // the run, when its last job is there
+	}{
+		"it has no jobs yet":          {[]github.Job{}, false, "completed"},
+		"an old one, no new jobs yet": {[]github.Job{}, true, "completed"},
+		"a job is not over":           {[]github.Job{{ID: 500, Attempt: 1, Status: "in_progress", Labels: []string{"docs"}}}, false, "completed"},
+		"it is open again":            {[]github.Job{{ID: 500, Attempt: 1, Status: "completed", Labels: []string{"docs"}}}, false, "in_progress"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHeldFixture(t)
+			h.held()
+			now := h.e.now()
+			hr := h.q.add(holdWeb, 50, now, "completed", nil)
+			h.q.edit(func() { hr.jobs = c.jobs })
+			if c.old {
+				h.q.edit(func() {
+					hr.run.Status, hr.run.Attempt, hr.run.Created, hr.run.Started = "queued", 2, now.Add(-24*time.Hour), &now
+				})
+				h.turn()
+				h.q.edit(func() { hr.run.Status = "completed" })
+			}
+			h.turn()
+			h.wantHold(store.HoldWanted, holdWhy{})
+			h.givenUp(hr)
+			h.q.edit(func() { hr.run.Status = c.then })
+			h.turn()
+			h.wantHold(store.HoldRelease, holdWhy{holdJobEnded, holdWeb})
+		})
+	}
+}
+
+// Nothing of a run is read again once it is over with all its jobs. One without
+// jobs may still get them, until this attempt is ten minutes old.
+func TestHoldRunIsDone(t *testing.T) {
+	long := judgedAt.Add(-store.RunJobsWait)
+	for name, c := range map[string]struct {
+		run  github.Run
+		jobs []github.Job
+		want bool
+	}{
+		"over, with its job":           {github.Run{Status: "completed", Created: judgedAt}, []github.Job{{Status: "completed"}}, true},
+		"over, a job is not":           {github.Run{Status: "completed", Created: long}, []github.Job{{Status: "completed"}, {Status: "queued"}}, false},
+		"over, no jobs yet":            {github.Run{Status: "completed", Created: judgedAt}, nil, false},
+		"over, no jobs for so long":    {github.Run{Status: "completed", Created: long}, nil, true},
+		"over, jobs of an attempt ago": {github.Run{Status: "completed", Attempt: 2, Created: long, Started: &judgedAt}, []github.Job{{Attempt: 1, Status: "completed"}}, false},
+		"not over":                     {github.Run{Status: "in_progress", Created: long}, []github.Job{{Status: "completed"}}, false},
+		"deleted":                      {github.Run{Status: "completed", Conclusion: runGone, Created: judgedAt}, nil, true},
+	} {
+		if got := (holdRun{c.run, c.jobs}).done(judgedAt); got != c.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
+
 // client is what the reads of a hold are made with.
 func (h *heldFixture) client() *github.Client {
 	h.t.Helper()

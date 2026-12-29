@@ -2785,8 +2785,8 @@ After 15 minutes without a stop the hold ends (`too_long`, `store.HoldSendFor`);
 
 1. The runner lists of every scope in which the machines have runners.
 2. For an organization's runner, its group and the repositories that may use the group. The group has to be limited to selected repositories and belong to the organization itself (`group_open`): any other also admits repositories that are created later or that nobody here can see. AgentSmith has to watch each of these repositories (`repo_not_watched`).
-3. In each of them, the runs that are `queued`, `in_progress`, `waiting`, `pending` or `requested`, those created since a minute before the oldest hold, and, by its id, each run that was open in the read before and is in no list now.
-4. Every job of these runs, from all attempts, because an old run that is started again keeps its old date. A job that was open in the read before and isn't listed any more is looked up by its id. A run that was over when it was read isn't read again.
+3. In each of them, the runs that are `queued`, `in_progress`, `waiting`, `pending` or `requested`, those created since a minute before the oldest hold, and, by its id, each run that wasn't done in the read before and is in no list now.
+4. Every job of these runs, from all attempts, because an old run that is started again keeps its old date. A job that was open in the read before and isn't listed any more is looked up by its id. A run is done, and isn't read again, once it and all its jobs are over. GitHub can show a run as over before it lists its jobs: one without any of this attempt is read again until the attempt is 10 minutes old.
 
 It gets 45 seconds and 300 requests. Runner lists are always read anew; the rest are conditional requests (§3.1).
 
@@ -2833,7 +2833,7 @@ The settings card shows "Waiting to stop" as the machine's state, and a sentence
 **What it doesn't cover.**
 
 - A job that names only a runner group and is created in the last 20 seconds before the stop, once the last look has read the runs, can still be lost. So can one that asks for a label that the runner still has. That is only `stop-hold`, so no workflow may ask for it. The policy check refuses it in this repository (§11); in others that is up to their owners.
-- Between two reads, labels that are put back and taken off again aren't seen, and neither is an old run that is started again and cancelled.
+- Between two reads, labels that are put back and taken off again aren't seen, and neither is an old run that is started again and cancelled. Nor are the jobs of a run that is over, while GitHub doesn't list them.
 - The times of the offers were measured on repository runners on Linux. Runners of an organization and Windows were not tried.
 - A job that GitHub's lists still show as waiting keeps on every machine that it fits until somebody cancels it, also when GitHub says elsewhere that it is over.
 

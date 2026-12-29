@@ -45,6 +45,16 @@ type holdRun struct {
 	jobs []github.Job
 }
 
+// done: the run is over, and so is every job that it will have, so nothing of it
+// is read again unless it is started once more. GitHub can show a run as over
+// before it lists its jobs.
+func (r holdRun) done(now time.Time) bool {
+	open := r.Run
+	open.Status = "in_progress" // what is over counts as read there
+	return r.Conclusion == runGone || r.Status == "completed" && !store.RunWithoutJobs(open, r.jobs, now) &&
+		!slices.ContainsFunc(r.jobs, func(j github.Job) bool { return j.Status != "completed" })
+}
+
 // holdRead is one read, for all held machines together. What GitHub did not give
 // whole is in failed, by scope, group or repository, and proves nothing.
 type holdRead struct {
@@ -105,9 +115,9 @@ func (m heldMachine) access(r *holdRead, l scaler.Listener) []string {
 type holdBatch func(keys []string, read func(ctx context.Context, c *github.Client, i int) error)
 
 // readHolds reads for all machines at once, so that five holds cost what one
-// does. before is each repository as the last read saw it: a run that was open
-// then and is on no list any more is looked up by its id, and so is a job, for
-// it may have ended without ever having had a runner.
+// does. before is each repository as the last read saw it: a run that was not
+// done then and is on no list any more is looked up by its id, and so is an open
+// job, for it may have ended without ever having had a runner.
 func (s *Server) readHolds(ctx context.Context, client *github.Client, parallel int, machines []heldMachine, before map[string]map[int64]holdRun) *holdRead {
 	client = limitedClient(client, holdReads, holdWhy{refusedTooMuch, ""})
 	r := &holdRead{began: s.Now(), runners: map[string][]runnerNow{}, access: map[string][]string{}, runs: map[string]map[int64]holdRun{}, failed: map[string]holdWhy{}}
@@ -179,7 +189,7 @@ func (s *Server) readHolds(ctx context.Context, client *github.Client, parallel 
 	from = from.Add(-holdSlack).Truncate(time.Minute) // the same for a hold's life, so that its list can come from the cache
 	listed := make([][]github.Run, len(repos))
 	each(repos, func(ctx context.Context, c *github.Client, i int) (err error) {
-		listed[i], err = runsForHold(ctx, c, repos[i], from, before[repos[i]])
+		listed[i], err = runsForHold(ctx, c, repos[i], from, r.jobsBegan, before[repos[i]])
 		return err
 	})
 	var work []holdRun
@@ -190,8 +200,8 @@ func (s *Server) readHolds(ctx context.Context, client *github.Client, parallel 
 		}
 		r.runs[repo] = map[int64]holdRun{}
 		for _, run := range listed[i] {
-			if b, known := before[repo][run.ID]; known && run.Status == "completed" && b.Status == "completed" && !b.Older(run) {
-				r.runs[repo][run.ID] = b // read since it was over
+			if b, known := before[repo][run.ID]; known && run.Status == "completed" && b.done(r.jobsBegan) && !b.Older(run) {
+				r.runs[repo][run.ID] = b
 				continue
 			}
 			work, keys = append(work, holdRun{Run: run}), append(keys, repo)
@@ -258,14 +268,14 @@ func (r *holdRead) readGroups(keys []string, each holdBatch) {
 const runGone = "gone"
 
 // runsForHold is every run of repo that can still give a job to a runner, each
-// created since from, and those of before that were open and are on no list now.
-func runsForHold(ctx context.Context, c *github.Client, repo string, from time.Time, before map[int64]holdRun) ([]github.Run, error) {
+// created since from, and those of before that were not done and are on no list now.
+func runsForHold(ctx context.Context, c *github.Client, repo string, from, now time.Time, before map[int64]holdRun) ([]github.Run, error) {
 	runs, err := c.RunsForHold(ctx, repo, from, from.Add(time.Hour))
 	if err != nil {
 		return nil, err
 	}
 	for id, b := range before {
-		if b.Status == "completed" || slices.ContainsFunc(runs, func(r github.Run) bool { return r.ID == id }) {
+		if b.done(now) || slices.ContainsFunc(runs, func(r github.Run) bool { return r.ID == id }) {
 			continue
 		}
 		run, err := c.Run(ctx, repo, id)
