@@ -51,6 +51,11 @@ func (s *Store) ForgetReadsAhead(ctx context.Context) error {
 		Unix(now.Add(-OnlineAfter-time.Second)), limit); err != nil {
 		return err
 	}
+	// Nor is a runner's last report seen as a new one once the clock gets there.
+	if _, err := tx.ExecContext(ctx, `UPDATE runners SET idle_at=CASE WHEN idle_at=last_seen_at THEN 0 ELSE idle_at END,last_seen_at=0
+		WHERE last_seen_at>?`, limit); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM state WHERE key=? AND CAST(value_json AS INTEGER)>?`, StateBurstSince, limit); err != nil {
 		return err
 	}
