@@ -416,8 +416,8 @@ func (c *queueCycle) run(repos []string) bool {
 	left, half, listing := queueJobReads(c.perRead), c.now.Add(c.until.Sub(c.now)/2), true
 	var open []openRun
 	for i, name := range repos {
-		// Two: the second queued list almost never counts, and a read may go one
-		// over for it.
+		// Two, queued and in progress: the lists of held runs seldom change, the
+		// second queued one almost never, and a read may go over for them.
 		if listing && i > 0 && (c.sent()+2 > c.perRead-left || !c.server.Now().Before(half)) {
 			jobs.queueNext, listing = name, false
 		}
@@ -595,7 +595,7 @@ func (c *queueCycle) fetch(runs []openRun) []runAnswer {
 			a := &out[i]
 			a.run = o.run
 			if !o.listed {
-				// In no list: it finished, or GitHub holds it back.
+				// In no list: it finished, or changed between two lists.
 				if a.run, a.err = client.Run(c.req, o.repo, o.stored.Run.ID); a.err != nil {
 					a.run = github.Run{}
 					return
@@ -676,13 +676,15 @@ func refusesAll(err error) bool {
 
 // queueLists are the lists of one repository's open runs, in the order they are
 // asked for. Queued first: a run that starts in between is then in one of them.
-// Queued again last, for the other way round: a run in progress whose next job
+// Then the runs that GitHub holds back: it lists one with a held job there also
+// while its other jobs run or wait for a runner (#962). They come before those in
+// progress, since a held run goes on to there. Queued again last, for the other way round: a run in progress whose next job
 // waits is queued again, and one that is not stored as open would be in neither
 // (#892). That request is conditional like the first, so it is free unless the
 // list changed since.
-var queueLists = []string{"queued", "in_progress", "queued"}
+var queueLists = []string{"queued", "requested", "waiting", "pending", "in_progress", "queued"}
 
-// list reads name's queued and in-progress runs and stores them. Of a run in
+// list reads name's open runs and stores them. Of a run in
 // more than one list the newest state counts (github.Run.Replaces). complete: no
 // list was cut at queueListPages.
 func (c *queueCycle) list(name string) (listed map[int64]github.Run, complete, ok bool) {

@@ -44,7 +44,7 @@ func (s *Store) ForgetReadsAhead(ctx context.Context) error {
 	now := s.now()
 	limit := now.Add(ClockSlack).Unix()
 	if _, err := tx.ExecContext(ctx, `UPDATE runs SET jobs_read_at=NULL,jobs_synced_updated_at=NULL
-		WHERE status IN ('queued','in_progress') AND jobs_read_at>?`, limit); err != nil {
+		WHERE `+runOpen+` AND jobs_read_at>?`, limit); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE machines SET last_seen_at=?,heartbeat_received_ns=NULL WHERE last_seen_at>?`,

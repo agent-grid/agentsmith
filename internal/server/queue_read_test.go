@@ -183,6 +183,17 @@ func (h *queueHub) add(repo string, id int64, created time.Time, runStatus strin
 	return hr
 }
 
+// heldLong has the runs of repo begin 4 days before now, too long ago to be read
+// with the queue while GitHub holds them. Their jobs stay as new as they are.
+func (h *queueHub) heldLong(repo string, now time.Time) {
+	h.edit(func() {
+		for _, hr := range h.runs[repo] {
+			hr.run.Created = now.Add(-4 * 24 * time.Hour)
+			hr.run.Updated = hr.run.Created
+		}
+	})
+}
+
 func (h *queueHub) edit(fn func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -439,11 +450,12 @@ func TestQueueReadFailing(t *testing.T) {
 func TestLongWaitIsConfirmedByOneRead(t *testing.T) {
 	e := queueTest(t, "acme/web")
 	old := e.t0.Add(-12 * time.Minute)
-	// GitHub lists a run that waits for an approval under neither status the
-	// fast read asks for, so only the full sync sees its jobs.
+	// The fast read does not ask for the jobs of runs held for over 72 hours, so
+	// only the full sync sees them.
 	started := e.hub.add("acme/web", 1, old, "waiting", []string{"self-hosted", "a"}, "queued")
 	e.hub.add("acme/web", 2, old, "waiting", []string{"self-hosted", "b"}, "queued")
 	e.hub.add("acme/web", 3, old, "waiting", []string{"self-hosted", "c"}, "queued")
+	e.hub.heldLong("acme/web", e.t0)
 	e.full()
 	if q := e.queue(); len(q.Waiting) != 3 {
 		t.Fatalf("after the full sync: %+v", q)
@@ -844,6 +856,7 @@ func TestBurstWantsOnlyJobsTheReadSaw(t *testing.T) {
 	old := e.t0.Add(-20 * time.Minute)
 	e.hub.add("acme/web", 1, old, "waiting", b.Pools[0].Labels, "queued")
 	e.hub.add("acme/web", 2, old, "waiting", b.Pools[0].Labels, "queued")
+	e.hub.heldLong("acme/web", e.t0)
 	e.full()
 	want := func(wanted int, earlier bool) {
 		t.Helper()
