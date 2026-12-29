@@ -1527,6 +1527,11 @@ type QueueRead struct {
 	// (store.QueueHoldsStops), and MCP gives it while they allow a stop
 	// (store.QueueCompleteAsOf); nil: not known.
 	Oldest *time.Time `json:"-"`
+	// BusyWithoutJob: runners that an agent reports busy since 60 seconds before
+	// Oldest or longer, and that no stored job explains, so GitHub's lists may lack
+	// one (store.busyWithoutJob). Over 0, MCP leaves complete_as_of out and gives
+	// this instead. It holds no stop of the server's own.
+	BusyWithoutJob int `json:"-"`
 }
 
 // NeverSynced is jobs_frozen_since when no GitHub sync has succeeded yet.

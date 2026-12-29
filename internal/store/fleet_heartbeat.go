@@ -270,11 +270,15 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 		if !unplaced && provesIdle(r) {
 			idle = Unix(now)
 		}
+		var busy any
+		if r.Busy {
+			busy = Unix(now)
+		}
 		_, err := tx.ExecContext(ctx,
 			`INSERT INTO runners (machine_id, root_hash, name, scope, github_runner_id, listener, busy, managed, failing,
 			   version, labels_json, first_seen_at, last_seen_at, drain, signalled_at, interrupted, identity_source, service_scope_hint,
-			   exposed, service_state, no_default_labels, idle_at, idle_since, quiet_since)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			   exposed, service_state, no_default_labels, idle_at, idle_since, quiet_since, busy_since)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT(machine_id, root_hash) DO UPDATE SET name = excluded.name, scope = excluded.scope,
 			   github_runner_id = excluded.github_runner_id, listener = excluded.listener, busy = excluded.busy,
 			   managed = excluded.managed, failing = excluded.failing, version = excluded.version,
@@ -288,11 +292,14 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 			   quiet_since = CASE WHEN excluded.idle_at IS NULL THEN runners.quiet_since
 			     WHEN runners.busy = 0 AND runners.idle_at = runners.last_seen_at AND runners.last_seen_at >= ? AND runners.quiet_since BETWEEN ? AND ? THEN runners.quiet_since
 			     ELSE excluded.idle_since END,
+			   busy_since = CASE WHEN runners.busy = 1 AND excluded.busy = 1 AND runners.last_seen_at >= ? AND runners.busy_since BETWEEN ? AND ? THEN runners.busy_since
+			     ELSE excluded.busy_since END,
 			   idle_at = COALESCE(excluded.idle_at, runners.idle_at)`,
 			machineID, r.RootHash, r.Name, r.Scope, gid, r.Listener, r.Busy, r.Managed, r.Failing,
 			r.Version, string(lj), Unix(now), Unix(now), r.Drain, nullTimePtr(r.SignalledAt), r.Interrupted, r.IdentitySource, r.ServiceScopeHint,
-			exposedColumn(r), r.ServiceState, r.NoDefaultLabels, idle, idle, idle, goesOn, booted, Unix(now), // idle since a time to come: the clock was set back
-			reported, booted, Unix(now)) // a gap between reports ends no quiet time, a boot does
+			exposedColumn(r), r.ServiceState, r.NoDefaultLabels, idle, idle, idle, busy, goesOn, booted, Unix(now), // idle since a time to come: the clock was set back
+			reported, booted, Unix(now), // a gap between reports ends no quiet time, a boot does
+			goesOn, booted, Unix(now)) // busy since: as idle since
 		if err != nil {
 			return false, err
 		}

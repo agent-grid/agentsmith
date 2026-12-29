@@ -346,7 +346,9 @@ func mcpOpenJobs(g api.GitHubStatus, now, until time.Time) mcp.OpenJobs {
 		out.QueuePauseReason, out.QueuePausedUntil = q.PauseReason, mcp.TimePtr(q.PausedUntil)
 	}
 	if !g.Stale {
-		if at := store.QueueCompleteAsOf(g.Queue, now); at != nil && at.After(until) {
+		if at := store.QueueCompleteAsOf(g.Queue, now); at != nil && g.Queue.BusyWithoutJob > 0 {
+			out.BusyWithoutJob = g.Queue.BusyWithoutJob
+		} else if at != nil && at.After(until) {
 			if now.Sub(until) <= store.QueueStaleAfter {
 				out.CompleteAsOf = mcp.TimePtr(&until)
 			}
