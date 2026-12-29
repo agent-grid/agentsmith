@@ -244,23 +244,13 @@ func TestAskingAgainMayFail(t *testing.T) {
 			e.appPace() // room for every run twice
 			// Three groups: after a refusal in the first, the others are not sent.
 			const runs = 2*queueParallel + 1
-			asked := func() (n int) {
-				e.hub.edit(func() {
-					for _, p := range e.hub.paths {
-						if strings.Contains(p, "/jobs") {
-							n++
-						}
-					}
-				})
-				return n
-			}
 			first := 0
 			for i := range int64(runs) {
 				e.hub.add("acme/web", 7+i, e.t0.Add(59*time.Second), "queued", selfHosted)
 			}
 			waited := false
 			e.s.jobs.wait = func(context.Context, time.Duration) {
-				waited, first = true, asked()
+				waited, first = true, e.hub.jobReads()
 				e.hub.edit(func() { tc.edit(e.hub) })
 			}
 			if tc.late {
@@ -277,7 +267,7 @@ func TestAskingAgainMayFail(t *testing.T) {
 			if q := e.status().Queue; !q.ReadAt.Equal(e.t0.Add(time.Minute)) || q.PauseReason != "" || waited == tc.late {
 				t.Errorf("%+v, waited %v", q, waited)
 			}
-			if n := asked() - first; waited && (n < tc.again[0] || n > tc.again[1]) {
+			if n := e.hub.jobReads() - first; waited && (n < tc.again[0] || n > tc.again[1]) {
 				t.Errorf("asked again for %d job lists, want %d to %d", n, tc.again[0], tc.again[1])
 			}
 			// GitHub did not give them, so the next read asks again.

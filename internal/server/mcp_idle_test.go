@@ -441,12 +441,15 @@ func TestIdleSinceReadsOneMoment(t *testing.T) {
 			}
 		}()
 	}()
+	// Also when a report stops the test: the reads end before the store closes.
+	defer func() {
+		close(done)
+		if err := <-read; err != nil {
+			t.Error(err)
+		}
+	}()
 	for range 100 {
 		f.beat("a").beat("a", "b!")
-	}
-	close(done)
-	if err := <-read; err != nil {
-		t.Error(err)
 	}
 }
 
