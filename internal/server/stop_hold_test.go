@@ -21,10 +21,12 @@ var customS = []string{"linux", "size-s"} // of a runner registered without GitH
 // group, and for the runs of the repositories in it.
 type heldFixture struct {
 	*liveFixture
-	q          *queueHub
-	visibility string   // of the group
-	admits     []string // by the group
-	tags       []string // the If-None-Match of each request about the group
+	q           *queueHub
+	visibility  string // of the group
+	inherited   any    // from the enterprise
+	listedGroup int64
+	admits      []string // by the group
+	tags        []string // the If-None-Match of each request about the group
 }
 
 func newHeldFixture(t *testing.T) *heldFixture { return newHeldFixtureN(t, 2) }
@@ -33,7 +35,8 @@ func newHeldFixture(t *testing.T) *heldFixture { return newHeldFixtureN(t, 2) }
 func newHeldFixtureN(t *testing.T, n int) *heldFixture {
 	t.Helper()
 	l := idlingN(t, n)
-	h := &heldFixture{liveFixture: l, q: &queueHub{runs: map[string][]*hubRun{}, remaining: 1 << 20, byCreated: true}, visibility: "selected", admits: []string{"acme/web"}}
+	h := &heldFixture{liveFixture: l, q: &queueHub{runs: map[string][]*hubRun{}, remaining: 1 << 20, byCreated: true},
+		visibility: "selected", inherited: false, listedGroup: 7, admits: []string{"acme/web"}}
 	l.hub(func() {
 		l.runs = h.q
 		for i := range n - 1 {
@@ -44,7 +47,7 @@ func newHeldFixtureN(t *testing.T, n int) *heldFixture {
 			h.tags = append(h.tags, r.Header.Get("If-None-Match"))
 			w.Header().Set("ETag", `"1"`)
 			if !strings.HasSuffix(r.URL.Path, "/repositories") {
-				testJSON(t, w, map[string]any{"total_count": 1, "runner_groups": []any{map[string]any{"id": 7, "name": "ci", "visibility": h.visibility, "inherited": false}}})
+				testJSON(t, w, map[string]any{"total_count": 1, "runner_groups": []any{map[string]any{"id": h.listedGroup, "name": "ci", "visibility": h.visibility, "inherited": h.inherited}}})
 				return
 			}
 			repos := []any{}

@@ -269,7 +269,7 @@ func runsForHold(ctx context.Context, c *github.Client, repo string, from time.T
 			continue
 		}
 		run, err := c.Run(ctx, repo, id)
-		if notThere(err) { // deleted, and its jobs with it
+		if notThere(err) { // deleted since, and its jobs with it
 			run, err = b.Run, nil
 			run.Status, run.Conclusion = "completed", runGone
 		}
@@ -283,11 +283,13 @@ func runsForHold(ctx context.Context, c *github.Client, repo string, from time.T
 
 // jobsForHold is every job of the run. One that before has open and GitHub no
 // longer lists is looked up by its id; without an answer it ended with no runner.
-func jobsForHold(ctx context.Context, c *github.Client, repo string, run github.Run, before holdRun) (jobs []github.Job, err error) {
-	if run.Conclusion != runGone {
-		if jobs, err = c.EveryJob(ctx, repo, run.ID); err != nil {
-			return nil, err
-		}
+func jobsForHold(ctx context.Context, c *github.Client, repo string, run github.Run, before holdRun) ([]github.Job, error) {
+	if run.Conclusion == runGone {
+		return []github.Job{{Status: "completed"}}, nil // nobody can say which it had: one that fits any runner
+	}
+	jobs, err := c.EveryJob(ctx, repo, run.ID)
+	if err != nil {
+		return nil, err
 	}
 	for _, j := range before.jobs {
 		if j.Status == "completed" || slices.ContainsFunc(jobs, func(x github.Job) bool { return x.ID == j.ID }) {

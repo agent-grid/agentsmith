@@ -1,0 +1,232 @@
+//go:build !windows
+
+package server
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/github"
+	"github.com/agent-grid/agentsmith/internal/store"
+)
+
+const holdWeb = "acme/web"
+
+// jobLists is how often the jobs of a run were asked for since the last call.
+func (h *heldFixture) jobLists(run int64) (n int) {
+	h.q.edit(func() {
+		for _, p := range h.q.paths {
+			if strings.HasPrefix(p, fmt.Sprintf("/repos/%s/actions/runs/%d/jobs?", holdWeb, run)) {
+				n++
+			}
+		}
+		h.q.paths = nil
+	})
+	return n
+}
+
+// givenUp adds a job that fits machine 1, and that ended just now without ever
+// having had a runner.
+func (h *heldFixture) givenUp(hr *hubRun) {
+	now := h.e.now()
+	h.q.edit(func() {
+		hr.jobs = append(hr.jobs, github.Job{ID: hr.run.ID*10 + 9, Attempt: hr.run.Attempt, Status: "completed", Conclusion: "cancelled",
+			Created: now, Started: &now, Completed: &now, Labels: customS})
+	})
+}
+
+// A run that was open can be on no list at the next read, and a job of it that
+// fits can have been given up since. It is looked up by its id, however old it is,
+// also when a read in between failed. Of one that GitHub no longer has nobody can
+// say which jobs it had.
+func TestHoldFollowsRuns(t *testing.T) {
+	over := func(h *heldFixture, hr *hubRun) {
+		h.givenUp(hr)
+		h.q.edit(func() { hr.run.Status = "completed" })
+	}
+	deleted := func(h *heldFixture, _ *hubRun) { h.q.edit(func() { h.q.runs[holdWeb] = nil }) }
+	for name, c := range map[string]struct {
+		begin func(h *heldFixture, now, old time.Time) *hubRun
+		waits holdWhy
+		then  func(h *heldFixture, hr *hubRun)
+	}{
+		"an old run, started again": {func(h *heldFixture, now, old time.Time) *hubRun {
+			hr := h.q.add(holdWeb, 50, old, "queued", customS, "completed")
+			hr.jobs[0].Completed, hr.run.Attempt, hr.run.Started = &old, 2, &now
+			return hr
+		}, holdWhy{holdRunNoJobs, holdWeb}, over},
+		"the next job of an old run": {func(h *heldFixture, _, old time.Time) *hubRun {
+			hr := h.q.add(holdWeb, 50, old, "in_progress", []string{"docs"}, "in_progress")
+			hr.jobs[0].RunnerName = "other"
+			return hr
+		}, holdWhy{}, over},
+		"deleted": {func(h *heldFixture, now, _ time.Time) *hubRun {
+			return h.q.add(holdWeb, 50, now, "queued", []string{"docs"}, "queued")
+		}, holdWhy{}, deleted},
+		"deleted before it had jobs": {func(h *heldFixture, now, _ time.Time) *hubRun {
+			hr := h.q.add(holdWeb, 50, now, "queued", nil)
+			hr.jobs = []github.Job{}
+			return hr
+		}, holdWhy{holdRunNoJobs, holdWeb}, deleted},
+	} {
+		for _, failed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/failed=%v", name, failed), func(t *testing.T) {
+				h := newHeldFixture(t)
+				h.held()
+				hr := c.begin(h, h.e.now(), h.e.now().Add(-24*time.Hour))
+				h.turn()
+				if why, off := h.waits(); why != c.waits || off.IsZero() {
+					t.Fatalf("at first it waits for %+v, off since %v; want %+v", why, off, c.waits)
+				}
+				c.then(h, hr)
+				if failed {
+					h.q.edit(func() { h.q.fail = func(string) bool { return true } })
+					h.turn()
+					h.wantHold(store.HoldWanted, holdWhy{})
+					h.q.edit(func() { h.q.fail = nil })
+				}
+				h.turn()
+				h.wantHold(store.HoldRelease, holdWhy{holdJobEnded, holdWeb})
+			})
+		}
+	}
+}
+
+// The jobs of a run that was over at the last read are not asked for again, until
+// it is started once more. That can begin and end between two reads.
+func TestHoldReadsAFinishedRunOnce(t *testing.T) {
+	h := newHeldFixture(t)
+	h.held()
+	now := h.e.now()
+	hr := h.q.add(holdWeb, 50, now, "completed", []string{"docs"}, "completed")
+	hr.jobs[0].Completed = &now
+	for i, want := range []int{1, 0, 0} {
+		h.jobLists(50)
+		if h.turn(); h.jobLists(50) != want {
+			t.Fatalf("read %d asked for its jobs again", i)
+		}
+	}
+	h.q.edit(func() { hr.run.Attempt = 2 })
+	h.givenUp(hr)
+	h.turn()
+	h.wantHold(store.HoldRelease, holdWhy{holdJobEnded, holdWeb})
+}
+
+// A job that was open and that its run no longer lists is looked up by its id.
+// One that GitHub does not have either has ended without a runner.
+func TestHoldFollowsJobs(t *testing.T) {
+	h := newHeldFixture(t)
+	h.held()
+	waiting := h.job("queued", "", 0) // GitHub still answers for this one
+	s := h.e.srv
+	machines, _, _, err := s.heldMachines(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred, ok, err := s.scalerCredential(t.Context())
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	client, err := s.fastClientKeeping(cred, func(int) {}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hr := h.q.add(holdWeb, 50, h.e.now(), "in_progress", []string{"docs"}, "queued")
+	jobs := slices.Clone(hr.jobs)
+	for _, id := range []int64{waiting, 777} {
+		jobs = append(jobs, github.Job{ID: id, Attempt: 1, Status: "queued", Labels: customS})
+	}
+	done := github.Job{ID: 778, Attempt: 1, Status: "completed", Labels: customS}
+	r := s.readHolds(t.Context(), client, 2, machines, map[string]map[int64]holdRun{holdWeb: {50: {hr.run, append(jobs, done)}}})
+	got := map[int64]string{}
+	for _, j := range r.runs[holdWeb][50].jobs {
+		got[j.ID] = j.Status
+	}
+	if len(r.failed) != 0 || len(got) != 3 || got[500] != "queued" || got[waiting] != "queued" || got[777] != "completed" {
+		t.Errorf("read %v, failed %v", got, r.failed)
+	}
+}
+
+// Who may use the runners must be a list that GitHub gives. A group that lets
+// others in later, or one of the enterprise, is none.
+func TestHoldNeedsAClosedGroup(t *testing.T) {
+	for name, c := range map[string]struct {
+		visibility string
+		inherited  any
+		listed     int64
+		want       holdWhy
+	}{
+		"selected repositories":  {"selected", false, 7, holdWhy{}},
+		"every repository":       {"all", false, 7, holdWhy{holdGroupOpen, "ci"}},
+		"every private one":      {"private", false, 7, holdWhy{holdGroupOpen, "ci"}},
+		"of the enterprise":      {"selected", true, 7, holdWhy{holdGroupOpen, "ci"}},
+		"nobody says whether so": {"selected", nil, 7, holdWhy{holdGroupOpen, "ci"}},
+		"not listed":             {"selected", false, 8, holdWhy{holdReadFailed, "acme:7"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHeldFixture(t)
+			h.hub(func() { h.visibility, h.inherited, h.listedGroup = c.visibility, c.inherited, c.listed })
+			for range 4 {
+				h.turn()
+			}
+			holds, err := h.e.st.ScalerHolds(t.Context())
+			if err != nil || len(holds) > 0 != (c.want.Why == "") || h.e.srv.scaler.holds.refused[h.id[0]].why != c.want {
+				t.Errorf("%d holds, refused for %+v, %v", len(holds), h.e.srv.scaler.holds.refused, err)
+			}
+		})
+	}
+}
+
+// What would end the hold at once lets none be asked for, and is said. When it is
+// gone the machine is held.
+func TestHoldIsNotAskedForInVain(t *testing.T) {
+	for name, c := range map[string]struct {
+		with, undo func(h *heldFixture)
+		want       holdWhy
+	}{
+		"the jobs are read every two minutes": {func(h *heldFixture) { h.queueEvery(2 * time.Minute) }, func(h *heldFixture) { h.queueEvery(time.Minute) },
+			holdWhy{holdQueueSlow, ""}},
+		"a repository that nobody reads": {func(h *heldFixture) { h.hub(func() { h.admits = []string{holdWeb, "acme/docs"} }) },
+			func(h *heldFixture) { h.hub(func() { h.admits = []string{holdWeb} }) }, holdWhy{holdNotWatched, "acme/docs"}},
+		"a job waits for an approval": {func(h *heldFixture) { h.q.add(holdWeb, 50, h.e.now(), "waiting", customS, "waiting") },
+			func(h *heldFixture) { h.q.edit(func() { h.q.runs[holdWeb] = nil }) }, holdWhy{holdApproval, holdWeb}},
+		"the runs can't be read": {func(h *heldFixture) { h.q.edit(func() { h.q.fail = func(string) bool { return true } }) },
+			func(h *heldFixture) { h.q.edit(func() { h.q.fail = nil }) }, holdWhy{holdReadFailed, holdWeb}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHeldFixture(t)
+			c.with(h)
+			for range 4 {
+				h.turn()
+			}
+			holds, err := h.e.st.ScalerHolds(t.Context())
+			if got := h.e.srv.scaler.holds.refused[h.id[0]].why; err != nil || len(holds) != 0 || got != c.want {
+				t.Fatalf("%+v, %v, refused for %+v", holds, err, got)
+			}
+			c.undo(h)
+			h.asks()
+		})
+	}
+}
+
+// One read asks GitHub for so much and no more: what it did not get to proves
+// nothing, and the reason says it.
+func TestHoldReadsNoMoreThanItMay(t *testing.T) {
+	h := newHeldFixture(t)
+	h.held()
+	for i := range holdReads { // GitHub lists 100 on a page
+		h.q.add(holdWeb, int64(1000+i), h.e.now().Add(-24*time.Hour), []string{"queued", "in_progress", "waiting"}[i%3], []string{"docs"}, "queued")
+	}
+	h.quiet(holdEvery)
+	before := h.asked()
+	h.follow()
+	if n := h.asked() - before; n != holdReads {
+		t.Errorf("%d requests", n)
+	}
+	if why, off := h.waits(); why.Why != refusedTooMuch || !off.IsZero() {
+		t.Errorf("it waits for %+v, off since %v", why, off)
+	}
+}

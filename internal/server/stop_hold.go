@@ -472,13 +472,13 @@ func (s *Server) followHolds(ctx context.Context) error {
 		return err
 	}
 	slow := s.queueInterval(ctx) > store.QueueStaleAfter
-	for i, m := range machines {
+	var read []heldMachine
+	for _, m := range machines {
 		var why holdWhy
 		switch {
+		case m.Phase == store.HoldRelease:
 		case m.Phase == store.HoldSent: // ReleaseHold knows whether it is over
 			why = holdWhy{holdStopped, ""}
-		case m.Phase == store.HoldRelease:
-			continue
 		case !stopsReally(settings.Scaler, m.MachineID):
 			why = holdWhy{holdSwitchedOff, ""}
 		case slow:
@@ -487,22 +487,23 @@ func (s *Server) followHolds(ctx context.Context) error {
 			why = holdWhy{holdTooLong, s.holdWaitsFor(m.ID, now).Why}
 		case m.ID != 0 && store.Ahead(m.Since, now):
 			why = holdWhy{holdClockBack, ""}
-		default:
-			continue
 		}
-		if m.ID == 0 {
+		if why.Why != "" && m.ID == 0 {
 			s.cantHold(m.MachineID, why)
 			continue
 		}
-		if err := s.endHold(ctx, &machines[i].ScalerHold, why); err != nil {
-			return err
+		if why.Why != "" {
+			if err := s.endHold(ctx, &m.ScalerHold, why); err != nil {
+				return err
+			}
 		}
+		read = append(read, m)
 	}
-	if err := s.readForHolds(ctx, machines, watchedRepos(settings)); err != nil {
+	if err := s.readForHolds(ctx, read, watchedRepos(settings)); err != nil {
 		return err
 	}
 	c := &s.scaler.holds
-	for _, m := range machines {
+	for _, m := range read {
 		if m.Phase != store.HoldWanted {
 			continue
 		}
