@@ -113,31 +113,24 @@ type holdBatch func(keys []string, read func(ctx context.Context, c *github.Clie
 // errNoSpare is why a read for the holds is not whole although GitHub did not fail.
 var errNoSpare = fmt.Errorf("the queue read and starts can need all the requests that are left: %w", holdWhy{refusedTooMuch, ""})
 
-// spareForHolds is errNoSpare while no request can be spared for the holds
-// (fastSpare).
-func (s *Server) spareForHolds(ctx context.Context) error {
+// spareForHolds returns what one read for the holds asks before each request:
+// errNoSpare while none can be spared (fastSpare), by the settings of now.
+func (s *Server) spareForHolds(ctx context.Context) func(context.Context) error {
 	settings, err := s.Store.Settings(ctx)
-	if err != nil {
-		return err
-	}
-	cred, err := s.pollingCredential(ctx)
-	if err != nil {
-		return err
-	}
-	limit, err := s.hourlyLimit(ctx, cred)
-	if err != nil {
-		return err
-	}
-	b, err := s.readGitHubBudget(ctx, cred.BudgetKey)
-	if err != nil {
-		return err
+	cred, err1 := s.pollingCredential(ctx)
+	limit, err2 := s.hourlyLimit(ctx, cred)
+	if err := errors.Join(err, err1, err2); err != nil {
+		return func(context.Context) error { return err }
 	}
 	limit = cred.queueLimit(limit)
-	interval := time.Duration(cred.queueIntervalS(settings.QueueIntervalS)) * time.Second
-	if b.fastSpare(s.Now(), limit, cred.queueFloor(), cred.queuePerRead(settings, limit), interval) <= 0 {
-		return errNoSpare
+	perRead, interval := cred.queuePerRead(settings, limit), time.Duration(cred.queueIntervalS(settings.QueueIntervalS))*time.Second
+	return func(ctx context.Context) error {
+		b, err := s.readGitHubBudget(ctx, cred.BudgetKey)
+		if err == nil && b.fastSpare(s.Now(), limit, cred.queueFloor(), perRead, interval) <= 0 {
+			err = errNoSpare
+		}
+		return err
 	}
-	return nil
 }
 
 // readHolds reads for all machines at once, so that five holds cost what one
@@ -147,9 +140,9 @@ func (s *Server) spareForHolds(ctx context.Context) error {
 // requests that can be spared, but the runner lists that close a hold are read in
 // any case: its machine waits for them.
 func (s *Server) readHolds(ctx context.Context, client *github.Client, parallel int, machines []heldMachine, before map[string]map[int64]holdRun) *holdRead {
-	careful := *client
+	spare, careful := s.spareForHolds(ctx), *client
 	careful.BeforeRequest = func(ctx context.Context, path string) error {
-		if err := s.spareForHolds(ctx); err != nil {
+		if err := spare(ctx); err != nil {
 			return err
 		}
 		return client.BeforeRequest(ctx, path)
@@ -184,7 +177,7 @@ func (s *Server) readHolds(ctx context.Context, client *github.Client, parallel 
 	lists := make([]*sharedList, len(keys))
 	each(keys, func(ctx context.Context, _ *github.Client, i int) error {
 		if !scopes[keys[i]] { // it closes no hold
-			if err := s.spareForHolds(ctx); err != nil {
+			if err := spare(ctx); err != nil {
 				return err
 			}
 		}

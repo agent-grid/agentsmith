@@ -620,35 +620,27 @@ func (c pollCredential) queuePerRead(set api.Settings, limit int) int {
 }
 
 // fastSpare is how many requests the reads of a hold may make now so that neither
-// the fast read nor a start has to wait for them. Of limit, the fast read's own
-// cap, they leave what its reads from now on can take, one every interval of
-// perRead requests, and two thirds of what is reserved for the scaler. Of what
-// GitHub has left above floor they leave what the full sync does (queueRoomDelay):
-// the whole cap until the reset, and the next sync, taken to be as large as the
-// largest minute of syncs in the last hour.
+// the fast read nor a start has to wait for them: what stays of limit, the fast
+// read's own cap, and of what GitHub has left above floor, if from now on each
+// read, one every interval, makes perRead requests, and starts take two thirds of
+// what is reserved for the scaler.
 func (b githubBudget) fastSpare(now time.Time, limit, floor, perRead int, interval time.Duration) int {
-	room := func(until time.Time) int {
-		return limit - limit/scalerAskPart*2/3 - perRead*(int(until.Sub(now)/interval)+1)
+	need := func(until time.Time) int {
+		return perRead*(int(until.Sub(now)/interval)+1) + limit/scalerAskPart*2/3
 	}
 	// A request counts for budgetWindow from its minute on. So the cap is nearest
 	// right before the requests of a minute expire, those of now or older ones.
-	spare, used := room(now.Truncate(time.Minute).Add(budgetWindow)), 0
+	spare, used := limit-need(now.Truncate(time.Minute).Add(budgetWindow)), 0
 	for _, minute := range slices.Backward(slices.Sorted(maps.Keys(b.FastMinutes))) {
 		until := time.Unix(minute, 0).Add(budgetWindow)
 		if !until.After(now) {
 			break
 		}
 		used += b.FastMinutes[minute]
-		spare = min(spare, room(until)-used)
+		spare = min(spare, limit-used-need(until))
 	}
-	if left := b.Reset.Sub(now); b.Remaining != nil && left > 0 {
-		sync := 0
-		for minute, n := range b.Minutes {
-			if time.Unix(minute, 0).Add(budgetWindow).After(now) {
-				sync = max(sync, n)
-			}
-		}
-		spare = min(spare, *b.Remaining-floor-perRead-sync-int(float64(limit)*left.Hours()))
+	if b.Remaining != nil && b.Reset.After(now) {
+		spare = min(spare, *b.Remaining-floor-need(b.Reset))
 	}
 	return spare
 }

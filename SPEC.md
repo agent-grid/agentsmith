@@ -2839,14 +2839,14 @@ The settings card shows "Waiting to stop" as the machine's state, and a sentence
 
 **What it costs.** Nothing without a hold. Otherwise each minute, for all holds together: one request per 100 runners of a scope, one per organization for its groups, one per group for its repositories, 7 per repository for its runs (five states, the queue twice, and the new ones), and one per run that is open or new. With one organization, one group, two repositories and one open run that is 18 a minute and 1,080 an hour, the same for one hold and for five (`TestHoldsShareTheirReads`). Unchanged answers cost none of GitHub's allowance: when nothing changes, 60 an hour are counted, those for the runner list. The last look asks for all of it anew and for the runner lists twice, 19 here, all counted. An undisturbed hold takes about 8 minutes, so one stop comes to about 163 requests, at least 27 of them counted. In `release`, which lasts 2 to 3 minutes at least, only the runner lists are read.
 
-**Only what can be spared.** It all comes out of the allowance of the fast read (§3.1), and neither a read of the queue nor a start may have to wait for it. So before each request for a hold the server counts what is left if from now on every read of the queue takes all that it may, 45 requests a minute (`fastSpare`):
+**Only what can be spared.** It all comes out of the allowance of the fast read (§3.1), and neither a read of the queue nor a start may have to wait for it. So a request for a hold is made only while enough stays free besides (`fastSpare`): 45 a minute, all that the read of the queue may take from now on, and 200 for starts, of the 300 that are reserved for the scaler. That much has to stay
 
-- of the cap of 3,000, until the requests that count now have expired. Of the 300 that are reserved for the scaler, 200 stay free for starts;
-- of what GitHub has left above the floor, until its reset. There holds leave what the full sync leaves too: the whole cap, and the next sync, as large as the largest minute of syncs in the last hour.
+- of the cap of 3,000, until the requests that count now have expired;
+- of what GitHub has left above the floor, until its reset.
 
-With nothing left the request isn't made. The read isn't whole then (`too_much_to_read`), and the wait begins again. Over an hour that leaves at most about 45 requests a minute for the read of the queue and all holds together. So the busier the hour, the fewer machines are stopped, and none while the read of the queue needs its whole share. With a cap under about 530 requests an hour (3,000 by default) nothing is ever left.
+Otherwise the request isn't made. The read isn't whole then (`too_much_to_read`), and the wait begins again. Over an hour that leaves at most about 45 requests a minute for the read of the queue and all holds together. So the busier the hour, the fewer machines are stopped, and none while the read of the queue needs its whole share. With a cap under about 530 requests an hour (3,000 by default) nothing is ever left.
 
-`TestHoldsDontPauseTheQueueRead` plays through five hours of rising load, with 200 requests an hour for starts: with holds the read of the queue pauses no longer than without them. The one exception is a full sync that takes more than any in the hour before it. It can cost the last read before GitHub's reset.
+`TestHoldsDontPauseTheQueueRead` plays through five hours of rising load, with 200 requests an hour for starts: with holds the read of the queue pauses no longer than without them. The one exception is a full sync that takes much more than the last one, by which it was planned. It can cost the last read before GitHub's reset.
 
 The runner lists that close a hold are read in any case, up to the whole cap: the machine waits for them, and they are one request a minute for each 100 runners of a scope.
 

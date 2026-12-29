@@ -619,7 +619,7 @@ func TestScalerSettingsUnderAnAction(t *testing.T) {
 // Reproduce the server's renewal, including access to the watched repo.
 func (l *liveFixture) renewTestToken() {
 	l.t.Helper()
-	l.hub(func() { l.runs = &queueHub{runs: map[string][]*hubRun{}, remaining: 4200} })
+	l.hub(func() { l.runs = &queueHub{runs: map[string][]*hubRun{}, remaining: 5000} })
 	l.e.srv.renewAppToken(l.t.Context())
 	if _, ok, err := l.e.srv.scalerCredential(l.t.Context()); !ok || err != nil {
 		l.t.Fatalf("no App token: %v", err)
