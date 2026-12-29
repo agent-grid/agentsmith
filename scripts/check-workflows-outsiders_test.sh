@@ -183,14 +183,42 @@ for job in race-server-first race-server-rest race-server-third race-server-four
 		echo "FAIL $job does not report what it found to the gate"
 		fail=1
 	fi
-	setup_if=$(JOB="$job" "$YQ" -r '
-		explode(.) | .jobs[strenv(JOB)].steps | .[] | select((.uses // "") | test("^actions/setup-go@")) | .if' "$ci")
+	# The rest runs unless there is nothing to check. A wrong condition would
+	# skip tests while the job, and with it the required gate, stays green. So
+	# each step with another condition is listed here (the race steps are
+	# checked above).
 	want="steps.paths.outputs.docs_only != 'true'"
 	[ "$job" != ui ] || want="steps.paths.outputs.ui != 'false'"
-	if [ "$setup_if" != "$want" ]; then
-		echo "FAIL $job sets up Go if: $setup_if"
+	case "$job" in
+		race-server-rest) others="goreleaser snapshot: steps.changes.outputs.run == 'true'
+release layout and install: steps.changes.outputs.run == 'true'
+clean the workspace: always() && steps.changes.outputs.run == 'true'" ;;
+		race-server-third) others="race lane routing tests: steps.changes.outputs.run == 'true'
+race lane planner tests: steps.changes.outputs.run == 'false'" ;;
+		ui) others="upload the screenshots: always() && steps.paths.outputs.ui == 'true'
+remove everything built and fetched: always()" ;;
+		*) others= ;;
+	esac
+	got=$(JOB="$job" WANT="$want" "$YQ" -r '
+		explode(.) | .jobs[strenv(JOB)].steps | .[] | select(has("if") and .if != strenv(WANT))
+		| (.name // .uses // .run) + ": " + .if' "$ci" |
+		grep -v -e '^sh scripts/test-go-race\.sh [a-z]*: \${{ !cancelled() && ' \
+			-e '^remove Node: always()$' -e '^Report job resource samples: always()$' \
+			-e '^Upload [a-z]* shard timings: \${{ !cancelled() }}$' || true)
+	if [ "$got" != "$others" ]; then
+		echo "FAIL $job steps with another condition: want $others got $got"
 		fail=1
 	fi
+	# The classification compares the merge commit with its first parent.
+	depth=$(JOB="$job" "$YQ" -r '
+		explode(.) | .jobs[strenv(JOB)].steps | .[] | select((.uses // "") | test("^actions/checkout@")) | .with."fetch-depth"' "$ci")
+	case "$depth" in
+		0 | 2) ;;
+		*)
+			echo "FAIL $job checks out without the pull request's base: fetch-depth $depth"
+			fail=1
+			;;
+	esac
 done
 run=$("$YQ" -r '.jobs.test.steps[] | select(.id == "aggregate") | .run' "$ci")
 gate() { # gate EVENT DOCS_ONLY [NAME=VALUE...]
