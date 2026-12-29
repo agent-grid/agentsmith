@@ -51,7 +51,7 @@ func (s *Server) mcpJobTools() []mcp.Tool {
 				"repo":   repoArg, "repos": reposArg, "workflow": workflowArg,
 				"name":       mcp.Untrusted("Exact job name.").With("maxLength", 256),
 				"branch":     mcp.Untrusted("Exact branch.").With("maxLength", 256),
-				"status":     mcp.Enum("", "queued", "in_progress", "completed", "waiting", "pending"),
+				"status":     mcp.Enum("", "queued", "in_progress", "completed", "waiting", "pending", "requested"),
 				"conclusion": mcp.Enum("", "success", "failure", "cancelled", "timed_out", "neutral", "action_required", "stale"),
 				"machine":    machineArg,
 				"ran_on":     mcp.Enum(mcp.RanOnText, mcp.RanOnValues...),

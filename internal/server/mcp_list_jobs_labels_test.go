@@ -133,6 +133,16 @@ func TestMCPListJobsLabels(t *testing.T) {
 	}
 }
 
+// A job that GitHub has not taken up yet can be asked for by its status.
+func TestMCPListJobsRequested(t *testing.T) {
+	s := jobTestServer(t, false)
+	seedWaiting(t, s, 100, github.Job{Status: "requested"}, github.Job{Status: "pending"})
+	rows := items(structured(t, callTool(t, s, "list_jobs", map[string]any{"status": "requested"})), "items")
+	if len(rows) != 1 || rows[0].(map[string]any)["id"] != float64(100) {
+		t.Errorf("%v, want only job 100", rows)
+	}
+}
+
 // An answer of GitHub without a labels field says nothing: it never replaces
 // what an earlier one said, and a later one with the field always counts.
 func TestMCPListJobsLabelsAfterLaterRead(t *testing.T) {
