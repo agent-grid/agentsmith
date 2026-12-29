@@ -210,7 +210,7 @@ func TestMissedStopDetails(t *testing.T) {
 			l.live(false, true)
 			l.agent[1], l.runner[1].Busy = true, true
 			l.minute()
-			for range 13 {
+			for range 23 { // cant_read would come ten minutes after the record
 				lose(l)
 				l.minute()
 			}
