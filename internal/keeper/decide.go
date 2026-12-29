@@ -345,6 +345,21 @@ func (in Input) stands(w Write, now time.Time) bool {
 	})
 }
 
+// unusable is why nothing may be done with the server's answer, or "".
+func (in Input) unusable() string {
+	switch {
+	case in.Unfit:
+		return BadAnswer
+	case !in.Holds.recent(in.Now) || in.age(in.Now) > maxAnswerAge:
+		return NoAnswer
+	case !in.Holds.understood():
+		return BadAnswer
+	case in.Holds.HoldLabel != in.File.HoldLabel:
+		return HoldLabel
+	}
+	return ""
+}
+
 // Decide is the table of SPEC.md §3.12. It keeps nothing that a restart may not
 // lose: the server's holds and GitHub's labels say what is left to do.
 func Decide(in Input) Decision {
@@ -356,22 +371,15 @@ func Decide(in Input) Decision {
 	}
 
 	holds := map[string]Hold{}
-	if in.Unfit {
-		report("", BadAnswer)
-		return out
-	} else if !in.Holds.recent(in.Now) || in.age(in.Now) > maxAnswerAge {
-		report("", NoAnswer)
-	} else {
+	switch code := in.unusable(); code {
+	case NoAnswer:
+		report("", code)
+	case BadAnswer, HoldLabel:
 		// A server that is there but doesn't agree with us may be stopping any
 		// machine: nothing is written, and every wait begins again.
-		if !in.Holds.understood() {
-			report("", BadAnswer)
-			return out
-		}
-		if in.Holds.HoldLabel != in.File.HoldLabel {
-			report("", HoldLabel)
-			return out
-		}
+		report("", code)
+		return out
+	default:
 		for _, h := range in.Holds.Holds {
 			holds[h.MachineID] = h
 		}
@@ -471,4 +479,31 @@ func Decide(in Input) Decision {
 		}
 	}
 	return out
+}
+
+// overdue: a wait that takes so much longer than it has to does not end by itself.
+const overdue = aloneFor + 5*time.Minute
+
+// unsettled looks at every listed machine, whatever its hold is and Decide says
+// about it. ok: each was read and is as the file and its hold have it, or on a way
+// there that needs nobody. The reports are what Decide leaves out.
+func unsettled(in Input, d Decision) (more []Report, ok bool) {
+	for _, m := range in.File.Machines {
+		v := in.File.view(m, in.Seen[m.ID])
+		switch {
+		case !v.read:
+			more = append(more, Report{m.ID, NotRead})
+		case v.differs:
+			more = append(more, Report{m.ID, RosterDiffers})
+		case v.taken && len(v.other) > 0: // held, but not by its label alone: it is never put back
+			more = append(more, Report{m.ID, LabelsChanged})
+		}
+	}
+	ok = len(more) == 0 && !slices.ContainsFunc(d.Reports, func(r Report) bool {
+		return r.Code != HeldEnough && r.Code != HoldOld && r.Code != HeldAlone
+	})
+	for _, a := range d.Alone {
+		ok = ok && a.Power != "" && elapsed(a.Since, in.Now) < overdue
+	}
+	return more, ok
 }

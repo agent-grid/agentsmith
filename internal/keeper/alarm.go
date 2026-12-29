@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +23,8 @@ type alarm struct {
 	file string
 	http *http.Client
 	last time.Time
+	// failed: the last request was not taken. Only one that is ends it.
+	failed bool
 }
 
 func (a *alarm) address() (string, error) {
@@ -30,17 +33,24 @@ func (a *alarm) address() (string, error) {
 		return "", errors.New("the address of the outside alarm can't be read")
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || strings.ContainsAny(raw, " \t\r\n") {
-		return "", errors.New("the address of the outside alarm is not an https address")
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || !validPort(u) || u.User != nil || strings.ContainsAny(raw, " \t\r\n#") {
+		return "", errors.New("the address of the outside alarm is not a plain https address")
 	}
 	return raw, nil
 }
 
+func validPort(u *url.URL) bool {
+	_, port, found := strings.Cut(strings.TrimPrefix(u.Host, "["+u.Hostname()+"]"), ":")
+	n, err := strconv.ParseUint(port, 10, 16)
+	return !found || err == nil && n > 0
+}
+
 // ping says that all is well. Only a complete good round may call it.
-func (a *alarm) ping(ctx context.Context, now time.Time) error {
+func (a *alarm) ping(ctx context.Context, now time.Time) (err error) {
 	if elapsed(a.last, now) < pingEvery {
 		return nil
 	}
+	defer func() { a.failed = err != nil }()
 	address, err := a.address()
 	if err != nil {
 		return err

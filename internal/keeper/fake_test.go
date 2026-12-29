@@ -71,12 +71,20 @@ type world struct {
 	loadErr error             // the list can't be used
 	raw     string            // the dashboard's whole answer, instead of holds
 	slow    map[string]bool   // by VM or "METHOD path": no answer until the asker gives up
+	live    time.Time         // since then the real time passes, too
 	log     strings.Builder
 }
 
 func (w *world) load() (File, error) { w.mu.Lock(); defer w.mu.Unlock(); return w.f, w.loadErr }
 
-func (w *world) clock() time.Time { w.mu.Lock(); defer w.mu.Unlock(); return w.now }
+func (w *world) clock() time.Time {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.live.IsZero() {
+		return w.now
+	}
+	return w.now.Add(time.Since(w.live))
+}
 
 func (w *world) Write(p []byte) (int, error) { w.mu.Lock(); defer w.mu.Unlock(); return w.log.Write(p) }
 
@@ -120,7 +128,7 @@ func newWorld(t *testing.T, act bool) *world {
 	key := &vault{keyID: w.f.GitHub.VaultKeyID, base: srv.URL, http: newHTTP(requestTimeout),
 		token: func(context.Context, string) (string, error) { return fakeVault, nil }}
 	server := &holdReader{url: address, tokenFile: tokenFile, http: newHTTP(requestTimeout)}
-	w.k = &keeper{load: w.load, first: w.f, act: act, holds: server.read, now: w.clock, limits: usual,
+	w.k = &keeper{common: common{load: w.load, first: w.f, act: act, holds: server.read, now: w.clock, limits: usual, log: slog.New(slog.NewTextHandler(w, nil))},
 		power: func(ctx context.Context, id string) (string, error) {
 			w.mu.Lock()
 			slow := w.slow[id]
@@ -137,13 +145,15 @@ func newWorld(t *testing.T, act bool) *world {
 		},
 		gh: &labelClient{base: srv.URL, org: "acme", app: "123", install: 456, write: act, sign: key.sign, http: newHTTP(requestTimeout), now: w.clock},
 	}
-	w.k.shutdown = &shutdownClient{base: srv.URL, http: newHTTP(requestTimeout), token: func(context.Context, string) (string, error) { return fakeAzure, nil }}
+	w.k.times = &renewer{shutdown: &shutdownClient{base: srv.URL, http: newHTTP(requestTimeout), token: func(context.Context, string) (string, error) { return fakeAzure, nil }}}
+	w.share()
 	alarmFile := filepath.Join(t.TempDir(), "alarm")
-	if err := os.WriteFile(alarmFile, []byte("https://alarm.example.com/ping"), 0o600); err != nil {
+	if err := os.WriteFile(alarmFile, []byte("https://alarm.example.com/ping/FAKE-ID"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	w.k.alarm = &alarm{file: alarmFile, http: &http.Client{Transport: toFake{address, newHTTP(requestTimeout).Transport}}}
-	w.k.log = slog.New(slog.NewTextHandler(w, nil))
+	outside := newHTTP(requestTimeout) // as in the program, but for where it goes
+	outside.Transport = toFake{address, outside.Transport}
+	w.k.alarm = &alarm{file: alarmFile, http: outside}
 	return w
 }
 
@@ -168,7 +178,18 @@ func (w *world) advance(d time.Duration) {
 	}
 }
 
-func (w *world) round() bool { w.t.Helper(); return w.k.round(context.Background()) }
+// round is one of each loop, first that for the shutdown times.
+func (w *world) round() bool { w.t.Helper(); w.renew(); return w.k.round(context.Background()) }
+
+// renew is a round for the shutdown times.
+func (w *world) renew() { w.share(); w.k.times.round(context.Background()) }
+
+// share gives the renewer what a test changed in the keeper.
+func (w *world) share() {
+	own := w.k.common
+	own.told, own.telling = w.k.times.told, nil
+	w.k.times.common = own
+}
 
 // labels is what GitHub has for a runner now.
 func (w *world) labels(id int64) []string {
@@ -237,7 +258,7 @@ func (w *world) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		}
 		reply(map[string]any{"jsonrpc": "2.0", "id": 1, "result": map[string]any{"isError": false, "structuredContent": w.holds}})
 		return
-	case r.URL.Path == "/ping":
+	case r.URL.Path == "/ping/FAKE-ID":
 		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "" || len(body) != 0 {
 			w.t.Errorf("a ping with %v %s", r.Header, body)
 		}
@@ -245,6 +266,7 @@ func (w *world) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		defer w.mu.Unlock()
 		w.pings++
 		if status := w.fail[what]; status != 0 {
+			rw.Header().Set("Location", testutil.FakeURL(r)+"/elsewhere")
 			rw.WriteHeader(status)
 		}
 		return

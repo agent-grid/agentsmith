@@ -1,8 +1,10 @@
 package keeper
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -413,24 +415,24 @@ func TestChangedListWhileRunning(t *testing.T) {
 		t.Fatalf("%v", w.k.said)
 	}
 	w.k.first = short
-	if _, problems, err := w.k.online(t.Context()); err != nil || len(problems) != 3 {
-		t.Fatalf("check: %v %v", problems, err)
+	if seen, err := w.k.online(t.Context()); err != nil || len(seen.problems) != 3 {
+		t.Fatalf("check: %v %v", seen.problems, err)
 	}
 }
 
 func TestOnlineCheck(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, false)
-	if _, problems, err := w.k.online(t.Context()); err != nil || len(problems) != 0 {
-		t.Fatalf("%v %v", problems, err)
+	if seen, err := w.k.online(t.Context()); err != nil || len(seen.problems) != 0 {
+		t.Fatalf("%v %v", seen.problems, err)
 	}
 	w.runners[0].Labels[0].Type = "read-only"
 	w.put(21, "my-hold")
-	if _, problems, err := w.k.online(t.Context()); err != nil || len(problems) != 2 {
-		t.Fatalf("%v %v", problems, err)
+	if seen, err := w.k.online(t.Context()); err != nil || len(seen.problems) != 2 {
+		t.Fatalf("%v %v", seen.problems, err)
 	}
 	w.holds = nil
-	if _, _, err := w.k.online(t.Context()); err == nil {
+	if _, err := w.k.online(t.Context()); err == nil {
 		t.Fatal("no answer, no problem")
 	}
 	if len(w.puts()) != 0 {
@@ -938,14 +940,14 @@ func TestOnlineCheckComparesTheHolds(t *testing.T) {
 		w.put(12, "stop-hold")
 		h := holdOf(w.f.Machines[0], 1, PhaseRelease)
 		w.setHolds(h)
-		if _, problems, err := w.k.online(t.Context()); err != nil || len(problems) != 0 {
-			t.Fatalf("%v %v", problems, err)
+		if seen, err := w.k.online(t.Context()); err != nil || len(seen.problems) != 0 {
+			t.Fatalf("%v %v", seen.problems, err)
 		}
 		h.Runners = slices.Clone(h.Runners)
 		change(&h)
 		w.setHolds(h)
-		if _, problems, err := w.k.online(t.Context()); err != nil || len(problems) == 0 {
-			t.Errorf("%s: %v %v", name, problems, err)
+		if seen, err := w.k.online(t.Context()); err != nil || len(seen.problems) == 0 {
+			t.Errorf("%s: %v %v", name, seen.problems, err)
 		}
 	}
 	// Our runners under a machine that is not in the list: two problems.
@@ -953,8 +955,8 @@ func TestOnlineCheckComparesTheHolds(t *testing.T) {
 	h := holdOf(w.f.Machines[0], 1, PhaseHold)
 	h.MachineID = "m9"
 	w.setHolds(h)
-	if _, problems, err := w.k.online(t.Context()); err != nil || len(problems) != 2 {
-		t.Errorf("%v %v", problems, err)
+	if seen, err := w.k.online(t.Context()); err != nil || len(seen.problems) != 2 {
+		t.Errorf("%v %v", seen.problems, err)
 	}
 }
 
@@ -968,10 +970,10 @@ func TestServerWordsAreNotRepeated(t *testing.T) {
 		h.MachineID, h.Runners = id, []Runner{{GitHubID: 99, Name: "x", Scope: "acme", Labels: []string{"linux"}}}
 		w.setHolds(h)
 		w.round()
-		_, problems, err := w.k.online(t.Context())
+		seen, err := w.k.online(t.Context())
 		w.setHolds()
 		w.round()
-		if said := fmt.Sprint(problems, err, w.log.String()); strings.Contains(said, fakeDashboard) || !strings.Contains(said, "over") {
+		if said := fmt.Sprint(seen.problems, err, w.log.String()); strings.Contains(said, fakeDashboard) || !strings.Contains(said, "over") {
 			t.Errorf("%s", said)
 		}
 	}
@@ -985,36 +987,58 @@ func TestDetailsAreLoggedOnce(t *testing.T) {
 		w.round()
 		w.advance(15 * time.Second)
 	}
-	if n := strings.Count(w.log.String(), "holds not read"); n != 1 {
+	// Once for the labels and once for the shutdown times.
+	if n := strings.Count(w.log.String(), "holds not read"); n != 2 {
 		t.Fatalf("%d lines\n%s", n, w.log.String())
 	}
 }
 
+// What is held and what the server still asks for are two things: only without
+// both can the keeper be taken away. Not asked is not "none".
 func TestOnlineCheckNamesWhatIsHeld(t *testing.T) {
 	t.Parallel()
-	w := newWorld(t, false)
-	w.put(21, "stop-hold")
-	held, problems, err := w.k.online(t.Context())
-	if err != nil || len(problems) != 0 || !slices.Equal(held, []string{"m2"}) {
-		t.Fatalf("%v %v %v", held, problems, err)
-	}
-	for _, c := range []struct {
-		json, online bool
-		held         []string
-		has, hasNot  string
+	for name, c := range map[string]struct {
+		change                func(*world)
+		text, json, exception string
 	}{
-		{false, true, held, "Held now: m2.", "none"},
-		{false, true, nil, "Held now: none.", "m2"},
-		{false, false, nil, "valid", "Held now"}, // not asked is not "none"
-		{true, true, held, `"held":["m2"]`, "none"},
+		"nothing": {func(*world) {}, "Held now: none. Holds open for: none.", `"held":[],"open_holds":[],"deciding":true`, ""},
+		"held":    {func(w *world) { w.put(21, "stop-hold") }, "Held now: m2. Holds open for: none.", `"held":["m2"],"open_holds":[],"deciding":true`, ""},
+		"asked for": {func(w *world) { w.setHolds(holdOf(w.f.Machines[0], 1, PhaseHold)) }, "Held now: none. Holds open for: m1.",
+			`"held":[],"open_holds":["m1"],"deciding":true`, ""},
+		"being stopped": {func(w *world) { w.setHolds(holdOf(w.f.Machines[0], 1, PhaseStopSent)) }, "Held now: none. Holds open for: m1.",
+			`"held":[],"open_holds":["m1"],"deciding":true`, ""},
+		"no decision": {func(w *world) { w.holds.(*Holds).LastDecisionAt = time.Time{} }, "The dashboard has decided nothing",
+			`"held":[],"open_holds":[],"deciding":false`, ""},
+		"held outside the list": {func(w *world) { w.put(900, "stop-hold") }, "", "", "runner 900 is held"},
 	} {
-		var out strings.Builder
-		if err := result(&out, w.f, c.json, c.online, c.held); err != nil {
+		w := newWorld(t, false)
+		c.change(w)
+		seen, err := w.k.online(t.Context())
+		if err != nil {
 			t.Fatal(err)
 		}
-		if got := strings.ReplaceAll(strings.Join(strings.Fields(out.String()), " "), `"held": [ "m2" ]`, `"held":["m2"]`); !strings.Contains(got, c.has) || strings.Contains(got, c.hasNot) {
-			t.Errorf("%+v: %s", c, got)
+		if c.exception != "" {
+			if said := problem(seen); !strings.Contains(said, c.exception) || strings.Contains(said, "none") {
+				t.Errorf("%s: %s", name, said)
+			}
+			continue
 		}
+		var text, asJSON bytes.Buffer
+		if err := errors.Join(result(&text, w.f, false, &seen), result(&asJSON, w.f, true, &seen)); err != nil || len(seen.problems) != 0 {
+			t.Fatal(err, seen.problems)
+		}
+		var flat bytes.Buffer
+		if err := json.Compact(&flat, asJSON.Bytes()); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(text.String(), c.text) || !strings.Contains(flat.String(), c.json) {
+			t.Errorf("%s: %s%s", name, text.String(), flat.String())
+		}
+	}
+	var out bytes.Buffer
+	if err := errors.Join(result(&out, testFile(t), false, nil), result(&out, testFile(t), true, nil)); err != nil || strings.Contains(out.String(), `"held"`) ||
+		strings.Contains(out.String(), "Held now") || strings.Contains(out.String(), "deciding") {
+		t.Errorf("%v %s", err, out.String())
 	}
 }
 
@@ -1266,5 +1290,59 @@ func TestWatchOnlyReadsTheRunner(t *testing.T) {
 	w.round()
 	if !slices.Contains(w.k.said, Report{"m1", LabelsChanged}) || strings.Contains(w.log.String(), "would set labels") || len(w.puts()) != 0 {
 		t.Fatalf("%v\n%s", w.k.said, w.log.String())
+	}
+}
+
+// Runners that are slow to read take turns in a preview, too, though it changes
+// nothing: all of them are looked at.
+func TestPreviewLooksAtAll(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, false)
+	w.many(4)
+	w.f.MaxHeld = 4
+	w.k.first = w.f
+	var holds []Hold
+	for i, m := range w.f.Machines {
+		w.put(m.Runners[0].GitHubID, "stop-hold")
+		holds = append(holds, holdOf(m, i+1, PhaseRelease))
+	}
+	w.setHolds(holds...)
+	w.k.limits.writes, w.k.limits.write = 500*time.Millisecond, 400*time.Millisecond
+	w.before = func(what string) {
+		if strings.HasPrefix(what, "GET /orgs/acme/actions/runners/") {
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	for range 5 {
+		w.k.round(t.Context())
+		w.advance(15 * time.Second)
+	}
+	for _, m := range w.f.Machines {
+		if !strings.Contains(w.log.String(), `"would set labels" machine_id=`+m.ID+" ") {
+			t.Errorf("%s was never looked at: %v", m.ID, w.asked)
+		}
+	}
+}
+
+// GitHub refuses a release in the short rest of a round. That is an answer, so
+// after the pause it goes behind a hold that was not tried.
+func TestARefusalIsATurn(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, true)
+	w.f.MaxHeld = 2
+	w.k.first = w.f
+	w.k.limits.writes, w.k.limits.write = 700*time.Millisecond, 500*time.Millisecond
+	w.put(11, "stop-hold")
+	w.put(12, "stop-hold")
+	w.setHolds(holdOf(w.f.Machines[0], 1, PhaseRelease), holdOf(w.f.Machines[1], 2, PhaseHold))
+	const get12, get21 = "GET /orgs/acme/actions/runners/12", "GET /orgs/acme/actions/runners/21"
+	w.slow[get11], w.fail[get12] = true, http.StatusForbidden
+	w.round()
+	w.advance(2 * time.Minute)
+	before := len(w.asked)
+	w.round()
+	after := w.asked[before:]
+	if at := slices.Index(after, get21); at < 0 || slices.Contains(after[:at], get12) {
+		t.Fatalf("%v, then %v", w.asked[:before], after)
 	}
 }

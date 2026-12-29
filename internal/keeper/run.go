@@ -27,34 +27,42 @@ const (
 
 // limits bound a round and its parts, so that no slow part takes the time of
 // the writes: runners and cloud are read side by side, then the holds, and at
-// least one write fits into the rest.
+// least one write fits into the rest. renew is for the shutdown times, which
+// have a loop of their own.
 type limits struct{ round, list, cloud, holds, writes, write, renew, renewOne time.Duration }
 
 var usual = limits{round: 45 * time.Second, list: 20 * time.Second, cloud: 10 * time.Second, holds: 10 * time.Second, writes: 30 * time.Second, write: 15 * time.Second,
 	renew: 20 * time.Second, renewOne: 8 * time.Second}
 
-// keeper is one running program.
-type keeper struct {
-	load     func() (File, error)
-	first    File // as it was at the start
-	act      bool // false: --watch-only
-	holds    func(context.Context) (*Holds, error)
-	gh       *labelClient
-	power    func(ctx context.Context, vmID string) (string, error)
-	shutdown *shutdownClient
-	alarm    *alarm
-	now      func() time.Time
-	log      *slog.Logger
+// common is what both loops of the keeper have, each one for itself: they share
+// nothing that changes but renewer.last and renewer.why.
+type common struct {
+	load  func() (File, error)
+	first File // as it was at the start
+	act   bool // false: --watch-only
+	holds func(context.Context) (*Holds, error)
+	now   func() time.Time
+	log   *slog.Logger
 
 	limits
 
-	alone    map[string]Alone
-	lastLook time.Time
-	renewals map[string]renewal  // by cloud id
-	failed   map[int64]time.Time // by runner: the last try to write, when it failed
-	said     []Report
 	// The details of the last round and of this one, to log each only once.
 	told, telling map[string]bool
+}
+
+// keeper is one running program: the rounds for the labels, and beside them the
+// renewer for the shutdown times.
+type keeper struct {
+	common
+	gh    *labelClient
+	power func(ctx context.Context, vmID string) (string, error)
+	times *renewer
+	alarm *alarm
+
+	alone    map[string]Alone
+	lastLook time.Time
+	failed   map[int64]time.Time // by runner: the last try to write, when it failed
+	said     []Report
 }
 
 // newKeeper prepares the sign-ins. It sends nothing.
@@ -69,23 +77,34 @@ func newKeeper(f File, act bool, log *slog.Logger) (*keeper, error) {
 	}
 	key := &vault{keyID: f.GitHub.VaultKeyID, token: azure.vaultToken, http: newHTTP(requestTimeout)}
 	server := &holdReader{url: address, tokenFile: f.Server.TokenFile, http: newHTTP(requestTimeout)}
+	own := common{load: func() (File, error) { return Load(path) }, first: f, act: act, holds: server.read, now: time.Now, log: log, limits: usual}
+	times := own
+	times.log = log.With("part", "shutdown times")
 	return &keeper{
-		load: func() (File, error) { return Load(path) }, first: f, act: act, now: time.Now, log: log, limits: usual,
-		holds: server.read,
+		common: own,
 		gh: &labelClient{base: githubURL, org: f.org(), app: f.GitHub.AppID, install: f.GitHub.InstallationID, write: act,
 			sign: key.sign, http: newHTTP(requestTimeout), now: time.Now},
-		power:    azure.power,
-		shutdown: &shutdownClient{base: managementURL, token: azure.managementToken, http: newHTTP(requestTimeout)},
-		alarm:    &alarm{file: f.AlarmFile, http: newHTTP(requestTimeout)},
+		power: azure.power,
+		times: &renewer{common: times, shutdown: &shutdownClient{base: managementURL, token: azure.managementToken, http: newHTTP(requestTimeout)}},
+		alarm: &alarm{file: f.AlarmFile, http: newHTTP(requestTimeout)},
 	}, nil
 }
 
-// run does a round every 15 seconds until ctx ends.
+// run does a round for the labels and one for the shutdown times every 15
+// seconds until ctx ends. Neither waits for the other: whatever GitHub does, the
+// machines keep their time.
 func (k *keeper) run(ctx context.Context) {
-	tick := time.NewTicker(roundEvery)
+	var both sync.WaitGroup
+	both.Go(func() { every(ctx, roundEvery, func() { k.times.round(ctx) }) })
+	every(ctx, roundEvery, func() { k.round(ctx) })
+	both.Wait()
+}
+
+func every(ctx context.Context, d time.Duration, do func()) {
+	tick := time.NewTicker(d)
 	defer tick.Stop()
 	for {
-		k.round(ctx)
+		do()
 		select {
 		case <-ctx.Done():
 			return
@@ -97,12 +116,13 @@ func (k *keeper) run(ctx context.Context) {
 // round looks once and writes what Decide says. It reports whether all of it
 // was read and written.
 func (k *keeper) round(ctx context.Context) bool {
-	whole := ctx // the shutdown times have a limit of their own
+	whole := ctx
 	ctx, cancel := context.WithTimeout(ctx, k.limits.round)
 	defer cancel()
 	k.look()
 	f, err := k.load()
 	if code := k.refused(f, err); code != "" {
+		k.alone = nil // every wait begins again
 		return k.report(false, []Report{{"", code}})
 	}
 
@@ -131,53 +151,56 @@ func (k *keeper) round(ctx context.Context) bool {
 		}
 	}
 	// The holds last: they are the freshest when a label is written.
-	d := k.decide(ctx, &in)
+	k.ask(ctx, &in)
+	k.look()
+	in.Alone = k.alone
+	d := Decide(in)
+	k.alone = d.Alone
 	reports = append(reports, d.Reports...)
-	fit := len(unusable(d)) == 0
+	fit := in.unusable() == ""
+	if fit && !in.deciding(in.Now) {
+		fit = false
+		reports = append(reports, Report{"", NoDecision})
+	}
 	failed := k.write(ctx, in, d.Writes)
 	reports = append(reports, failed...)
-	if fit && !slices.ContainsFunc(failed, func(r Report) bool { return r.Code == ListRefused || r.Code == RestartNeeded }) {
-		why := k.renew(whole, in)
-		fit = len(why) == 0
-		reports = append(reports, why...)
+	renewed, late := k.times.renewed(f)
+	for _, r := range late {
+		if !slices.Contains(reports, r) {
+			reports = append(reports, r)
+		}
 	}
-	renewed, late := k.renewed(f)
-	reports = append(reports, late...)
+	loose, settled := unsettled(in, d)
+	for _, r := range loose {
+		if !slices.Contains(reports, r) {
+			reports = append(reports, r)
+		}
+	}
 	// Good is only a round in which all was read, all written was confirmed, and
-	// no machine or runner is left that nobody else would report.
-	ok := fit && renewed && len(all) > 0 && len(failed) == 0 && !slices.ContainsFunc(reports, func(r Report) bool {
-		return r.Code == CloudNotRead || r.Code == RosterDiffers || r.Code == StillHeld
-	})
+	// nothing is left that needs somebody.
+	ok := fit && renewed && len(failed) == 0 && in.Strays == 0 && settled
 	if ok && k.act {
 		if err := k.alarm.ping(whole, k.now()); err != nil {
-			k.log.Warn("the outside alarm was not told", "error", err)
-			reports = append(reports, Report{"", AlarmFailed})
+			k.tell("the outside alarm was not told", "error", err)
 		}
+	}
+	if k.alarm.failed {
+		reports = append(reports, Report{"", AlarmFailed})
 	}
 	return k.report(ok, reports)
 }
 
-// decide asks the server and has Decide say what follows. Whatever the answer
-// says about a wait of "Held alone" counts, also when nothing is written with it.
-func (k *keeper) decide(ctx context.Context, in *Input) Decision {
+// ask gets the server's answer.
+func (c *common) ask(ctx context.Context, in *Input) {
+	ctx, cancel := context.WithTimeout(ctx, c.limits.holds)
+	defer cancel()
 	var err error
-	in.Asked = k.now()
-	if in.Holds, err = k.askHolds(ctx); err != nil {
-		k.tell("holds not read", "error", err)
+	in.Asked = c.now()
+	if in.Holds, err = c.holds(ctx); err != nil {
+		c.tell("holds not read", "error", err)
 	}
 	in.Unfit = errors.Is(err, errUnfit)
-	k.look()
-	in.Now, in.Alone = k.now(), k.alone
-	d := Decide(*in)
-	k.alone = d.Alone
-	return d
-}
-
-// unusable is why nothing may be done with the server's answer.
-func unusable(d Decision) []Report {
-	return slices.DeleteFunc(slices.Clone(d.Reports), func(r Report) bool {
-		return r.Code != NoAnswer && r.Code != BadAnswer && r.Code != HoldLabel
-	})
+	in.Now = c.now()
 }
 
 // look notes that somebody looks right now. After a long time in which nobody
@@ -193,21 +216,16 @@ func (k *keeper) look() bool {
 	return false
 }
 
-// refused says why nothing may be done with the list as it is now, or "". Then
-// every wait begins again.
-func (k *keeper) refused(f File, err error) string {
-	code := ""
+// refused says why nothing may be done with the list as it is now, or "".
+func (c *common) refused(f File, err error) string {
 	switch {
 	case err != nil:
-		k.tell("the list can't be used", "error", err)
-		code = ListRefused
-	case f.Connection != k.first.Connection || f.Act != k.first.Act || !strings.EqualFold(f.org(), k.first.org()):
-		code = RestartNeeded
-	default:
-		return ""
+		c.tell("the list can't be used", "error", err)
+		return ListRefused
+	case f.Connection != c.first.Connection || f.Act != c.first.Act || !strings.EqualFold(f.org(), c.first.org()):
+		return RestartNeeded
 	}
-	k.alone = nil
-	return code
+	return ""
 }
 
 // stillListed reads the list again right before a write: is it still the same?
@@ -215,6 +233,7 @@ func (k *keeper) refused(f File, err error) string {
 func (k *keeper) stillListed(was File) (code string, same bool) {
 	f, err := k.load()
 	if code := k.refused(f, err); code != "" {
+		k.alone = nil
 		return code, false
 	}
 	if reflect.DeepEqual(f, was) {
@@ -225,12 +244,6 @@ func (k *keeper) stillListed(was File) (code string, same bool) {
 		return !slices.ContainsFunc(f.Machines, func(m Machine) bool { return f.waitKey(m) == a.For })
 	})
 	return "", false
-}
-
-func (k *keeper) askHolds(ctx context.Context) (*Holds, error) {
-	ctx, cancel := context.WithTimeout(ctx, k.limits.holds)
-	defer cancel()
-	return k.holds(ctx)
 }
 
 // readPower asks the cloud about every machine that waits alone, all at once: a
@@ -331,9 +344,11 @@ func (k *keeper) write(ctx context.Context, in Input, writes []Write) []Report {
 			if r.Code, over = k.writeOne(ctx, in, w); r.Code == ListRefused || r.Code == RestartNeeded {
 				r.Machine = ""
 			}
-			if r.Code == "" {
+			// A preview changes nothing, so it comes again: it goes behind, too.
+			// And a refusal is an answer, however late in the round.
+			if r.Code == "" && k.act {
 				delete(k.failed, w.Runner.GitHubID)
-			} else if i == 0 || fair && !over {
+			} else if i == 0 || k.gh.paused() || fair && !over {
 				k.failed[w.Runner.GitHubID] = began
 			}
 		}
@@ -398,15 +413,15 @@ func (k *keeper) writeOne(ctx context.Context, in Input, w Write) (code string, 
 }
 
 // tell logs a detail that the round before did not log.
-func (k *keeper) tell(what string, about ...any) {
+func (c *common) tell(what string, about ...any) {
 	line := fmt.Sprint(what, about)
-	if k.telling == nil {
-		k.telling = map[string]bool{}
+	if c.telling == nil {
+		c.telling = map[string]bool{}
 	}
-	if !k.told[line] && !k.telling[line] {
-		k.log.Warn(what, about...)
+	if !c.told[line] && !c.telling[line] {
+		c.log.Warn(what, about...)
 	}
-	k.telling[line] = true
+	c.telling[line] = true
 }
 
 // report logs what changed since the last round.
@@ -422,9 +437,11 @@ func (k *keeper) report(ok bool, now []Report) bool {
 		}
 	}
 	k.said = now
-	k.told, k.telling = k.telling, nil
+	k.roundOver()
 	return ok
 }
+
+func (c *common) roundOver() { c.told, c.telling = c.telling, nil }
 
 // lock makes this the only keeper with label rights on the host. It locks the
 // folder of the list, which no setting moves and only root can replace.
@@ -440,26 +457,47 @@ func lock(list string) (*os.File, error) {
 	return f, nil
 }
 
-// online looks at GitHub, Azure and the server without changing anything, and says
-// what is in the way of a hold or of a machine that was taken out of the file,
-// and which listed machines are held.
-func (k *keeper) online(ctx context.Context) (held, problems []string, err error) {
-	whole := ctx // many machines take their time
+// found is what a look at GitHub, Azure and the server says.
+type found struct {
+	problems []string
+	held     []string // the listed machines with a held runner
+	asked    []string // those with a hold at the server that is not closed
+	deciding bool     // the server decided lately
+}
+
+// online looks at Azure, the server and GitHub without changing anything, and says
+// what is in the way of a hold or of a machine that was taken out of the file.
+// GitHub comes last: a hold that is over by then has left its labels as they stay.
+func (k *keeper) online(ctx context.Context) (found, error) {
+	f := k.first
+	out := found{held: []string{}, asked: []string{}}
+	add := func(format string, args ...any) { out.problems = append(out.problems, fmt.Sprintf(format, args...)) }
+	for _, m := range f.Machines { // many take their time
+		ctx, cancel := context.WithTimeout(ctx, k.limits.renewOne)
+		_, _, ok, err := k.times.shutdown.read(ctx, m.AzureID)
+		cancel()
+		if err != nil {
+			return found{}, fmt.Errorf("the shutdown time of machine %s can't be read: %w", m.ID, err)
+		} else if !ok {
+			add("machine %s: Azure has no daily shutdown in UTC for it, or it is off", m.ID)
+		}
+	}
 	ctx, cancel := context.WithTimeout(ctx, k.limits.round)
 	defer cancel()
-	all, err := k.gh.list(ctx)
-	if err != nil {
-		return nil, nil, fmt.Errorf("the runners can't be read: %w", err)
-	}
+	in := Input{File: f, Asked: k.now()}
 	holds, err := k.holds(ctx)
 	if err != nil {
-		return nil, nil, err
+		return found{}, err
 	}
-	if !holds.recent(k.now()) || !holds.understood() {
-		return nil, nil, errors.New("the dashboard gave no whole, recent list of holds that this version knows")
+	in.Holds, in.Now = holds, k.now()
+	if !holds.recent(in.Now) || !holds.understood() {
+		return found{}, errors.New("the dashboard gave no whole, recent list of holds that this version knows")
 	}
-	f := k.first
-	add := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
+	out.deciding = in.deciding(in.Now)
+	all, err := k.gh.list(ctx)
+	if err != nil {
+		return found{}, fmt.Errorf("the runners can't be read: %w", err)
+	}
 	if holds.HoldLabel != f.HoldLabel {
 		add("the server looks for another hold label")
 	}
@@ -467,7 +505,7 @@ func (k *keeper) online(ctx context.Context) (held, problems []string, err error
 	for _, m := range f.Machines {
 		v := f.view(m, seen[m.ID])
 		if v.taken {
-			held = append(held, m.ID)
+			out.held = append(out.held, m.ID)
 		}
 		if !v.read || v.differs {
 			add("machine %s: its runners at GitHub are not those of the list", m.ID)
@@ -479,19 +517,12 @@ func (k *keeper) online(ctx context.Context) (held, problems []string, err error
 			add("machine %s: runner %d has other labels than the list", m.ID, m.Runners[i].GitHubID)
 		}
 		for _, h := range holds.Holds {
+			if h.MachineID == m.ID {
+				out.asked = append(out.asked, m.ID)
+			}
 			if h.MachineID == m.ID && !sameRoster(m, h.Runners) || namesRunnerOf(h, m) {
 				add("machine %s: hold %s has other runners or labels than the list, so nothing is put back", m.ID, h.ID)
 			}
-		}
-	}
-	for _, m := range f.Machines {
-		ctx, cancel := context.WithTimeout(whole, k.limits.renewOne)
-		_, _, ok, err := k.shutdown.read(ctx, m.AzureID)
-		cancel()
-		if err != nil {
-			return nil, nil, fmt.Errorf("the shutdown time of machine %s can't be read: %w", m.ID, err)
-		} else if !ok {
-			add("machine %s: Azure has no daily shutdown in UTC for it, or it is off", m.ID)
 		}
 	}
 	if _, err := k.alarm.address(); err != nil {
@@ -505,5 +536,5 @@ func (k *keeper) online(ctx context.Context) (held, problems []string, err error
 	for _, id := range heldElsewhere(f, all) {
 		add("runner %d is held and not in the list: put its machine back until it is released", id)
 	}
-	return held, problems, nil
+	return out, nil
 }

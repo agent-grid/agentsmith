@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/user"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -54,6 +55,20 @@ func TestServiceReinstallAndIdempotentUninstall(t *testing.T) {
 				data, err := os.ReadFile(path)
 				if err != nil || !strings.Contains(string(data), "/opt/agentsmith") {
 					t.Fatal("reinstall did not save the replacement definition")
+				}
+				calls = nil
+				if err := apply("uninstall"); err != nil {
+					t.Fatal(err)
+				}
+				want = []string{"bootout system/dev.agentsmith." + role}
+				if platform == "systemd" {
+					want = []string{"disable --now agentsmith-" + role + ".service", "daemon-reload"}
+				}
+				if !reflect.DeepEqual(calls, want) {
+					t.Fatalf("uninstall calls = %v, want %v", calls, want)
+				}
+				if err := os.WriteFile(path, []byte("left over"), 0644); err != nil {
+					t.Fatal(err)
 				}
 				absent = true
 				if err := apply("uninstall"); err != nil {
@@ -145,6 +160,7 @@ func TestServiceInstallRefusesDevFlags(t *testing.T) {
 		{"install", "server", "--dev-signin-file", "/home/runner/link"},
 		{"install", "server", "--data-dir", "/home/runner/data", "--dev=true"},
 		{"install", "agent", "--dev"},
+		{"install", "keeper", "--dev"},
 	} {
 		err := Main(args)
 		if err == nil || !strings.Contains(err.Error(), "never runs a dev server") {
@@ -161,7 +177,7 @@ func TestServiceInstallRefusesDevFlags(t *testing.T) {
 		t.Errorf("data dir %q", dir)
 	}
 	// The units service install writes never carry a dev flag.
-	for _, role := range []string{"server", "agent"} {
+	for _, role := range []string{"server", "agent", "keeper"} {
 		u := unit{role: role, binary: "/opt/agentsmith", accountHome: "/home/runner", home: "/home/runner/.agentsmith", dataDir: "/home/runner/data"}
 		for _, b := range [][]byte{renderPlist(u), renderSystemd(u)} {
 			if strings.Contains(string(b), "--dev") || strings.Contains(string(b), "AGENTSMITH_DEV_UI") {
@@ -172,24 +188,74 @@ func TestServiceInstallRefusesDevFlags(t *testing.T) {
 }
 
 // The keeper's rights are worth something only in an account that can't change
-// its list.
+// its list, nor read what the dashboard and the agent hold.
 func TestKeeperNeedsItsOwnAccount(t *testing.T) {
 	for _, c := range []struct {
-		system                   bool
-		action, requested, admin string
-		good                     bool
+		system            bool
+		action, requested string
+		good              bool
 	}{
-		{true, "install", "keeper", "admin", true},
-		{true, "install", "", "admin", false},
-		{true, "install", "admin", "admin", false},
-		{true, "install", "root", "", false},
-		{false, "install", "keeper", "", false},
-		{false, "status", "", "", false},
-		{true, "status", "", "admin", true},
-		{true, "uninstall", "", "admin", true},
+		{true, "install", "keeper", true},
+		{true, "install", "", false},
+		{false, "install", "keeper", false},
+		{false, "status", "", false},
+		{true, "status", "", true},
+		{true, "uninstall", "", true},
 	} {
-		if err := keeperAccount(c.system, c.action, c.requested, c.admin); (err == nil) != c.good {
+		if err := keeperAccount(c.system, c.action, c.requested); (err == nil) != c.good {
 			t.Errorf("%+v: %v", c, err)
+		}
+	}
+
+	ids := map[string]string{"keeper": "501", "Alias": "501", "runner": "502"}
+	lookup := func(name string) (*user.User, error) {
+		if uid := ids[name]; uid != "" {
+			return &user.User{Username: name, Uid: uid}, nil
+		}
+		return nil, errors.New("unknown")
+	}
+	for name, c := range map[string]struct {
+		uid, sudo string
+		file      string // in the account's home
+		role      string // of a system unit
+		runsAs    string
+		good      bool
+	}{
+		"own":                          {uid: "501", sudo: "500", good: true},
+		"root without sudo":            {uid: "501", good: true},
+		"root":                         {uid: "0", sudo: "500"},
+		"who called sudo, by an alias": {uid: "501", sudo: "501"},
+		"has a dashboard":              {uid: "501", sudo: "500", file: "server/server.json"},
+		"has its database":             {uid: "501", sudo: "500", file: "server/agentsmith.db"},
+		"has an agent":                 {uid: "501", sudo: "500", file: "agent.json"},
+		"another file":                 {uid: "501", sudo: "500", file: "logs/keeper.log", good: true},
+		"runs the dashboard":           {uid: "501", sudo: "500", role: "server", runsAs: "keeper"},
+		"runs the agent, by an alias":  {uid: "501", sudo: "500", role: "agent", runsAs: "Alias"},
+		"runs it, by number":           {uid: "501", sudo: "500", role: "agent", runsAs: "501"},
+		"another one runs it":          {uid: "501", sudo: "500", role: "agent", runsAs: "runner", good: true},
+	} {
+		home := t.TempDir()
+		if c.file != "" {
+			path := filepath.Join(home, ".agentsmith", c.file)
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		u := unit{role: c.role, system: true, account: c.runsAs, binary: "/opt/agentsmith", accountHome: "/home/x", home: "/home/x/.agentsmith", dataDir: "/data"}
+		for kind, data := range map[string][]byte{"systemd": renderSystemd(u), "launchd": renderPlist(u)} {
+			path := filepath.Join(home, "unit")
+			if c.role != "" {
+				if err := os.WriteFile(path, data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := keeperAlone(&user.User{Username: "keeper", Uid: c.uid, HomeDir: home}, c.sudo, []string{path}, lookup)
+			if (err == nil) != c.good {
+				t.Errorf("%s, %s: %v", name, kind, err)
+			}
 		}
 	}
 }

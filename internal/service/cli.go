@@ -51,8 +51,11 @@ func Main(args []string) error {
 
 	system := os.Geteuid() == 0
 	if role == "keeper" {
-		if err := keeperAccount(system, action, account, os.Getenv("SUDO_USER")); err != nil {
+		if err := keeperAccount(system, action, account); err != nil {
 			return err
+		}
+		if action != "install" {
+			account = "root" // the system unit is found without its account
 		}
 	}
 	target, err := serviceUser(system, account)
@@ -64,8 +67,10 @@ func Main(args []string) error {
 	if err != nil {
 		return errors.New("invalid service user ID")
 	}
-	if role == "keeper" && uid == 0 && action == "install" {
-		return cliutil.Usagef("the keeper does not run as root")
+	if role == "keeper" && action == "install" {
+		if err := keeperAlone(target, os.Getenv("SUDO_UID"), systemUnits, user.Lookup); err != nil {
+			return err
+		}
 	}
 	if action == "install" {
 		if err := u.installPaths(target, dataDir); err != nil {
@@ -110,14 +115,53 @@ func parseFlags(action, role string, args []string) (account, dataDir string, er
 
 // keeperAccount: the keeper runs as an account of its own, which must not be
 // able to change its list or what the dashboard and the agent hold (SPEC.md §3.12).
-func keeperAccount(system bool, action, requested, admin string) error {
-	switch {
-	case !system:
+func keeperAccount(system bool, action, requested string) error {
+	if !system {
 		return cliutil.Usagef("the keeper is a system service: run this as root")
-	case action != "install":
-		return nil
-	case requested == "" || requested == "root" || requested == admin:
+	}
+	if action == "install" && requested == "" {
 		return cliutil.Usagef("the keeper needs an account of its own, without administrator rights: --user USER")
+	}
+	return nil
+}
+
+// systemUnits are the services whose account the keeper must not have.
+var systemUnits = []string{
+	"/etc/systemd/system/agentsmith-server.service", "/etc/systemd/system/agentsmith-agent.service",
+	"/Library/LaunchDaemons/dev.agentsmith.server.plist", "/Library/LaunchDaemons/dev.agentsmith.agent.plist",
+}
+
+var unitAccount = regexp.MustCompile(`(?m)^[ \t]*User[ \t]*=[ \t]*(\S+)[ \t]*$|<key>UserName</key>\s*<string>([^<]*)</string>`)
+
+// keeperAlone refuses root, whoever called sudo (by its number: a name can have
+// another spelling or an alias), and an account that a dashboard or an agent has.
+// Whether it has administrator rights is for the administrator to see.
+func keeperAlone(target *user.User, sudoUID string, units []string, lookup func(string) (*user.User, error)) error {
+	const own = "the keeper needs an account of its own"
+	if target.Uid == "0" {
+		return cliutil.Usagef("the keeper does not run as root")
+	}
+	if target.Uid == sudoUID {
+		return cliutil.Usagef("%s, not that of who installs it", own)
+	}
+	for _, file := range []string{"server/server.json", "server/agentsmith.db", "agent.json"} {
+		if _, err := os.Lstat(filepath.Join(target.HomeDir, ".agentsmith", file)); !errors.Is(err, os.ErrNotExist) {
+			return cliutil.Usagef("%s: this one holds a dashboard's or an agent's files", own)
+		}
+	}
+	for _, path := range units {
+		data, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return fmt.Errorf("could not see which account another service has: %w", err)
+		}
+		for _, found := range unitAccount.FindAllSubmatch(data, -1) {
+			name := string(found[1]) + string(found[2])
+			if u, err := lookup(name); name == target.Username || name == target.Uid || err == nil && u.Uid == target.Uid {
+				return cliutil.Usagef("%s: a dashboard or an agent runs as this one", own)
+			}
+		}
 	}
 	return nil
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -220,29 +221,6 @@ func TestShutdownWriteWithoutEffect(t *testing.T) {
 	}
 }
 
-// Many machines: a few in each round, and no good round before all are done.
-func TestShutdownTimesInTurn(t *testing.T) {
-	w := newWorld(t, true)
-	w.f.Machines = nil
-	w.runners = nil
-	for i := range 12 {
-		m := Machine{ID: fmt.Sprint("m", i), AzureID: testAzure + fmt.Sprint("many-", i),
-			Runners: []Runner{{GitHubID: int64(i + 1), Name: fmt.Sprint("many-", i), Scope: "acme", Labels: []string{"linux"}}}}
-		w.f.Machines = append(w.f.Machines, m)
-		w.runners = append(w.runners, gh(m.Runners[0]))
-		w.setClock(m, "0400")
-	}
-	for i, c := range []struct {
-		moves int
-		good  bool
-	}{{5, false}, {10, false}, {12, true}, {12, true}} {
-		if ok := w.round(); ok != c.good || w.moves() != c.moves {
-			t.Fatalf("round %d: good %t after %d writes", i+1, ok, w.moves())
-		}
-		w.advance(15 * time.Second)
-	}
-}
-
 func TestWatchOnlyMovesNoShutdownTime(t *testing.T) {
 	w := newWorld(t, false)
 	w.setClock(w.f.Machines[0], "0400")
@@ -282,8 +260,8 @@ func TestNoShutdownWriteOnOldGround(t *testing.T) {
 			}
 		}
 		w.round()
-		if w.moves() != c.moves || c.moves == 0 && !slices.Contains(w.k.said, Report{"m1", ShutdownFailed}) {
-			t.Errorf("%s: %d writes, %v", name, w.moves(), w.k.said)
+		if w.moves() != c.moves || c.moves == 0 && w.k.times.last[m.AzureID].code != ShutdownFailed {
+			t.Errorf("%s: %d writes, %v", name, w.moves(), w.k.times.last)
 		}
 	}
 }
@@ -296,7 +274,7 @@ func TestShutdownWriteGoesOutOnce(t *testing.T) {
 	w.f.Machines = w.f.Machines[:1]
 	w.setClock(m, "0400")
 	w.fail["PUT "+schedulePath(m)] = http.StatusUnauthorized
-	w.k.shutdown.token = func(context.Context, string) (string, error) {
+	w.k.times.shutdown.token = func(context.Context, string) (string, error) {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		w.azure = append(w.azure, "token")
@@ -305,23 +283,6 @@ func TestShutdownWriteGoesOutOnce(t *testing.T) {
 	w.round()
 	if want := []string{"token", "GET " + schedulePath(m), "PUT " + schedulePath(m)}; !slices.Equal(w.azure, want) {
 		t.Fatalf("%v, want %v", w.azure, want)
-	}
-}
-
-// Label writes that take the whole round leave the shutdown times theirs.
-func TestSlowRunnersKeepNoShutdownTimeWaiting(t *testing.T) {
-	t.Parallel()
-	w := newWorld(t, true)
-	m := w.f.Machines[0]
-	w.k.limits.round, w.k.limits.write = time.Second, time.Second
-	w.setClock(m, "0400")
-	w.put(11, "stop-hold")
-	w.put(12, "stop-hold")
-	w.slow[get11] = true
-	w.setHolds(holdOf(m, 1, PhaseRelease))
-	w.round()
-	if w.clockOf(m) != "0504" {
-		t.Fatalf("%s, %v", w.clockOf(m), w.k.said)
 	}
 }
 
@@ -338,6 +299,7 @@ func TestSlowMachineKeepsNoShutdownTimeWaiting(t *testing.T) {
 		for _, method := range []string{"GET ", "PUT "} {
 			w := newWorld(t, true)
 			w.k.limits.renew, w.k.limits.renewOne = c.renew, c.one
+			w.live = time.Now()
 			slow, other := w.f.Machines[0], w.f.Machines[1]
 			w.setClock(slow, "0400")
 			w.setClock(other, "0400")
@@ -482,9 +444,9 @@ func TestOnlineCheckReadsTheSchedules(t *testing.T) {
 	} {
 		w := newWorld(t, false)
 		c.change(w)
-		_, problems, err := w.k.online(t.Context())
-		if len(problems) != c.problems || (err != nil) != c.fails || w.moves() != 0 || len(w.azure) != 2 {
-			t.Errorf("%s: %v, %v, %v", name, problems, err, w.azure)
+		seen, err := w.k.online(t.Context())
+		if len(seen.problems) != c.problems || (err != nil) != c.fails || w.moves() != 0 || len(w.azure) != 2 {
+			t.Errorf("%s: %v, %v, %v", name, seen.problems, err, w.azure)
 		}
 		if err != nil && strings.Contains(err.Error(), fakeAzure) {
 			t.Errorf("%s: %v", name, err)
@@ -559,54 +521,6 @@ func TestAnOldAnswerIsNoTurn(t *testing.T) {
 	}
 }
 
-// However long the labels took: the server is asked again for the shutdown
-// times, and what it says then counts.
-func TestShutdownTimesGetANewAnswer(t *testing.T) {
-	t.Parallel()
-	for name, c := range map[string]struct {
-		labels time.Duration
-		second func(*world)
-		moves  int
-		code   string
-	}{
-		"at once":     {0, func(*world) {}, 1, ""},
-		"nearly old":  {30 * time.Second, func(*world) {}, 1, ""},
-		"old":         {33 * time.Second, func(*world) {}, 1, ""},
-		"silent":      {0, func(w *world) { w.holds = nil }, 0, NoAnswer},
-		"no list":     {0, func(w *world) { w.holds.(*Holds).Holds = nil }, 0, BadAnswer},
-		"unknown":     {0, func(w *world) { w.holds.(*Holds).Holds[0].Phase = "paused" }, 0, BadAnswer},
-		"other label": {0, func(w *world) { w.holds.(*Holds).HoldLabel = "other" }, 0, HoldLabel},
-		"no decision": {0, func(w *world) { w.holds.(*Holds).LastDecisionAt = time.Time{} }, 0, NoDecision},
-	} {
-		w := newWorld(t, true)
-		m := w.f.Machines[0]
-		w.setClock(m, "0400")
-		w.put(11, "stop-hold")
-		w.setHolds(holdOf(m, 1, PhaseRelease))
-		w.fail[get11] = http.StatusInternalServerError
-		w.behind(map[string]time.Duration{get11: c.labels, "GET " + schedulePath(m): 2 * time.Second})
-		behind, asked := w.before, 0
-		w.before = func(what string) {
-			if behind(what); what != "POST /mcp" {
-				return
-			}
-			w.mu.Lock()
-			defer w.mu.Unlock()
-			if asked++; asked == 2 {
-				c.second(w)
-			}
-		}
-		w.round()
-		if w.moves() != c.moves || asked != 2 || c.code != "" && !slices.Contains(w.k.said, Report{"", c.code}) {
-			t.Errorf("%s: %d writes, asked %d times, %v", name, w.moves(), asked, w.k.said)
-		}
-		w.round() // nothing is due: one question
-		if c.moves == 1 && asked != 3 {
-			t.Errorf("%s: asked %d times", name, asked)
-		}
-	}
-}
-
 // slept is t after a sleep of the host: the wall clock went on, the monotonic
 // one stood still. Nothing public makes such a time.
 func slept(t *testing.T, at time.Time, d time.Duration) time.Time {
@@ -641,7 +555,7 @@ func TestSleepCounts(t *testing.T) {
 
 	// What was confirmed before a sleep is old after it.
 	w.now = slept(t, w.now, 31*time.Minute)
-	if ok, _ := w.k.renewed(w.f); ok {
+	if ok, _ := w.k.times.renewed(w.f); ok {
 		t.Error("confirmed before the sleep, and still good")
 	}
 	// A pause that GitHub asked for, and a token, end during a sleep.
@@ -659,83 +573,6 @@ func TestSleepCounts(t *testing.T) {
 	}
 	if token, err := gh.bearer(t.Context()); token != "" || err == nil {
 		t.Error("a token from before the sleep")
-	}
-}
-
-// The runners' part finds that the list is gone: the round is over for Azure, too.
-func TestNoShutdownTimeAfterTheListIsGone(t *testing.T) {
-	t.Parallel()
-	w := newWorld(t, true)
-	m := w.f.Machines[0]
-	w.setClock(m, "0400")
-	w.put(11, "stop-hold")
-	w.setHolds(holdOf(m, 1, PhaseRelease))
-	loads := 0
-	w.k.load = func() (File, error) {
-		if loads++; loads == 2 {
-			return File{}, os.ErrNotExist
-		}
-		return w.load()
-	}
-	if w.round(); len(w.azure) != 0 || loads != 2 || !slices.Contains(w.k.said, Report{"", ListRefused}) {
-		t.Fatalf("%d loads, %v, %v", loads, w.azure, w.k.said)
-	}
-}
-
-// What the second answer of a round says of a stop ends a wait of "Held alone"
-// just as the first one does. The server is silent from then on.
-func TestTheSecondAnswerEndsAWait(t *testing.T) {
-	t.Parallel()
-	for name, c := range map[string]struct {
-		second func(*world, *Holds)
-		back   bool
-	}{
-		"nothing new": {func(*world, *Holds) {}, true},
-		"a stop":      {func(w *world, h *Holds) { h.Holds = []Hold{holdOf(w.f.Machines[0], 1, PhaseStopSent)} }, false},
-		"no decision": {func(w *world, h *Holds) {
-			h.Holds = []Hold{holdOf(w.f.Machines[0], 1, PhaseStopSent)}
-			h.LastDecisionAt = time.Time{}
-		}, false},
-		"unknown phase": {func(w *world, h *Holds) { h.Holds = []Hold{holdOf(w.f.Machines[1], 1, "paused")} }, false},
-		"other label":   {func(_ *world, h *Holds) { h.HoldLabel = "other" }, false},
-	} {
-		w := newWorld(t, true)
-		m := w.f.Machines[0]
-		w.power[m.AzureID] = "running"
-		w.put(11, "stop-hold")
-		w.put(12, "stop-hold")
-		for range 79 { // 19 minutes and 30 seconds
-			w.round()
-			w.advance(15 * time.Second)
-		}
-		w.k.renewals = nil // all are due
-		asked := 0
-		w.before = func(what string) {
-			if what != "POST /mcp" {
-				return
-			}
-			w.mu.Lock()
-			defer w.mu.Unlock()
-			if asked++; asked == 2 {
-				h := *w.holds.(*Holds)
-				c.second(w, &h)
-				w.holds = &h
-			}
-		}
-		w.round()
-		if asked != 2 || len(w.puts()) != 0 {
-			t.Fatalf("%s: asked %d times, %v", name, asked, w.puts())
-		}
-		w.mu.Lock()
-		w.holds = nil
-		w.mu.Unlock()
-		for range 8 {
-			w.advance(15 * time.Second)
-			w.round()
-		}
-		if n := len(w.puts()); c.back && n != 2 || !c.back && n != 0 {
-			t.Errorf("%s: %v", name, w.puts())
-		}
 	}
 }
 
@@ -807,7 +644,7 @@ func TestOrderAfterASleep(t *testing.T) {
 	base := time.Now()
 	first, longest := w.f.Machines[0], w.f.Machines[1]
 	woke := slept(t, base.Add(time.Minute), 80*time.Minute)
-	w.k.renewals = map[string]renewal{
+	w.k.times.last = map[string]renewal{
 		first.AzureID:   {due: woke.Add(retryEvery), code: ShutdownFailed},
 		longest.AzureID: {due: base.Add(renewEvery), confirmed: base},
 	}
@@ -843,22 +680,212 @@ func TestAWriteThatWentWellIsNoFailure(t *testing.T) {
 	}
 }
 
-// The server's decision gets too old while labels are written, and by then it
-// has made a new one.
-func TestANewDecisionInTheSecondAnswer(t *testing.T) {
+// GitHub that never answers takes no time from the shutdown times.
+func TestSlowLabelsKeepNoShutdownTimeWaiting(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, true)
 	m := w.f.Machines[0]
 	w.setClock(m, "0400")
-	w.put(11, "stop-hold")
-	w.setHolds(holdOf(m, 1, PhaseRelease))
-	w.holds.(*Holds).LastDecisionAt = t0.Add(time.Second - maxDecisionAge)
+	w.k.limits.round, w.k.limits.list = time.Hour, time.Hour
+	stuck := make(chan struct{})
 	w.before = func(what string) {
-		if what == get11 {
-			w.advance(2 * time.Second)
+		if what == "GET /orgs/acme/actions/runners" {
+			<-stuck
 		}
 	}
-	if w.round(); w.moves() != 1 {
-		t.Fatalf("%d writes, %v", w.moves(), w.k.said)
+	w.share()
+	ctx, stop := context.WithCancel(t.Context())
+	over := make(chan struct{})
+	go func() { w.k.run(ctx); close(over) }()
+	for end := time.Now().Add(10 * time.Second); w.clockOf(m) != "0504" && time.Now().Before(end); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	got := w.clockOf(m)
+	stop()
+	close(stuck)
+	<-over
+	if got != "0504" {
+		t.Fatalf("%s while GitHub does not answer", got)
+	}
+}
+
+// many gives the world n machines that are turned off at 0430, with one runner
+// each, and an Azure that takes 3 seconds for a read and one for a write.
+func (w *world) many(n int) {
+	w.f.Machines, w.runners = nil, nil
+	for i := range n {
+		m := Machine{ID: fmt.Sprint("m", i), AzureID: testAzure + fmt.Sprint("many-", i),
+			Runners: []Runner{{GitHubID: int64(i + 1), Name: fmt.Sprint("many-", i), Scope: "acme", Labels: []string{"linux"}}}}
+		w.f.Machines = append(w.f.Machines, m)
+		w.runners = append(w.runners, gh(m.Runners[0]))
+		w.setClock(m, "0430")
+	}
+	w.k.first = w.f
+	w.before = func(what string) {
+		if method, path, _ := strings.Cut(what, " "); !strings.HasPrefix(path, "/subscriptions/") {
+		} else if method == http.MethodPut {
+			w.advance(time.Second)
+		} else {
+			w.advance(3 * time.Second)
+		}
+	}
+}
+
+// renewFor lets the renewer run as run does: a round every 15 seconds, or at
+// once when the one before took longer.
+func (w *world) renewFor(d time.Duration, each func()) {
+	for end := w.clock().Add(d); w.clock().Before(end); each() {
+		from := w.clock()
+		w.renew()
+		if took := w.clock().Sub(from); took < roundEvery {
+			w.advance(roundEvery - took)
+		}
+	}
+}
+
+// 120 machines and 7 seconds for each: every 15 minutes is just possible. One
+// that is turned off soon and whose first read fails is tried again long before
+// all the others had their first turn, and one that Azure always refuses keeps
+// nobody waiting. No machine gets near its shutdown.
+func TestManyShutdownTimes(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, true)
+	w.many(120)
+	soon, never := w.f.Machines[0], w.f.Machines[1]
+	w.setClock(soon, "0310") // in under 6 minutes
+	w.setClock(never, "0500")
+	w.fail["GET "+schedulePath(soon)] = http.StatusServiceUnavailable
+	w.fail["PUT "+schedulePath(never)] = http.StatusForbidden
+	w.renew()
+	delete(w.fail, "GET "+schedulePath(soon))
+	w.renewFor(4*time.Minute, func() {})
+	if got := w.clockOf(soon); got == "0310" {
+		t.Fatalf("not tried again before its shutdown: %v", w.k.times.last[soon.AzureID])
+	}
+	w.renewFor(16*time.Minute, func() {})
+	w.renewFor(time.Hour, func() {
+		for _, m := range w.f.Machines {
+			if left := nextAt(w.clockOf(m), w.clock()).Sub(w.clock()); m.ID != never.ID && (left < 90*time.Minute || left > 2*time.Hour) {
+				t.Fatalf("%s at %s: off in %s", m.ID, w.clock(), left)
+			}
+		}
+	})
+}
+
+// Whatever part of the machines Azure refuses, and with time for one in a round:
+// those that fail and the others take turns.
+func TestFailuresAndOthersTakeTurns(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, true)
+	w.many(12)
+	w.k.limits.renew = w.k.limits.renewOne
+	for _, m := range w.f.Machines[:10] {
+		w.fail["GET "+schedulePath(m)] = http.StatusServiceUnavailable
+	}
+	last := w.f.Machines[11]
+	w.k.times.last = map[string]renewal{}
+	for _, m := range w.f.Machines[:10] { // failed before, all long due
+		w.k.times.last[m.AzureID] = renewal{due: t0.Add(-time.Hour), code: ShutdownFailed}
+	}
+	for range 2 {
+		w.renew()
+		w.advance(15 * time.Second)
+	}
+	if n := len(w.azure); n != 4 { // one that moves with 3 requests, one that fails with one
+		t.Fatalf("%d requests: %v", n, w.azure)
+	}
+	for range 2 {
+		w.renew()
+		w.advance(15 * time.Second)
+	}
+	if w.clockOf(last) == "0430" {
+		t.Fatalf("never its turn: %v", w.azure)
+	}
+}
+
+// Nothing is due: the server is not asked. And what stops the renewer is told
+// with the labels' round, which may have had a better answer.
+func TestTheRenewerAsksForItself(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		answer func(*world)
+		code   string
+	}{
+		"silent":      {func(w *world) { w.holds = nil }, NoAnswer},
+		"no list":     {func(w *world) { w.holds.(*Holds).Holds = nil }, BadAnswer},
+		"unread form": {func(w *world) { w.raw = "{}" }, BadAnswer},
+		"other label": {func(w *world) { w.holds.(*Holds).HoldLabel = "other" }, HoldLabel},
+		"no decision": {func(w *world) { w.holds.(*Holds).LastDecisionAt = time.Time{} }, NoDecision},
+		"no file":     {func(w *world) { w.loadErr = os.ErrNotExist }, ListRefused},
+		"switched":    {func(w *world) { w.f.Act = false }, RestartNeeded},
+	} {
+		w := newWorld(t, true)
+		m := w.f.Machines[0]
+		w.setClock(m, "0400")
+		asked := 0
+		w.before = func(what string) {
+			if what == "POST /mcp" {
+				asked++
+			}
+		}
+		good := w.holds
+		c.answer(w)
+		w.renew()
+		w.holds, w.loadErr, w.raw, w.f.Act = good, nil, "", true
+		w.setHolds()
+		if ok := w.k.round(t.Context()); ok || len(w.azure) != 0 || !reflect.DeepEqual(w.k.said, []Report{{"", c.code}}) {
+			t.Errorf("%s: good %t, %v, %v", name, ok, w.azure, w.k.said)
+		}
+		if asked = 0; !w.round() || w.moves() != 1 || asked != 2 {
+			t.Errorf("%s: then %d writes, asked %d times, %v", name, w.moves(), asked, w.k.said)
+		}
+		if asked = 0; !w.round() || asked != 1 {
+			t.Errorf("%s: with nothing due asked %d times", name, asked)
+		}
+	}
+}
+
+// The labels' round looks at the last decision itself: also while no time is due.
+func TestNoGoodRoundWithoutADecision(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, true)
+	if !w.round() {
+		t.Fatal(w.k.said)
+	}
+	w.holds.(*Holds).LastDecisionAt = time.Time{}
+	if w.k.round(t.Context()) || !reflect.DeepEqual(w.k.said, []Report{{"", NoDecision}}) {
+		t.Fatalf("%v", w.k.said)
+	}
+}
+
+// The list changes while the second machine is read. That is no failure of it:
+// the next round moves its time. One that was taken out and is back begins anew.
+func TestShutdownTimesWithAChangedList(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, true)
+	first, second := w.f.Machines[0], w.f.Machines[1]
+	w.setClock(first, "0400")
+	w.setClock(second, "0400")
+	w.before = func(what string) {
+		if what == "GET "+schedulePath(second) {
+			w.mu.Lock()
+			w.f.LeadS = 7260
+			w.mu.Unlock()
+		}
+	}
+	w.renew()
+	if _, tried := w.k.times.last[second.AzureID]; tried || w.moves() != 1 {
+		t.Fatalf("%d writes, %v", w.moves(), w.k.times.last)
+	}
+	if w.renew(); w.moves() != 2 {
+		t.Fatalf("%d writes, %v", w.moves(), w.k.times.last)
+	}
+	all := w.f.Machines
+	w.f.Machines = all[1:]
+	w.renew()
+	w.f.Machines = all
+	w.setClock(first, "0330")
+	if w.renew(); w.clockOf(first) == "0330" {
+		t.Fatalf("back in the list, and not looked at: %v", w.k.times.last)
 	}
 }

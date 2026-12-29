@@ -55,53 +55,77 @@ func Main(args []string, stdout, stderr io.Writer) error {
 	if args[0] == "run" {
 		return run(f, watchOnly, stderr)
 	}
-	var held []string
-	if online {
-		k, err := newKeeper(f, false, slog.New(slog.DiscardHandler))
-		if err != nil {
-			return cliutil.Errorf(cliutil.CheckFailed, "%w", err)
-		}
-		var problems []string
-		held, problems, err = k.online(context.Background())
-		if err != nil {
-			return cliutil.Errorf(cliutil.Unreachable, "%w", err)
-		}
-		if len(problems) > 0 {
-			return cliutil.Errorf(cliutil.CheckFailed, "%s. %s", strings.Join(problems, "; "), heldNow(held))
-		}
+	if !online {
+		return result(stdout, f, asJSON, nil)
 	}
-	return result(stdout, f, asJSON, online, held)
+	k, err := newKeeper(f, false, slog.New(slog.DiscardHandler))
+	if err != nil {
+		return cliutil.Errorf(cliutil.CheckFailed, "%w", err)
+	}
+	seen, err := k.online(context.Background())
+	if err != nil {
+		return cliutil.Errorf(cliutil.Unreachable, "%w", err)
+	}
+	if len(seen.problems) > 0 {
+		return cliutil.Errorf(cliutil.CheckFailed, "%s", problem(seen))
+	}
+	return result(stdout, f, asJSON, &seen)
 }
 
-func heldNow(held []string) string {
-	if len(held) == 0 {
-		return "Held now: none."
+// problem is one line. It never says that nothing is held: with a problem
+// nobody may rely on that.
+func problem(seen found) string {
+	out := strings.Join(seen.problems, "; ")
+	if len(seen.held) > 0 {
+		out += ". Held now: " + strings.Join(seen.held, ", ")
 	}
-	return "Held now: " + strings.Join(held, ", ") + "."
+	if len(seen.asked) > 0 {
+		out += ". Holds open for: " + strings.Join(seen.asked, ", ")
+	}
+	return out
 }
 
-// result is what a check without a problem prints.
-func result(stdout io.Writer, f File, asJSON, online bool, held []string) error {
+func names(machines []string) string {
+	if len(machines) == 0 {
+		return "none"
+	}
+	return strings.Join(machines, ", ")
+}
+
+// result is what a check without a problem prints. seen is nil without --online.
+func result(stdout io.Writer, f File, asJSON bool, seen *found) error {
 	runners := 0
 	for _, m := range f.Machines {
 		runners += len(m.Runners)
 	}
 	if asJSON {
-		return cliutil.WriteJSON(stdout, struct {
+		type list struct {
 			OK        bool   `json:"ok"`
 			Machines  int    `json:"machines"`
 			Runners   int    `json:"runners"`
 			HoldLabel string `json:"hold_label"`
 			MaxHeld   int    `json:"max_held"`
 			LeadS     int    `json:"lead_s"`
-			// Only with --online: the listed machines that are held now.
-			Held []string `json:"held,omitempty"`
-		}{true, len(f.Machines), runners, f.HoldLabel, f.MaxHeld, f.LeadS, held})
+		}
+		own := list{true, len(f.Machines), runners, f.HoldLabel, f.MaxHeld, f.LeadS}
+		if seen == nil {
+			return cliutil.WriteJSON(stdout, own)
+		}
+		return cliutil.WriteJSON(stdout, struct {
+			list
+			Held     []string `json:"held"`
+			Asked    []string `json:"open_holds"`
+			Deciding bool     `json:"deciding"`
+		}{own, seen.held, seen.asked, seen.deciding})
 	}
 	_, err := fmt.Fprintf(stdout, "The list is valid: %d machines, %d runners, hold label %s, at most %d held at once.\n",
 		len(f.Machines), runners, f.HoldLabel, f.MaxHeld)
-	if err == nil && online {
-		_, err = fmt.Fprintf(stdout, "It fits what GitHub, Azure and the server say. %s\n", heldNow(held))
+	if err != nil || seen == nil {
+		return err
+	}
+	_, err = fmt.Fprintf(stdout, "It fits what GitHub, Azure and the server say. Held now: %s. Holds open for: %s.\n", names(seen.held), names(seen.asked))
+	if err == nil && !seen.deciding {
+		_, err = fmt.Fprintln(stdout, "The dashboard has decided nothing in the last 15 minutes: the keeper would move no shutdown time and send nothing to the outside alarm.")
 	}
 	return err
 }
