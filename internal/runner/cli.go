@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -19,6 +20,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/agent/provision"
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/cliutil"
+	"github.com/agent-grid/agentsmith/internal/runnername"
 )
 
 func Main(args []string) error {
@@ -77,8 +79,8 @@ func Main(args []string) error {
 	case "add":
 		flags := quietFlags("runner add")
 		repo := flags.String("repo", "", "GitHub repository owner/repo")
-		labels := flags.String("labels", "", "one role label (e.g. size-s or size-m; defaults to ci) plus any as-<slug> rule labels, comma-separated (GitHub's self-hosted, OS and arch labels are always kept)")
-		noDefault := flags.Bool("no-default-labels", false, "no longer supported: new runners keep GitHub's default labels")
+		labels := flags.String("labels", "", "one role label (e.g. size-s or size-m; defaults to ci) plus any as-<slug> rule labels, comma-separated; GitHub's self-hosted, OS and arch labels are added unless --no-default-labels is given")
+		noDefault := flags.Bool("no-default-labels", false, "register without GitHub's self-hosted, OS and arch labels: the runner has only the labels in --labels, which must name its role")
 		count := flags.Int("count", 1, "runners to create (1-8)")
 		stdin := flags.String("token", "", "\"-\" reads the registration token from stdin")
 		tokenFile := flags.String("token-file", "", "read the registration token from this file")
@@ -114,7 +116,7 @@ func Main(args []string) error {
 		if *asJSON {
 			out = os.Stderr
 		}
-		added, err := Add(ctx, home, spec, nil, token, *checksum, out)
+		added, err := addLocal(ctx, home, spec, nil, token, *checksum, out)
 		if *asJSON && (err == nil || len(added) > 0) {
 			if added == nil {
 				added = []api.AddedRunner{}
@@ -324,15 +326,16 @@ func printTable(out io.Writer, local []Local, orders []string) {
 		byOrder[name] = true
 	}
 	table := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(table, "NAME\tSCOPE\tKIND\tSTATE\tROOT")
+	fmt.Fprintln(table, "NAME\tSCOPE\tKIND\tSTATE\tLABELS\tROOT")
 	for _, r := range local {
 		name := r.Name
 		if name == "" {
 			name = "(unnamed runner)"
 		}
-		kind, state := "observed", localState(r)
+		// Only a runner that AgentSmith registered has labels known here.
+		kind, state, labels := "observed", localState(r), []string{"-"}
 		if r.Managed {
-			kind = "managed"
+			kind, labels = "managed", registeredLabels(r)
 			if byOrder[r.Name] {
 				kind = "managed (order)"
 			}
@@ -342,7 +345,7 @@ func printTable(out io.Writer, local []Local, orders []string) {
 			root = "(unknown root)"
 			kind = "observed (flagged)"
 		}
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\n", printable(name), printable(r.Scope), kind, state, printable(root))
+		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", printable(name), printable(r.Scope), kind, state, printable(strings.Join(labels, ",")), printable(root))
 	}
 	_ = table.Flush()
 }
@@ -354,4 +357,14 @@ func printable(s string) string {
 		}
 		return r
 	}, s)
+}
+
+// registeredLabels are all labels a managed runner was registered with:
+// GitHub's defaults for this machine, unless it was added without them, and
+// the ones it was given.
+func registeredLabels(r Local) []string {
+	if r.NoDefaultLabels {
+		return r.Labels
+	}
+	return append(runnername.GitHubLabels(runtime.GOOS, runtime.GOARCH), r.Labels...)
 }

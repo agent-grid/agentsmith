@@ -149,7 +149,7 @@ func snapshot(home string, cfg config.Config, processes []Process, inspectObserv
 			local.Root = root
 			local.Managed, local.Name, local.Scope = true, managed.Name, managed.Repo
 			local.IdentitySource = api.RunnerIdentityConfig
-			local.Labels, local.Version = managed.Labels, managed.Version
+			local.Labels, local.NoDefaultLabels, local.Version = managed.Labels, managed.NoDefaultLabels, managed.Version
 			local.Removing = managed.State == config.Removing
 		}
 	}

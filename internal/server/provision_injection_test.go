@@ -81,7 +81,7 @@ func TestAgentPlatformNeverReachesRunsOnOrYAML(t *testing.T) {
 	h := testHost("build-1")
 	h.OS, h.Arch = evil, "amd64; id"
 	hb := api.Heartbeat{SentAt: e.now(), Host: h, RunnersOK: true,
-		Runners: []api.RunnerState{{RootHash: "aaaaaaaaaaa1", Name: "r1", Scope: "acme/web", Managed: true, Listener: true}}}
+		Runners: []api.RunnerState{{RootHash: "aaaaaaaaaaa1", Name: "r1", Scope: "acme/web", Managed: true, Listener: true, Labels: []string{"ci"}}}}
 	if code, out := e.heartbeat(er.AgentToken, hb); code != http.StatusOK {
 		t.Fatalf("heartbeat: %d %s", code, out)
 	}

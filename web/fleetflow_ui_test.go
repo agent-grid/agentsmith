@@ -295,25 +295,24 @@ console.log([s.includes("Make it run"), s.includes("Add runners on more machines
 }
 
 // The role label, checked in the form as the server and agent check it:
-// release-lane words per '-'-separated part, so design-ci passes; and the
-// capability line always carries a role.
+// release-lane words per '-'-separated part, so design-ci passes; and stop-hold is the
+// hold's own label.
 func TestRoleRule(t *testing.T) {
 	t.Parallel()
 	got := runJS(t, `const f = await import("./js/fleetflow.js");
 const out = ["", "ci", "overflow-ci", "design-ci", "Overflow", "ci.fast", "x", "release", "ios-release", "prerelease", "sign", "signing",
-  "codesign", "deploy", "publish-npm", "prod-ci", "production", "ship-it", "upload", "promote", "notarize", "linux", "arm64", "self-hosted", "as-gpu", "agentsmith"]
+  "codesign", "deploy", "publish-npm", "prod-ci", "production", "ship-it", "upload", "promote", "notarize", "linux", "arm64", "self-hosted", "as-gpu", "agentsmith", "stop-hold"]
   .map(l => l + "=" + (f.roleError(l) ? "refused" : "ok"));
-out.push(f.capabilityLine("linux", "arm64", "overflow-ci"), f.capabilityLine("darwin", "amd64"));
-out.push(f.roleError("as-gpu"));
+out.push(f.roleError("as-gpu"), f.roleError("stop-hold"));
 console.log(out.join("\n"));
 process.exit(0);`)
 	want := strings.Join([]string{
 		"=ok", "ci=ok", "overflow-ci=ok", "design-ci=ok", "Overflow=refused", "ci.fast=refused", "x=refused", "release=refused", "ios-release=refused",
 		"prerelease=refused", "sign=refused", "signing=refused", "codesign=refused", "deploy=refused", "publish-npm=refused", "prod-ci=refused",
 		"production=refused", "ship-it=refused", "upload=refused", "promote=refused", "notarize=refused", "linux=refused", "arm64=refused",
-		"self-hosted=refused", "as-gpu=refused", "agentsmith=refused",
-		"[self-hosted, Linux, ARM64, overflow-ci]", "[self-hosted, macOS, X64, ci]",
+		"self-hosted=refused", "as-gpu=refused", "agentsmith=refused", "stop-hold=refused",
 		"Labels starting with as- and the label agentsmith are set by AgentSmith itself; pick a role label such as size-s.",
+		`"stop-hold" is what a runner gets while its machine is held before a stop; pick a role label such as size-s.`,
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
@@ -334,12 +333,76 @@ func TestMakeItRunUsesTheRoleLine(t *testing.T) {
 const f = await import("./js/fleetflow.js");
 const st = { repo: "acme/web", runs_on: ["[self-hosted, Linux, ARM64, overflow-ci]"], machines: [] };
 const tw = { path: ".github/workflows/agentsmith-hello.yml", exists: false, run_url: "https://github.com/acme/web",
-  yaml: "name: agentsmith hello\non: workflow_dispatch\njobs:\n  hello:\n    runs-on: [self-hosted, ci]\n    steps:\n      - run: uname -a\n" };
+  runs_on: ["[self-hosted, Linux, X64, ci]", "[self-hosted, Linux, ARM64, overflow-ci]"],
+  yaml: "name: agentsmith hello\non: workflow_dispatch\njobs:\n  hello:\n    runs-on: [self-hosted, Linux, X64, ci]\n    steps:\n      - run: uname -a\n" };
 const s = f.makeItRunSection(st, tw).textContent.replace(/\s+/g, " ");
-console.log([s.includes("runs-on: [self-hosted, Linux, ARM64, overflow-ci] steps"), s.includes("[self-hosted, ci]"),
+console.log([s.includes("runs-on: [self-hosted, Linux, ARM64, overflow-ci] steps"), s.includes("X64"),
   s.includes("Workflows that still ask for agentsmith"), s.includes("won't reach these new runners")].join(" "));
 process.exit(0);`)
 	if got != "true false true true" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// Only a line that one of the repo's runners takes is suggested: theirs, not the
+// request's when none has its labels any more, and none at all when there is none.
+func TestMakeItRunSuggestsRealLines(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	dom := filepath.Join(dir, "dom.mjs")
+	if err := os.WriteFile(dom, []byte(`globalThis.GH_STATE = "connected";`+"\n"+fakeDOM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := runJS(t, `await import("`+filepath.ToSlash(dom)+`");
+const f = await import("./js/fleetflow.js");
+const LINUX = "[self-hosted, Linux, X64, ci]", MAC = "[self-hosted, macOS, ARM64, ci]", BARE = "[size-s]";
+const linux = { os: "linux", arch: "amd64", runners: 1 }, mac = { os: "darwin", arch: "arm64", runners: 1 };
+const st = { repo: "acme/web", runs_on: [LINUX], machines: [{ state: "online", os: "linux", arch: "amd64" }] };
+const show = (st, lines, pools, labels = ["ubuntu-latest"]) => {
+  const s = f.makeItRunSection(st, { path: "x.yml", run_url: "https://github.com/acme/web", runs_on: lines, pools,
+    yaml: lines.length ? "    runs-on: " + lines[0] + "\n" : "", busiest: { workflow: "CI", job: "test", labels } });
+  if (!s) return "none";
+  const t = s.textContent.replace(/\s+/g, " ");
+  return [...new Set(t.match(/\+? ?runs-on: \[[^\]]*\]/g).map(x => x.trim()).filter(x => !x.includes("agentsmith")))].join(" ") + (t.includes("asking for a subset") ? " subset" : "") + (t.includes("more than one OS") ? " more" : "") + (t.includes("wrong OS") ? " wrong-os" : "");
+};
+console.log([
+  show(null, [BARE], [linux]),
+  show(st, [BARE], [linux]),
+  show(st, [BARE], [linux, mac]),
+  show(st, [BARE, LINUX], [linux]),
+  show(null, [BARE, LINUX], [linux]),
+  show(null, [LINUX, MAC], [linux, mac]),
+  show(null, [BARE], [mac]),
+  show(st, [], [linux]),
+  show(null, [], []),
+  show(null, ["[x; id]"], [linux]),
+  String(f.makeItRunSection(st, null)),
+].join("\n"));
+process.exit(0);`)
+	want := strings.Join([]string{
+		"runs-on: [size-s] + runs-on: [size-s]", // the only runner has none of GitHub's labels
+		"runs-on: [size-s] + runs-on: [size-s]", // registered again without them since the request
+		"runs-on: [size-s]",                     // on machines of two systems: not as a swap for a Linux job
+		"runs-on: [self-hosted, Linux, X64, ci] + runs-on: [self-hosted, Linux, X64, ci] subset",
+		"runs-on: [size-s] runs-on: [self-hosted, Linux, X64, ci] + runs-on: [self-hosted, Linux, X64, ci] subset",
+		"runs-on: [self-hosted, Linux, X64, ci] runs-on: [self-hosted, macOS, ARM64, ci] + runs-on: [self-hosted, Linux, X64, ci] subset more",
+		"runs-on: [size-s] wrong-os",
+		"none", "none", "none",
+		"null", // not known which runners there are
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// The whole way over the mock: the repo's only runner has none of GitHub's
+// default labels.
+func TestMakeItRunOwnLabels(t *testing.T) {
+	t.Parallel()
+	got := runFleetDialog(t, "fleetbare", `await waitFor(() => text(d).includes("Make it run"), "the result");
+const s = text(d);
+console.log([s.includes("runs-on: [size-s]"), s.includes("self-hosted, ci"), s.includes("[self-hosted, Linux")].join(" "));`)
+	if got != "true false false" {
 		t.Fatalf("got %q", got)
 	}
 }

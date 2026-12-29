@@ -109,6 +109,7 @@
 // classify() is the mock server's stand-in for internal/routing.Classify
 // and Explain, capabilities() for internal/routing.Capabilities; the dashboard itself never matches labels.
 import { suggestedSize, releaseLane } from './labels.js';
+import { linesFor } from './mock_fleet.js';
 import { fullestDisk } from './pressure.js';
 
 export const WAITING_MODE = 'waiting';
@@ -1287,13 +1288,16 @@ export function waitingRepoRunners(repo, base, now) {
 
 export function waitingTestWorkflow(repo, base) {
   const pools = new Map();
-  for (const r of RUNNERS.filter(x => x.scope.toLowerCase() === repo.toLowerCase())) {
+  const own = RUNNERS.filter(x => x.scope.toLowerCase() === repo.toLowerCase());
+  const runsOn = linesFor(own);
+  for (const r of own) {
     const h = MACHINES[r.machine].host, k = `${h.os}/${h.arch}`;
     pools.set(k, { os: h.os, arch: h.arch, runners: ((pools.get(k) || {}).runners || 0) + 1 });
   }
   const [workflow, job, labels] = FX.ROUTING(repo)[0];
   const busiest = { workflow, job, labels };
-  return { ...base, busiest: { ...busiest, url: `https://github.com/${repo}/actions/runs/1` }, pools: [...pools.values()] };
+  return { ...base, busiest: { ...busiest, url: `https://github.com/${repo}/actions/runs/1` }, pools: [...pools.values()], runs_on: runsOn,
+    yaml: runsOn.length ? `name: agentsmith hello\non: workflow_dispatch\njobs:\n  hello:\n    runs-on: ${runsOn[0]}\n    steps:\n      - run: uname -a && echo "runner: $RUNNER_NAME"\n` : '' };
 }
 
 // GET /api/ui/repos/{o}/{r}/routing for this fixture: the same machines and

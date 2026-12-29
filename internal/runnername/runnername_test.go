@@ -81,7 +81,7 @@ func TestRoleLabel(t *testing.T) {
 		// defaults
 		"self-hosted", "linux", "macos", "windows", "x64", "arm64", "arm",
 		// set by AgentSmith itself
-		"as-gpu", "agentsmith",
+		"as-gpu", "agentsmith", "stop-hold",
 	} {
 		if RoleLabel(bad) == nil {
 			t.Errorf("%q accepted", bad)
