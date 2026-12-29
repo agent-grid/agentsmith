@@ -16,6 +16,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/cliutil"
+	"github.com/agent-grid/agentsmith/internal/keeper"
 	"github.com/agent-grid/agentsmith/internal/mcpbridge"
 	"github.com/agent-grid/agentsmith/internal/runner"
 	"github.com/agent-grid/agentsmith/internal/server"
@@ -33,6 +34,7 @@ Usage:
   agentsmith server api-token create --name NAME [--scope read|operate] [--tools TOOL,...] [--expires DAYS] | list | revoke ID
   agentsmith server mcp-operate on|off
   agentsmith server drain <machine> --until reboot|undrain [--wait] [--timeout 30m] | undrain <machine>
+  agentsmith keeper run [--watch-only] | check [--online] [--json]   # holds the runners of listed machines before a stop
   agentsmith join <server-url> [-] [--token-file F] [--json] [--re-enroll]   # token: stdin, file or AGENTSMITH_JOIN_TOKEN
   agentsmith join --check <server-url> [--allow-http]
   agentsmith mcp <dashboard-url> [--token-file F] [--allow-http]   # stdio bridge for an AI agent (read only)
@@ -47,7 +49,7 @@ Usage:
   agentsmith version
 
 Exit codes: 0 ok, 1 error, 2 usage, 3 not configured, 4 server unreachable,
-5 auth refused, 6 doctor check failed. upgrade: 3 restored the old binary,
+5 auth refused, 6 a check of doctor or keeper failed. upgrade: 3 restored the old binary,
 4 not confirmed (SPEC §9.1). server drain --wait: 3 still draining,
 4 pending or stale, 5 idle, 6 gave up (SPEC §8). No command prompts; secrets go in on
 stdin or by file.
@@ -107,6 +109,8 @@ func run(argv []string, stdout, stderr io.Writer) int {
 		} else {
 			err = server.Main(args)
 		}
+	case "keeper":
+		err = keeper.Main(args, stdout, stderr)
 	case "join":
 		err = joinAgent(args)
 	case "mcp":

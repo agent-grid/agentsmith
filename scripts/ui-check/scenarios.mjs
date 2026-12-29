@@ -541,6 +541,17 @@ export const SCENARIOS = [
     await env.shot('settings');
   } },
 
+  // Jobs that GitHub gave up on, and a repository where it won't say (#910).
+  { name: 'overview-job-not-taken', views: VIEWS, async run(page, env) {
+    await page.goto('/?mock=nottaken#/overview');
+    await page.see('main', 'GitHub gave up on a job: no runner took it');
+    await page.see('main', "Can't tell when GitHub gives up on a job: the GitHub App needs Checks: read");
+    await page.see('main', '3 jobs not checked');
+    await page.check();
+    same(await page.run(() => ['41', '42'].map(id => document.querySelectorAll(`main a[href="#/jobs/${id}"]`).length)), [1, 1]);
+    await env.shot('warnings');
+  } },
+
   // A job's page, by a click on its row, and back to the list as it was.
   { name: 'job-details', views: VIEWS, async run(page, env) {
     const ROW = '[data-scope^="job:"]', FACTS = '.job-facts';

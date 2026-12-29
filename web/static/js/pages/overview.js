@@ -170,6 +170,7 @@ export function liveState(d) {
 
 const SCALER_WORDS = {
   job_lost: 'lost a job at a stop',
+  job_not_taken: 'GitHub gave up on a job: no runner took it',
   no_effect: 'start or stop had no effect',
   listeners_short: 'came on without a runner for every job',
   vm_gone: 'has no VM in Azure any more',
@@ -278,9 +279,10 @@ function attentionItems(d, machines, details, ls) {
         : a.code.startsWith('guard_') ? JSON.stringify([a.severity, (a.machines || []).map(x => x.id).sort(), a.since]) : undefined,
       kind: a.severity === 'critical' ? 'fail' : 'warn',
       what: [m ? osIcon(m.host && m.host.os) : null, a.machine ? h('strong', null, a.machine) : a.code.startsWith('guard_') ? 'Several machines' : null, a.machine || a.code.startsWith('guard_') ? ' ' : null, words || 'Start and stop needs a look'],
-      meta: a.since ? `${fmtDur(elapsed(a.since))} ago` : null,
+      meta: [a.repo, a.since && `${fmtDur(elapsed(a.since))} ago`].filter(Boolean).join(' · ') || null,
       info: a.text,
-      action: notice ? { label: 'Settings', href: '#/settings', small: true }
+      action: a.job_id ? { label: 'View job', href: ui.jobHref({ id: a.job_id }), small: true }
+        : notice ? { label: 'Settings', href: '#/settings', small: true }
         : a.machine_id ? viewMachine(a.machine_id) : null,
     });
   }
@@ -372,6 +374,10 @@ function attentionItems(d, machines, details, ls) {
       info: kit.tipFacts([['Error', g.last_error]]),
       action: { label: 'GitHub settings', href: CONNECT_HREF, small: true },
     });
+  }
+  if (g.configured && g.checks_refused) {
+    items.push({ kind: 'warn', key: 'github-checks', meta: g.checks_unread ? `${g.checks_unread} job${g.checks_unread > 1 ? 's' : ''} not checked` : null,
+      what: `Can't tell when GitHub gives up on a job: ${g.source === 'poll_token' ? "GitHub doesn't let the stored token read checks" : 'the GitHub App needs Checks: read'}` });
   }
   return items;
 }

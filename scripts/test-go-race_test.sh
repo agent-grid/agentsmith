@@ -22,12 +22,12 @@ cd "$tmp"
 mkdir -p internal/server/child scripts
 cp "$here/test-go-race.sh" "$here/server-race-shards.go" "$here/race-test-timings.go" scripts/
 # The fixture has allowances and weights of its own, so correcting the real ones
-# never moves a test here. The twelve big tests fill one process each, in lane
-# order, and Example then goes to the lightest, the sixth lane's second. A new
+# never moves a test here. The sixteen big tests fill one process each, in lane
+# order, and Example then goes to the lightest, the eighth lane's second. A new
 # fixture weight or allowance must keep these totals well apart: a few seconds
 # can be enough to move a test.
-sed -i.bak 's/^var allowancesMS = .*/var allowancesMS = []int{10_000, 20_000, 30_000, 40_000, 50_000, 60_000}/' scripts/server-race-shards.go
-grep -q '{10_000, 20_000, 30_000, 40_000, 50_000, 60_000}' scripts/server-race-shards.go
+sed -i.bak 's/^var allowancesMS = .*/var allowancesMS = []int{10_000, 20_000, 30_000, 40_000, 50_000, 60_000, 70_000, 80_000}/' scripts/server-race-shards.go
+grep -q '{10_000, 20_000, 30_000, 40_000, 50_000, 60_000, 70_000, 80_000}' scripts/server-race-shards.go
 # Tests without a weight go by their hash alone here. The planner's own tests
 # check what they count for.
 sed -i.bak 's/^const unmeasuredMS = .*/const unmeasuredMS = 0/' scripts/server-race-shards.go
@@ -35,7 +35,8 @@ grep -q '^const unmeasuredMS = 0$' scripts/server-race-shards.go
 cat >scripts/server-race-weights.json <<'EOF'
 {"weights_ms":{"TestListed":900000,"FuzzNew":800000,"TestSecond":700000,"TestHeavy":600000,
 "TestThird":500000,"TestThirdToo":400000,"TestFourth":300000,"TestFourthToo":200000,
-"TestFifth":150000,"TestFifthToo":100000,"TestSixth":80000,"TestSixthToo":60000,"Example":5000}}
+"TestFifth":150000,"TestFifthToo":100000,"TestSixth":80000,"TestSixthToo":60000,
+"TestSeventh":40000,"TestSeventhToo":30000,"TestEighth":15000,"TestEighthToo":10000,"Example":5000}}
 EOF
 # Use the real module path, so excluding our packages from race instrumentation
 # also excludes the fixture and fails the planted-race check below.
@@ -57,6 +58,10 @@ func TestFifth(t *testing.T) {}
 func TestFifthToo(t *testing.T) {}
 func TestSixth(t *testing.T) {}
 func TestSixthToo(t *testing.T) {}
+func TestSeventh(t *testing.T) {}
+func TestSeventhToo(t *testing.T) {}
+func TestEighth(t *testing.T) {}
+func TestEighthToo(t *testing.T) {}
 func TestListedNew(t *testing.T) {}
 func TestUnlisted(t *testing.T) {}
 func FuzzNew(f *testing.F) { f.Add(1); f.Fuzz(func(t *testing.T, i int) {}) }
@@ -79,7 +84,7 @@ package server
 
 import "testing"
 
-func TestRaceBuildTag(t *testing.T) {}
+func TestTaggedRace(t *testing.T) {}
 EOF
 cat >internal/server/child/child_test.go <<'EOF'
 //go:build race
@@ -103,19 +108,21 @@ check() {
 check_coverage() {
 	# Compare the sorted multiset of executed parent names with the Go suite
 	# listing. A missing or duplicated test fails the same comparison.
-	cat executed-first executed-rest executed-third executed-fourth executed-fifth executed-sixth | sort >executed
+	cat executed-first executed-rest executed-third executed-fourth executed-fifth executed-sixth executed-seventh executed-eighth | sort >executed
 	go test -race -list '^(Test|Fuzz|Example)' ./internal/server >listed
 	awk '$0 != "TestMain" && /^(Test|Fuzz|Example)[[:alnum:]_]*$/' listed | sort >discovered
 	diff -u discovered executed
 }
 # These assignments are independent expectations for known weights and hashes.
 # TestMain runs once in each of a lane's two processes.
-check first TestMain TestMain TestRaceBuildTag TestListed TestListed/child FuzzNew FuzzNew/seed#0
-check rest TestMain TestMain TestExternal TestUnlisted TestSecond TestHeavy
+check first TestMain TestMain TestTaggedRace TestListed TestListed/child FuzzNew FuzzNew/seed#0
+check rest TestMain TestMain TestSecond TestHeavy
 check third TestMain TestMain TestThird TestThirdToo
-check fourth TestMain TestMain TestFourth TestFourthToo
+check fourth TestMain TestMain TestListedNew TestUnlisted TestFourth TestFourthToo
 check fifth TestMain TestMain TestFifth TestFifthToo
-check sixth TestMain TestMain TestListedNew TestSixth TestSixthToo Example
+check sixth TestMain TestMain TestExternal TestSixth TestSixthToo
+check seventh TestMain TestMain TestSeventh TestSeventhToo
+check eighth TestMain TestMain TestEighth TestEighthToo Example
 check_coverage
 check other TestChild
 
@@ -126,12 +133,14 @@ import "testing"
 
 func TestAdded(t *testing.T) {}
 EOF
-check first TestMain TestMain TestRaceBuildTag TestListed TestListed/child FuzzNew FuzzNew/seed#0
-check rest TestMain TestMain TestExternal TestUnlisted TestSecond TestHeavy
-check third TestMain TestMain TestThird TestThirdToo
-check fourth TestMain TestMain TestFourth TestFourthToo
-check fifth TestMain TestMain TestAdded TestFifth TestFifthToo
-check sixth TestMain TestMain TestListedNew TestSixth TestSixthToo Example
+check first TestMain TestMain TestTaggedRace TestListed TestListed/child FuzzNew FuzzNew/seed#0
+check rest TestMain TestMain TestSecond TestHeavy
+check third TestMain TestMain TestAdded TestThird TestThirdToo
+check fourth TestMain TestMain TestListedNew TestUnlisted TestFourth TestFourthToo
+check fifth TestMain TestMain TestFifth TestFifthToo
+check sixth TestMain TestMain TestExternal TestSixth TestSixthToo
+check seventh TestMain TestMain TestSeventh TestSeventhToo
+check eighth TestMain TestMain TestEighth TestEighthToo Example
 check_coverage
 
 fail() {
@@ -161,11 +170,11 @@ for run in 1 2 3; do
 	cp timing-1.json timing-2.json "$run/server-race-first-timings-1/"
 done
 python3 "$here/regenerate-server-race-weights.py" regenerated.json 1 2 3
-[ "$(grep -cE '"(TestListed|TestRaceBuildTag|FuzzNew)": [0-9]' regenerated.json)" = 3 ] ||
+[ "$(grep -cE '"(TestListed|TestTaggedRace|FuzzNew)": [0-9]' regenerated.json)" = 3 ] ||
 	fail "the weights script missed a test"
 
-# TestFailureNext routes to the first lane's first process, next to the
-# passing TestListed, and TestFailureToo to its second.
+# TestFailureEarly routes to the first lane's first process, next to the
+# passing TestListed, and TestFailureOther to its second.
 plant() { # plant NAME BODY
 	cat >"internal/server/$1_test.go" <<EOF
 package server
@@ -184,8 +193,8 @@ for failing in 1 2 '1 2'; do
 	want1=pass want2=pass
 	for process in $failing; do
 		case $process in
-		1) want1=fail; plant TestFailureNext 't.Fatal("intentional failure 1")' ;;
-		2) want2=fail; plant TestFailureToo 't.Fatal("intentional failure 2")' ;;
+		1) want1=fail; plant TestFailureEarly 't.Fatal("intentional failure 1")' ;;
+		2) want2=fail; plant TestFailureOther 't.Fatal("intentional failure 2")' ;;
 		esac
 	done
 	if timed first failed; then
@@ -211,8 +220,8 @@ done
 # A test binary that is killed ends no test. The log still shows what the test
 # it was running had said, and nothing of the tests that passed.
 for process in 1 2; do
-	name=TestFailureNext
-	[ "$process" = 1 ] || name=TestFailureToo
+	name=TestFailureEarly
+	[ "$process" = 1 ] || name=TestFailureOther
 	plant "$name" "t.Log(\"last words $process\"); syscall.Kill(os.Getpid(), syscall.SIGKILL); time.Sleep(time.Minute)"
 	if timed first died; then
 		fail "a killed test binary in process $process was concealed"
@@ -244,20 +253,20 @@ mkdir pids
 note='os.WriteFile("'$tmp'/pids/" + t.Name(), []byte(fmt.Sprint(os.Getpid())), 0o600)'
 # Go itself exits with 2 on SIGABRT.
 for signal in SIGKILL SIGABRT; do
-	plant TestFailureToo "$note; syscall.Kill(os.Getppid(), syscall.$signal); time.Sleep(time.Minute)"
+	plant TestFailureOther "$note; syscall.Kill(os.Getppid(), syscall.$signal); time.Sleep(time.Minute)"
 	if timed first killed; then
 		fail "a go test ended by $signal was concealed"
 	fi
 	grep -q 'could not generate server race timing report' killed-log
-	[ -s pids/TestFailureToo ]
+	[ -s pids/TestFailureOther ]
 	gone
 done
-plant TestFailureNext "$note; time.Sleep(time.Minute)"
-plant TestFailureToo "$note; time.Sleep(time.Minute)"
+plant TestFailureEarly "$note; time.Sleep(time.Minute)"
+plant TestFailureOther "$note; time.Sleep(time.Minute)"
 GOFLAGS=-count=1 sh scripts/test-go-race.sh first >stopped-log 2>&1 &
 script=$!
 tries=0
-until [ -s pids/TestFailureNext ] && [ -s pids/TestFailureToo ]; do
+until [ -s pids/TestFailureEarly ] && [ -s pids/TestFailureOther ]; do
 	tries=$((tries + 1))
 	[ "$tries" -lt 600 ] || fail "the lane's two processes did not run at the same time"
 	sleep 0.1
@@ -271,7 +280,7 @@ gone
 rm internal/server/TestFailure*_test.go
 
 # The lanes must still report a data race in our own packages, in the first
-# process (TestPlantedRace, in the sixth lane) as in the second (TestPlantedToo,
+# process (TestPlantedRace, in the eighth lane) as in the second (TestPlantedToo,
 # in the lane "rest"). Only the third-party SQLite packages may be left out of race instrumentation.
 for planted in server:TestPlantedRace server:TestPlantedToo server/child:TestPlantedRace; do
 	package=${planted%:*} name=${planted#*:}
@@ -291,11 +300,11 @@ func $name(t *testing.T) {
 EOF
 done
 raced=
-for lane in first rest third fourth fifth sixth; do
+for lane in first rest third fourth fifth sixth seventh eighth; do
 	timed "$lane" "raced-$lane" || raced="$raced $lane"
 done
-[ "$raced" = " rest sixth" ] || fail "planted data races failed the wrong lanes:$raced"
-[ "$(outcome raced-rest-2.json) $(outcome raced-sixth-1.json)" = "fail fail" ] ||
+[ "$raced" = " rest eighth" ] || fail "planted data races failed the wrong lanes:$raced"
+[ "$(outcome raced-rest-2.json) $(outcome raced-eighth-1.json)" = "fail fail" ] ||
 	fail "planted data races failed the wrong processes"
 [ "$(cat raced-*-log | grep -c 'WARNING: DATA RACE')" = 2 ] ||
 	fail "the server race lanes did not report each planted data race exactly once"
@@ -321,23 +330,23 @@ chmod +x stub/go
 # check_arguments DAILY SCOPE TIMINGS JSON: JSON is what a server lane adds.
 check_arguments() {
 	: >"$tmp/arguments"
-	for lane in other first rest third fourth fifth sixth compile; do
+	for lane in other first rest third fourth fifth sixth seventh eighth compile; do
 		PATH="$tmp/stub:$PATH" STUB_LOG="$tmp/arguments" GOFLAGS='' AGENTSMITH_RACE_SQLITE=$1 \
 			AGENTSMITH_RACE_TIMINGS=$3 sh scripts/test-go-race.sh "$lane"
 	done
 	{
 		echo "test -race $2 -timeout 25m x/web store"
-		for lane in first rest third fourth fifth sixth; do
+		for lane in first rest third fourth fifth sixth seventh eighth; do
 			echo "test -race $2 -list ^(Test|Fuzz|Example) ./internal/server"
 			echo "test $4-race $2 -timeout 25m -run ^(TestX)\$ ./internal/server"
 			echo "test $4-race $2 -timeout 25m -run ^(TestY)\$ ./internal/server"
 		done
 		echo "test -race $2 -count=1 -exec true ./..."
-		# Each of the twelve summaries gets the weights, except in the daily run.
+		# Each of the sixteen summaries gets the weights, except in the daily run.
 		if [ -n "$4" ]; then
 			weights=server-race-weights.json
 			[ "$1" = false ] || weights=
-			for process in 1 2 3 4 5 6 7 8 9 10 11 12; do
+			for process in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
 				echo "timings $weights"
 			done
 		fi
@@ -374,6 +383,19 @@ for processes in 1 3; do
 		fail "a lane with the wrong number of test filters ran tests"
 	fi
 done
+
+# A planner that succeeds but prints nothing gives no filter, not one empty one.
+mkdir empty-planner
+printf '#!/bin/sh\n[ "$1" = run ] || exec "%s" "$@"\n' "$(command -v go)" >empty-planner/go
+chmod +x empty-planner/go
+if PATH="$tmp/empty-planner:$PATH" sh scripts/test-go-race.sh first >filters-log 2>&1; then
+	fail "a lane ran without any test filter"
+fi
+grep -q "the planner gave 0 test filters for the 2 processes of lane first" filters-log ||
+	fail "an empty list of test filters was not counted as none"
+if grep -q '^Server race tests' filters-log; then
+	fail "a lane without test filters ran tests"
+fi
 
 # Abrupt failures may print diagnostics without a terminal test event.
 cat > abrupt-events.json <<'EOF'
@@ -432,7 +454,7 @@ echo '{"weights_ms":{"TestMeasured":1}}' >notice-weights.json
 cat >notice-events.json <<'EOF'
 {"Action":"pass","Package":"example.com/server","Test":"TestSlowNew/case","Elapsed":46}
 {"Action":"pass","Package":"example.com/server","Test":"TestSlowNew","Elapsed":46}
-{"Action":"pass","Package":"example.com/server","Test":"TestSlowToo","Elapsed":3.6}
+{"Action":"pass","Package":"example.com/server","Test":"TestSlowToo","Elapsed":3.01}
 {"Action":"pass","Package":"example.com/server","Test":"TestQuickNew","Elapsed":3}
 {"Action":"pass","Package":"example.com/server","Test":"TestMeasured","Elapsed":90}
 {"Action":"skip","Package":"example.com/server","Test":"TestSkippedNew","Elapsed":8}
@@ -440,7 +462,7 @@ cat >notice-events.json <<'EOF'
 EOF
 go run "$here/race-test-timings.go" "$tmp/notice.json" 0 notice-weights.json <notice-events.json >notice-log
 grep '^::' notice-log >notice
-grep -q '^::notice title=[^:]*::TestSlowNew (46.0 s), TestSlowToo (3.6 s)\. The race lanes count each as 3 s\. ' notice
+grep -q '^::notice title=[^:]*::TestSlowNew (46.00 s), TestSlowToo (3.01 s)\. The race lanes count each as 3 s (12 s for the first test that uses sharedPerf)\. ' notice
 [ "$(wc -l <notice)" -eq 1 ] || fail "want one notice"
 go run "$here/race-test-timings.go" "$tmp/notice.json" 0 <notice-events.json >notice-log
 if grep -q '^::' notice-log; then
@@ -449,7 +471,8 @@ fi
 # A weights file that can't be read costs the notice, not the report.
 rm "$tmp/notice.json"
 echo '{' >broken-weights.json
-for weights in broken-weights.json no-weights.json; do
+echo '{"weights":{}}' >other-weights.json
+for weights in broken-weights.json other-weights.json no-weights.json; do
 	go run "$here/race-test-timings.go" "$tmp/notice.json" 0 "$weights" <notice-events.json >notice-log 2>&1
 	grep -q 'could not look for tests without a weight' notice-log
 	grep -q 'TestSkippedNew: ' notice-log

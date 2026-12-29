@@ -207,6 +207,13 @@ type Job struct {
 	RunnerName  string     `json:"runner_name"`
 	RunnerGroup string     `json:"runner_group_name"`
 	Labels      []string   `json:"labels"`
+	Steps       []Step     `json:"steps"`
+}
+
+// Step is one step of a job, in the same answer as the job.
+type Step struct {
+	Name       string `json:"name"`
+	Conclusion string `json:"conclusion"`
 }
 type Runner struct {
 	ID     int64  `json:"id"`

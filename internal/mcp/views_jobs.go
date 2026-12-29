@@ -512,6 +512,8 @@ type AttentionItem struct {
 	// Ended: it is listed from old data that nobody is meant to renew, as GitHub
 	// was disconnected or no repository is watched any more.
 	Ended bool `json:"-"`
+	// Silent: it is only listed, as it is over for long or was dealt with.
+	Silent bool `json:"-"`
 }
 
 // Checked is one kind evaluated, with its data's freshness.
@@ -553,13 +555,17 @@ func (r *Attention) Cut() bool { return cutTail(&r.Items, &r.Truncated) }
 
 // Attention kinds and severities.
 const (
-	KindMachineOffline  = "machine_offline"
-	KindRunnerFailing   = "runner_failing"
-	KindQueueRising     = "queue_rising"
-	KindLoadHigh        = "load_high"
-	KindAgentBehind     = "agent_behind"
-	KindDiskFull        = "disk_full"
-	KindGitHubSyncStale = "github_sync_stale"
+	KindMachineOffline = "machine_offline"
+	KindRunnerFailing  = "runner_failing"
+	KindQueueRising    = "queue_rising"
+	// Release jobs (SPEC.md §3.11): one that waits with no busy runner for it, and
+	// one that failed before its first step, as when its machine refuses it.
+	KindReleaseJobWaiting = "release_job_waiting"
+	KindReleaseJobRefused = "release_job_refused"
+	KindLoadHigh          = "load_high"
+	KindAgentBehind       = "agent_behind"
+	KindDiskFull          = "disk_full"
+	KindGitHubSyncStale   = "github_sync_stale"
 	// KindQueueReadStale: the waiting and running jobs were read more than
 	// 90 seconds ago while GitHub is connected (SPEC.md §3.1 "Queue read"):
 	// nothing acts on them; or the fast read fails and stops are held for it,
@@ -610,7 +616,7 @@ const (
 )
 
 // AttentionKinds lists every kind, in the order Checked reports them.
-var AttentionKinds = []string{KindMachineOffline, KindRunnerFailing, KindQueueRising, KindLoadHigh, KindAgentBehind, KindDiskFull, KindGitHubSyncStale, KindQueueReadStale, KindRunUnread, KindQueueIncomplete, KindRepoExposed, KindMemoryPressure, KindJobsSlow, KindObservedRunnerExposed, KindGitHubTokenSource,
+var AttentionKinds = []string{KindMachineOffline, KindRunnerFailing, KindQueueRising, KindReleaseJobWaiting, KindReleaseJobRefused, KindLoadHigh, KindAgentBehind, KindDiskFull, KindGitHubSyncStale, KindQueueReadStale, KindRunUnread, KindQueueIncomplete, KindRepoExposed, KindMemoryPressure, KindJobsSlow, KindObservedRunnerExposed, KindGitHubTokenSource,
 	KindBurstUnknown, KindBurstPaused, KindBurstUnreachable, KindBurstCleanup, KindBurstClock, KindBurstBlind, KindScaler, KindCostLimit}
 
 // ---------------------------------------------------------------------------
@@ -806,7 +812,7 @@ var AttentionSchema = Obj(map[string]Schema{
 			"burst_pause":   Enum("burst_paused: why.", "failures", "quota", "credential", "delete_all"),
 			"burst_blocked": Arr(Str(""), "burst_unreachable and burst_blind: codes as in burst_status's blocked."),
 			"burst_trouble": Enum("burst_cleanup: what fails. sweep: the look for leftover disks and network parts; part_delete: one of those.", "vm_delete", "vm_list", "runner_delete", "runner_list", "sweep", "part_delete"),
-			"scaler_code":   Enum("scaler: what is wrong.", "job_lost", "no_effect", "listeners_short", "vm_gone", "start_slow", "stop_slow", "stop_late", "stop_check_slow", "labels_not_back", "limit_reached", "last_on_budget", "azure_sign_in", "certificate", "cant_read", "jobs_stale", "queue_not_read", "runners_stale", "starts_held", "hands_off", "hands_off_new", "hands_off_wait", "start_unresolved", "guard_ends", "guard_silent", "guard_unread", "guard_missing"),
+			"scaler_code":   Enum("scaler: what is wrong.", "job_lost", "job_not_taken", "no_effect", "listeners_short", "vm_gone", "start_slow", "stop_slow", "stop_late", "stop_check_slow", "labels_not_back", "limit_reached", "last_on_budget", "azure_sign_in", "certificate", "cant_read", "jobs_stale", "queue_not_read", "runners_stale", "starts_held", "hands_off", "hands_off_new", "hands_off_wait", "start_unresolved", "guard_ends", "guard_silent", "guard_unread", "guard_missing"),
 			"cost_usd":      Num("cost_limit: estimated compute cost today (UTC) of the machines under the limit, in US$."),
 			"limit_usd":     Num("cost_limit: the daily limit in US$."),
 			"list_age_s":    Int("burst_unreachable: how old the list of the cloud is that counted the VMs."),
