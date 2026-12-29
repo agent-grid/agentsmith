@@ -385,7 +385,7 @@ func (p *waitPicture) useList(scope string, list []runnerNow, at time.Time) {
 				continue
 			}
 			at := slices.IndexFunc(list, func(n runnerNow) bool {
-				return r.githubID != 0 && n.id == r.githubID && sameName(n.name, r.name) || r.githubID == 0 && strings.EqualFold(n.name, r.name)
+				return r.githubID != 0 && n.id == r.githubID || r.githubID == 0 && strings.EqualFold(n.name, r.name)
 			})
 			r.listed = at >= 0
 			// Two runners of an organization can share a name: one listed by its own

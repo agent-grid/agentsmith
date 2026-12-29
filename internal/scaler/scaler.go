@@ -568,10 +568,8 @@ func (d Decision) ended(id int64) bool {
 	return slices.ContainsFunc(d.Ended, func(e End) bool { return e.ID == id })
 }
 
-// stops: for its own sake. A stop that makes room depends on a job that may turn
-// out not to wait any more.
 func (d Decision) stops(machine string) bool {
-	return slices.ContainsFunc(d.Actions, func(a Action) bool { return a.Stop && a.Room == "" && a.Machine == machine })
+	return slices.ContainsFunc(d.Actions, func(a Action) bool { return a.Stop && a.Machine == machine })
 }
 
 func decide(in Input) Decision {

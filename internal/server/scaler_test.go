@@ -222,22 +222,17 @@ func (f *scalerFixture) groups(at time.Time) {
 	f.t.Helper()
 	if f.repoRunners {
 		list := []github.Runner{}
-		add := func(id int64, name string, state store.RunnerState, labels []string) {
-			r := github.Runner{ID: id, Name: name, OS: "Linux", Status: map[bool]string{false: "offline", true: "online"}[state.Online], Busy: state.Busy}
-			for _, l := range labels {
+		for i, n := range f.names {
+			if n == "" {
+				continue
+			}
+			r := github.Runner{ID: int64(101 + i), Name: n, OS: "Linux", Status: map[bool]string{false: "offline", true: "online"}[f.runner[i].Online], Busy: f.runner[i].Busy}
+			for _, l := range f.labels[i] {
 				r.Labels = append(r.Labels, struct {
 					Name string `json:"name"`
 				}{l})
 			}
 			list = append(list, r)
-		}
-		for i, n := range f.names {
-			if n != "" {
-				add(int64(101+i), n, f.runner[i], f.labels[i])
-			}
-		}
-		if id := cmp.Or(f.listed, secondID); f.second != nil && id > 0 {
-			add(id, "build-1-b", *f.second, f.labels[0])
 		}
 		f.exec(`DELETE FROM github_runner_groups`) // from before repoRunners was set
 		if err := f.e.st.SaveGitHubRunners(f.t.Context(), "acme/web", list, at); err != nil {

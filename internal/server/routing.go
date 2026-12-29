@@ -225,10 +225,7 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 				placed[scope+"\x00"+name] = true
 				agents[i].placed = g.ID
 				labels = g.Labels
-				// Under another id it may be this one, registered again (useList).
-				if renamed = ids[i].id != 0 && g.ID != ids[i].id; !renamed {
-					listed, online, busy = true, strings.EqualFold(g.Status, "online"), g.Busy
-				}
+				listed, online, busy = true, strings.EqualFold(g.Status, "online"), g.Busy
 			} else if scope != "" && !strings.Contains(scope, "/") {
 				// An org runner: GitHub's labels for its group membership.
 				g := match.member(ids[i])

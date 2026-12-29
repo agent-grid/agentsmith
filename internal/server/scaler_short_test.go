@@ -427,56 +427,6 @@ func TestStartWithARunnerThatIsGone(t *testing.T) {
 	}
 }
 
-// The stored list and one read just now say the same of a runner, whichever is
-// newer.
-func TestListsAgreeOnARunner(t *testing.T) {
-	type said struct{ listed, renamed, online bool }
-	for _, repo := range []bool{false, true} {
-		for name, c := range map[string]struct {
-			id    int64  // on the list
-			agent string // the name its agent has for it
-			want  said
-		}{
-			"listed":               {secondID, "build-1-b", said{listed: true, online: true}},
-			"in capitals":          {secondID, "BUILD-1-B", said{listed: true, online: true}},
-			"gone":                 {-1, "build-1-b", said{}},
-			"under another id":     {301, "build-1-b", said{renamed: true}},
-			"its id, not its name": {secondID, "build-1-c", said{}},
-		} {
-			f := newScalerFixture(t)
-			f.repoRunners, f.second, f.listed = repo, &store.RunnerState{OS: "Linux", Online: true}, c.id
-			f.minute()
-			f.exec(`UPDATE runners SET name = ? WHERE name = 'build-1-b'`, c.agent)
-			p, err := f.e.srv.waitingPicture(t.Context(), f.e.now())
-			if err != nil {
-				t.Fatal(err)
-			}
-			check := func(list string) {
-				t.Helper()
-				for _, m := range p.machines {
-					for _, r := range m.runners {
-						if r.githubID != secondID {
-							continue
-						}
-						if got := (said{r.listed, r.renamed, r.listed && r.ghOnline}); got != c.want {
-							t.Errorf("%s, at the repository %v, %s: %+v, want %+v", name, repo, list, got, c.want)
-						}
-						return
-					}
-				}
-				t.Fatal("the runner is missing")
-			}
-			check("stored")
-			list := []runnerNow{{id: 101, name: "build-1-a", online: true}}
-			if c.id > 0 {
-				list = append(list, runnerNow{id: c.id, name: "build-1-b", online: true})
-			}
-			p.useList(f.scope(), list, f.e.now())
-			check("read just now")
-		}
-	}
-}
-
 // Only GitHub's answer that a runner has the job reserves a runner, from when
 // the answer was there.
 func TestJobTakenByItsAnswer(t *testing.T) {

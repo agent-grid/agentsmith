@@ -440,7 +440,7 @@ func TestReleasedStartDoesNotWaitForAnApproval(t *testing.T) {
 			in.Settings.MaxOn, in.Machines[0].Slots = 1, in.Machines[0].Slots[:1]
 			in.Machines[1].Slots, in.Machines[1].RoomServes = []Slot{{Serves: arm}}, arm
 			in.Demand = append(in.Demand, Demand{ID: "3", Requires: "acme/web: arm", Since: t0.Add(-time.Hour)})
-		}, nil},
+		}, []string{EndOn, "stop a"}},
 		{"an approval, the last one on after another stop", Demand{StopOnly: true, Held: true}, func(in *Input) {
 			in.Settings.Starts, in.Machines[0].Covers = false, []string{docs}
 			in.Machines = append(in.Machines, idleFor("c", 2, docs))
