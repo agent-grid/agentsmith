@@ -26,7 +26,7 @@ const (
 	holdEvery    = time.Minute      // how often GitHub is read for them, while there is any
 	holdReadTime = 45 * time.Second // of such a read
 	holdWantFor  = 90 * time.Second // so long after a decision its machine is still to be held
-	holdLead     = time.Hour        // so long before Azure's own shutdown no hold is asked for
+	holdLead     = time.Hour        // the least that is left until Azure's own shutdown when a hold is asked for
 	holdSetLate  = 2 * time.Minute  // so long after it was asked for the labels should be off
 	holdPause    = 15 * time.Minute // so long after a hold the machine is left alone
 	holdShown    = 5 * time.Minute  // so long the dashboard says why a machine can't be held; it is tried again sooner
@@ -104,7 +104,7 @@ func (w *holdWatch) admitsOthers(v holdVerdict) bool {
 func (w *holdWatch) saw(r *holdRead, v holdVerdict) {
 	switch {
 	case v.on.Why != "":
-		if w.on = (time.Time{}); v.on.Why == holdLabelsOn || v.on.Why == holdNoLabel {
+		if w.on = (time.Time{}); v.labels {
 			w.on = r.began
 		}
 		w.restart(v.on)
@@ -223,6 +223,32 @@ func (s *Server) openHold(ctx context.Context, machine string) (stopHold, error)
 	defer c.mu.Unlock()
 	refused := now.Sub(c.refused[machine].at)
 	return stopHold{ask: !left && (refused < 0 || refused >= refusedPause)}, nil
+}
+
+// holdsPaused are the machines, other than the held ones, for which no hold can be
+// asked for now: it was refused or one ended a short time ago, or one is not closed
+// (openHold).
+func (s *Server) holdsPaused(ctx context.Context, now time.Time, held, open map[string]bool) (map[string]bool, error) {
+	ended, err := s.Store.EndedHolds(ctx, now.Add(-holdPause))
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	for id := range open {
+		out[id] = !held[id]
+	}
+	for id := range ended {
+		out[id] = !held[id]
+	}
+	c := &s.scaler.holds
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for id, r := range c.refused {
+		if age := now.Sub(r.at); age >= 0 && age < refusedPause {
+			out[id] = !held[id]
+		}
+	}
+	return out, nil
 }
 
 // wantHold is that the machine is due for a stop and has no hold.
@@ -520,7 +546,7 @@ func (s *Server) followHolds(ctx context.Context) error {
 		}
 		read = append(read, m)
 	}
-	if err := s.readForHolds(ctx, read, watchedRepos(settings), settings.Scaler.MaxHeld-openHolds(machines)); err != nil {
+	if err := s.readForHolds(ctx, read, watchedRepos(settings)); err != nil {
 		return err
 	}
 	c := &s.scaler.holds
@@ -595,10 +621,8 @@ func (s *Server) cantHold(machine string, why holdWhy) {
 }
 
 // readForHolds reads GitHub once for all machines, not more often than every
-// holdEvery, and acts on what it says of each. At most room holds are asked for.
-// Which ones is known only after the read: a machine that can't be held must not
-// keep the others waiting.
-func (s *Server) readForHolds(ctx context.Context, machines []heldMachine, watched map[string]bool, room int) error {
+// holdEvery, and acts on what it says of each.
+func (s *Server) readForHolds(ctx context.Context, machines []heldMachine, watched map[string]bool) error {
 	machines = slices.DeleteFunc(slices.Clone(machines), func(m heldMachine) bool { return m.Phase == store.HoldSent })
 	c := &s.scaler.holds
 	c.mu.Lock()
@@ -632,10 +656,7 @@ func (s *Server) readForHolds(ctx context.Context, machines []heldMachine, watch
 	for _, m := range machines {
 		switch {
 		case m.ID == 0:
-			var asked bool
-			if asked, err = s.askHold(ctx, m, r, watched, room > 0); asked {
-				room--
-			}
+			err = s.askHold(ctx, m, r, watched)
 		case m.Phase == store.HoldRelease:
 			err = s.closeHold(ctx, m, r)
 		default:
@@ -646,10 +667,13 @@ func (s *Server) readForHolds(ctx context.Context, machines []heldMachine, watch
 	return errors.Join(errs...)
 }
 
+// errCantHold: the settings don't allow the hold any more.
+var errCantHold = errors.New("the machine can't be held now")
+
 // askHold asks for the hold of a machine that is due for a stop, with the labels
-// that r shows, unless something speaks against the stop already or there is no
-// room for one more.
-func (s *Server) askHold(ctx context.Context, m heldMachine, r *holdRead, watched map[string]bool, room bool) (asked bool, err error) {
+// that r shows, unless something speaks against the stop already. The settings
+// can have changed during the read, and others may just have been held.
+func (s *Server) askHold(ctx context.Context, m heldMachine, r *holdRead, watched map[string]bool) error {
 	for i, l := range m.Roster {
 		if n, ok := r.runner(l); ok {
 			m.Roster[i].ID, m.Roster[i].Name, m.Roster[i].Labels = n.id, n.name, n.labels
@@ -659,28 +683,39 @@ func (s *Server) askHold(ctx context.Context, m heldMachine, r *holdRead, watche
 	why := v.end
 	why.set(v.on.Why, v.on.Detail)
 	why.set(v.block.Why, v.block.Detail)
-	if !room {
-		why.set(holdEnough, "")
-	}
 	if why.Why != "" {
 		s.cantHold(m.MachineID, why)
-		return false, nil
+		return nil
 	}
-	h, err := s.Store.AskHold(ctx, m.MachineID, m.Roster, s.Now())
+	h, err := s.Store.AskHold(ctx, m.MachineID, m.Roster, s.Now(), func(set api.ScalerSettings, open int) error {
+		switch {
+		case !stopsReally(set, m.MachineID):
+			why = holdWhy{holdSwitchedOff, ""}
+		case open >= set.MaxHeld:
+			why = holdWhy{holdEnough, ""}
+		default:
+			return nil
+		}
+		return errCantHold
+	})
+	if errors.Is(err, errCantHold) {
+		s.cantHold(m.MachineID, why)
+		return nil
+	}
 	c := &s.scaler.holds
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.want, m.MachineID)
 	if errors.Is(err, store.ErrHoldOpen) || errors.Is(err, store.ErrHandsOff) {
-		return false, nil // the next decision knows
+		return nil // the next decision knows
 	}
 	if err != nil {
-		return false, err
+		return err
 	}
 	delete(c.refused, m.MachineID)
 	c.watch[h.ID] = &holdWatch{began: h.PhaseAt, why: holdWhy{holdLabelsOn, ""}, gone: map[string]time.Time{}}
 	s.Log.Info("scaler hold asked for", "hold", h.ID, "machine_id", h.MachineID, "runners", len(h.Roster))
-	return true, nil
+	return nil
 }
 
 // watchHold adds a read to the wait of a hold, or ends the hold.

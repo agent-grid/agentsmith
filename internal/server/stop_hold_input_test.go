@@ -19,7 +19,7 @@ var stopHeld = []string{"Stop-Hold"} // GitHub compares labels without case
 // ask writes down that machine i is held, with the labels its runners have.
 func (l *liveFixture) ask(i int) (hold int64) {
 	l.t.Helper()
-	h, err := l.e.st.AskHold(l.t.Context(), l.id[i], l.roster(i), l.e.now())
+	h, err := l.e.st.AskHold(l.t.Context(), l.id[i], l.roster(i), l.e.now(), nil)
 	if err != nil {
 		l.t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestHeldMachineCountsWithItsOwnLabels(t *testing.T) {
 			hold := l.ask(0)
 			l.relabel(0, stopHeld)
 			held, p := l.input()
-			before.Machines[0].Leaving = true
+			before.Machines[0].Leaving, before.Machines[0].HoldOpen = true, true
 			for i := range before.Machines {
 				if got := differ(held.Machines[i], before.Machines[i]); len(got) > 0 {
 					t.Errorf("machine %d with its labels off: %s", i, got)
@@ -139,7 +139,7 @@ func TestHeldLabels(t *testing.T) {
 		{Scope: "acme", ID: 101, Name: "build-1-a", Labels: []string{"docs"}},
 		{Scope: "acme", ID: 102, Name: "build-1-b", Labels: []string{"gpu"}},
 		{Scope: "acme", ID: 103, Name: "build-1-c"},
-	}, l.e.now()); err != nil {
+	}, l.e.now(), nil); err != nil {
 		t.Fatal(err)
 	}
 	p := waitPicture{machines: []routeMachine{{row: store.MachineRow{ID: l.id[0]}, runners: []routeRunner{

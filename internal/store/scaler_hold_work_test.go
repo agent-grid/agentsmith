@@ -60,7 +60,7 @@ func TestStopRechecksHeldWork(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := openTokens(t)
-			h, err := s.AskHold(t.Context(), "m1", []scaler.Listener{{Scope: "Acme", ID: 1, Name: "build-1-a", Labels: []string{"size-s", "Linux"}}}, asked)
+			h, err := s.AskHold(t.Context(), "m1", []scaler.Listener{{Scope: "Acme", ID: 1, Name: "build-1-a", Labels: []string{"size-s", "Linux"}}}, asked, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -103,7 +103,7 @@ func TestStopNeedsTheLabelsFromBefore(t *testing.T) {
 	now := time.Unix(1_750_000_000, 0)
 	for name, labels := range map[string][]string{"not known": nil, "none": {}, "only the hold's own": {"stop-hold"}, "held already": {"size-s", "STOP-HOLD"}} {
 		s := openTokens(t)
-		h, err := s.AskHold(t.Context(), "m1", []scaler.Listener{{Scope: "acme", ID: 1, Name: "build-1-a", Labels: []string{"size-s"}}, {Scope: "acme", ID: 2, Name: "build-1-b", Labels: labels}}, now)
+		h, err := s.AskHold(t.Context(), "m1", []scaler.Listener{{Scope: "acme", ID: 1, Name: "build-1-a", Labels: []string{"size-s"}}, {Scope: "acme", ID: 2, Name: "build-1-b", Labels: labels}}, now, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -51,9 +51,6 @@ const (
 	// The jobs that only their labels rule out are too many for one stop.
 	refusedTooMuch = "too_much_to_read"
 	refusedNoHold  = "no_hold" // nobody holds new jobs back from the machine
-	// refusedHoldOpen: the hold before the last stop is not closed, so its job
-	// labels may still be missing.
-	refusedHoldOpen = "hold_open"
 )
 
 // refusedFellBack is the error of a start after which Azure turned the machine
@@ -65,7 +62,7 @@ const refusedTurnedOff = "turned_off"
 
 // refusedOnce are not about the machine or can be over at once: the next
 // decision tries again.
-var refusedOnce = []string{refusedJobGone, refusedGitHub, refusedInternal, refusedNoHold, scaler.Stale, scaler.QueueNotRead, scaler.NotIdle, scaler.WorkWaits, scaler.HandsOff}
+var refusedOnce = []string{refusedJobGone, refusedGitHub, refusedInternal, refusedNoHold, scaler.HoldOpen, scaler.Stale, scaler.QueueNotRead, scaler.NotIdle, scaler.WorkWaits, scaler.HandsOff}
 
 func (s *Server) startScaler(ctx context.Context) {
 	s.scaler.actMu.Lock()
@@ -787,7 +784,7 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 		return false, readAt, scaler.Refusal{Reason: scaler.WorkWaits}, nil
 	}
 	if errors.Is(err, store.ErrHoldOpen) {
-		return false, readAt, scaler.Refusal{Reason: refusedHoldOpen}, nil
+		return false, readAt, scaler.Refusal{Reason: scaler.HoldOpen}, nil
 	}
 	if errors.Is(err, store.ErrNoHold) {
 		return false, readAt, scaler.Refusal{Reason: refusedNoHold}, nil

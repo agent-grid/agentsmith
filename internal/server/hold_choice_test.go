@@ -74,6 +74,102 @@ func TestHoldsAtOnce(t *testing.T) {
 	}
 }
 
+// A machine that can't be held does not win every decision: another one that may go
+// in its place is held, and that hold is not dropped when the first is tried again.
+func TestHoldGoesToAnother(t *testing.T) {
+	for bad := range 2 {
+		h := newHeldFixtureN(t, 3)
+		h.set(func(s *api.ScalerSettings) {
+			h.liveSet(s)
+			s.MinOn = []api.ScalerMinOn{{Labels: customS, On: 1}}
+		})
+		h.hub(func() { h.gh.own[int64(101+bad)] = true })
+		var hold int64
+		for range 12 {
+			h.renewTestToken()
+			h.turn()
+			holds, err := h.e.st.ScalerHolds(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(holds) == 1 && hold == 0 {
+				hold = holds[0].ID
+			}
+			if hold != 0 && (len(holds) != 1 || holds[0].ID != hold || holds[0].MachineID != h.id[1-bad] || holds[0].Phase != store.HoldWanted) {
+				t.Fatalf("machine %d can't be held; first hold %d, now %+v", bad+1, hold, holds)
+			}
+		}
+		if hold == 0 {
+			t.Errorf("machine %d can't be held, and the other one is not: %+v", bad+1, h.e.srv.scaler.holds.refused)
+		}
+	}
+}
+
+// What the settings say when the hold is written counts, not what they said before
+// GitHub was read.
+func TestHoldGoesByTheSettingsAfterTheRead(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(s *api.ScalerSettings)
+		held   int
+		why    string
+	}{
+		"nothing changed": {func(*api.ScalerSettings) {}, 3, ""},
+		"a lower limit":   {func(s *api.ScalerSettings) { s.MaxHeld = 1 }, 1, holdEnough},
+		"stops off":       {func(s *api.ScalerSettings) { s.StopEnabled = false }, 0, holdSwitchedOff},
+		"all off":         {func(s *api.ScalerSettings) { s.Mode = api.ScalerOff }, 0, holdSwitchedOff},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHeldFixtureN(t, 4) // three are due
+			now := h.e.now()
+			for _, id := range h.id[:3] {
+				h.e.srv.scaler.holds.want[id] = now
+			}
+			changed := false
+			h.q.edit(func() {
+				h.q.fail = func(string) bool {
+					if !changed {
+						changed = true
+						if err := h.e.st.UpdateScalerSettings(t.Context(), "", store.ActorCLI, now, func(cur api.ScalerSettings, _ []api.ScalerAction) (api.ScalerSettings, error) {
+							c.change(&cur)
+							return cur, nil
+						}); err != nil {
+							t.Error(err)
+						}
+					}
+					return false
+				}
+			})
+			h.follow()
+			if !changed {
+				t.Fatal("GitHub was not read")
+			}
+			if got := h.open(); len(got) != c.held {
+				t.Errorf("held: %q, want %d", got, c.held)
+			}
+			n := 0
+			for _, r := range h.e.srv.scaler.holds.refused {
+				if n++; r.why.Why != c.why {
+					t.Errorf("refused for %+v, want %q", r.why, c.why)
+				}
+			}
+			if n != 3-c.held {
+				t.Errorf("%d refused", n)
+			}
+		})
+	}
+}
+
+// Settings from before max_held was there hold one machine at a time.
+func TestMaxHeldOfOlderSettings(t *testing.T) {
+	e := newLiveFixture(t).e
+	if _, err := e.st.DB.Exec(`UPDATE settings SET value_json = json_remove(value_json, '$.max_held') WHERE key = ?`, store.SettingScaler); err != nil {
+		t.Fatal(err)
+	}
+	if set, err := e.st.ScalerSettings(t.Context()); err != nil || set.MaxHeld != 1 {
+		t.Errorf("max_held %d, %v", set.MaxHeld, err)
+	}
+}
+
 // A hold that nobody carries out is said, from two minutes after it was asked for
 // until a read shows the labels off or can't say.
 func TestHoldNotSet(t *testing.T) {
@@ -85,7 +181,7 @@ func TestHoldNotSet(t *testing.T) {
 	h.turn()
 	h.turn()
 	h.wantAlerts("hold_not_set 1")
-	if got := h.warnings()[0]; got.Since == nil || got.Since.Sub(asked).Abs() > time.Minute || !strings.Contains(got.Text, " minutes after the hold was asked for GitHub still shows other labels than stop-hold") {
+	if got := h.warnings()[0]; got.Since == nil || got.Since.Sub(asked).Abs() > time.Minute || !strings.Contains(got.Text, " minutes after the hold was asked for GitHub still doesn't show stop-hold as the only label") {
 		t.Errorf("%+v", got)
 	}
 
@@ -114,7 +210,7 @@ func TestHoldNotSetGoesByReads(t *testing.T) {
 	start := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	read := func(w *holdWatch, after time.Duration, why string) {
 		at := start.Add(after)
-		w.saw(&holdRead{began: at, ended: at}, holdVerdict{on: holdWhy{why, ""}})
+		w.saw(&holdRead{began: at, ended: at}, holdVerdict{on: holdWhy{why, ""}, labels: why == holdLabelsOn || why == holdNoLabel})
 	}
 	w := &holdWatch{began: start, why: holdWhy{holdLabelsOn, ""}}
 	for _, c := range []struct {
@@ -147,8 +243,11 @@ func TestNoHoldBeforeShutdown(t *testing.T) {
 		at   func(h *heldFixture) // a minute before the decision
 		want string               // "" when a hold is asked for
 	}{
-		"59 minutes left": {3600, func(h *heldFixture) { h.renew(60) }, guardShort},
-		"62 minutes left": {3600, func(h *heldFixture) { h.renew(63) }, ""},
+		"59 minutes left":                                    {3600, func(h *heldFixture) { h.renew(60) }, guardShort},
+		"and a longer lead for starts":                       {7200, func(h *heldFixture) { h.renew(64) }, ""},
+		"and a shorter lead for starts":                      {2700, func(h *heldFixture) { h.renew(60) }, guardShort},
+		"less than an hour by the time that it is asked for": {3600, func(h *heldFixture) { h.renew(62) }, guardShort},
+		"63 minutes left":                                    {3600, func(h *heldFixture) { h.renew(64) }, ""},
 		"it can't be read": {3600, func(h *heldFixture) {
 			h.az.set(func() { h.az.fail["schedule"] = &azureError{Code: azureForbidden, Definite: true} })
 		}, guardUnreadable + " " + azureForbidden},
@@ -184,10 +283,10 @@ func TestStartNeedsAClosedHold(t *testing.T) {
 	h.exec(`UPDATE jobs SET labels_json = '["linux","size-s"]' WHERE id = ?`, id)
 	h.hub(func() { h.runner[1].Busy, h.agent[1] = true, true })
 	h.minute()
-	if in, _ := h.input(); in.Machines[0].Power != scaler.Off || in.Machines[0].CantStart != refusedHoldOpen {
-		t.Fatalf("its power is %v, it can't start for %q", in.Machines[0].Power, in.Machines[0].CantStart)
+	if in, _ := h.input(); in.Machines[0].Power != scaler.Off || !in.Machines[0].HoldOpen {
+		t.Fatalf("%+v", in.Machines[0])
 	}
-	if got := h.refusal(0, "start"); got != refusedHoldOpen {
+	if got := h.refusal(0, "start"); got != scaler.HoldOpen {
 		t.Errorf("refused for %q", got)
 	}
 	h.wantSent()
@@ -207,7 +306,7 @@ func TestHoldsAreNotAheadOfTheirAnswer(t *testing.T) {
 	l := newLiveFixture(t)
 	start, calls := l.e.now(), 0
 	ask := func(i int, at time.Time) {
-		if _, err := l.e.st.AskHold(t.Context(), l.id[i], l.roster(i), at); err != nil {
+		if _, err := l.e.st.AskHold(t.Context(), l.id[i], l.roster(i), at, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

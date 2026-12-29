@@ -17,7 +17,19 @@ func (d *decider) makeRoom() {
 	if len(d.blocked) == 0 || len(d.out.Actions) != 0 || len(d.stopped) != 0 || d.out.On > set.MaxOn {
 		return
 	}
-	for _, m := range stopOrder(d.in.Machines) {
+	// One whose hold is under way goes on: another choice would end that hold, and
+	// none would get through its wait.
+	order := stopOrder(d.in.Machines)
+	slices.SortStableFunc(order, func(a, b Machine) int {
+		switch {
+		case a.Leaving == b.Leaving:
+			return 0
+		case a.Leaving:
+			return -1
+		}
+		return 1
+	})
+	for _, m := range order {
 		if !m.Listed || m.WakeLabels != nil || m.RoomUnknown || m.USDPerHour == nil || m.CantStop != "" || d.started[m.ID].Machine != "" {
 			continue
 		}

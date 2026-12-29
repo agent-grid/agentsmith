@@ -51,9 +51,11 @@ const (
 
 // holdVerdict is what one read says of one machine.
 type holdVerdict struct {
-	end   holdWhy // it must not be stopped under this hold
-	on    holdWhy // the read does not show whole that the labels are off: the wait begins again
-	block holdWhy // the wait goes on, but there is no stop now
+	end holdWhy // it must not be stopped under this hold
+	on  holdWhy // the read does not show whole that the labels are off: the wait begins again
+	// labels: GitHub shows a runner that isn't held, whatever else could not be read.
+	labels bool
+	block  holdWhy // the wait goes on, but there is no stop now
 	// listeners are its runners with the jobs that each could get: by the labels
 	// from before, by those it has now, and by both together.
 	listeners []store.StopListener
@@ -103,18 +105,20 @@ func (m heldMachine) judge(r *holdRead, watched map[string]bool) (v holdVerdict)
 			v.end.set(holdRunnerNew, l.Name)
 		case n.busy:
 			v.end.set(holdRunnerBusy, l.Name)
-		case n.own:
-			v.end.set(holdOwnLabels, l.Name)
 		case m.ID == 0 && strings.Contains(scope, "/"):
 			v.end.set(holdRepoRunner, l.Name)
+		case n.own:
+			v.end.set(holdOwnLabels, l.Name)
 		case m.ID == 0:
 			v.end.set(l.CantHold(), l.Name)
 		case n.labels == nil:
 			v.on.set(scaler.LabelsUnknown, l.Name)
 		case len(n.labels) == 0:
 			v.on.set(holdNoLabel, l.Name)
+			v.labels = true
 		case !onlyStopHold(n.labels):
 			v.on.set(holdLabelsOn, l.Name)
+			v.labels = true
 		}
 		if group := m.group(r, l); !strings.Contains(scope, "/") {
 			_, known := r.access[group]

@@ -38,7 +38,7 @@ func TestScalerHoldsTool(t *testing.T) {
 	}
 	labels := []string{"Self Hosted ‮", "192.0.2.1", "/home/runner", strings.Repeat("x", 200)}
 	at := l.e.now()
-	h, err := l.e.st.AskHold(t.Context(), l.id[1], []scaler.Listener{{Scope: "Acme/Web", ID: 7, Name: "Build 1", Labels: labels}, {Scope: "acme", ID: 7, Name: "b", Labels: []string{"docs"}}}, at)
+	h, err := l.e.st.AskHold(t.Context(), l.id[1], []scaler.Listener{{Scope: "Acme/Web", ID: 7, Name: "Build 1", Labels: labels}, {Scope: "acme", ID: 7, Name: "b", Labels: []string{"docs"}}}, at, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestScalerHoldsToolFails(t *testing.T) {
 	} {
 		l := idling(t)
 		for i, roster := range [][]scaler.Listener{c.roster, good} {
-			if _, err := l.e.st.AskHold(t.Context(), l.id[i], roster, l.e.now()); err != nil {
+			if _, err := l.e.st.AskHold(t.Context(), l.id[i], roster, l.e.now(), nil); err != nil {
 				t.Fatal(err)
 			}
 		}

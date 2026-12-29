@@ -298,7 +298,7 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 	}
 	for _, h := range holds {
 		if h.Phase == store.HoldWanted && s.holdNotSet(h.ID) {
-			add("hold_not_set", mcp.SeverityWarning, h.MachineID, &h.PhaseAt, "%s is to be stopped, but %s after the hold was asked for GitHub still shows other labels than stop-hold on its runners. It isn't stopped until they are off. Check the program that changes the labels, and that it lists this machine.", name(h.MachineID), humanDur(now.Sub(h.PhaseAt)))
+			add("hold_not_set", mcp.SeverityWarning, h.MachineID, &h.PhaseAt, "%s is to be stopped, but %s after the hold was asked for GitHub still doesn't show stop-hold as the only label of all its runners. Until then it isn't stopped. Check that the program that changes the labels runs, lists this machine and may hold as many at once as max_held.", name(h.MachineID), humanDur(max(0, now.Sub(h.PhaseAt))))
 		}
 	}
 	guard, err := s.guardAlerts(ctx, set, now, name)

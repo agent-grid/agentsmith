@@ -67,7 +67,7 @@ func newHeldFixtureN(t *testing.T, n int) *heldFixture {
 	})
 	l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.MaxHeld = max(1, n-1) })
 	l.sync()
-	l.e.srv.scaler.holdOf = l.e.srv.openHold
+	l.e.srv.scaler.holdOf, l.e.srv.scaler.noHold = l.e.srv.openHold, l.e.srv.holdsPaused
 	return h
 }
 

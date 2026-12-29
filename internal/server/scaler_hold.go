@@ -15,8 +15,9 @@ import (
 )
 
 // heldLabels adds the labels from before their hold to those that p's runners
-// have now, and returns the machines that are held, and all with a hold that is not closed: what waits for one, or needs
-// it, is judged by the jobs that it is there for. Of the labels from now only
+// have now, and returns the machines that are held, and all with a hold that is
+// not closed: what waits for one, or needs it, is judged by the jobs that it is
+// there for. Of the labels from now only
 // stop-hold does not count: it is there for this stop. Once a hold is let go, or
 // its stop is over, what GitHub says counts again.
 func (s *Server) heldLabels(ctx context.Context, p waitPicture) (held, open map[string]bool, err error) {
@@ -65,11 +66,13 @@ func (s *Server) mcpHoldsTool() mcp.Tool {
 		Call: func(ctx context.Context, _ json.RawMessage) (any, int, error) {
 			var at time.Time
 			var holds []store.ScalerHold
+			var decided int64
 			// A phase that began since at makes the answer older than what it says, and
 			// the keeper takes no such answer. So it is read again. After the clock was
 			// set back that doesn't help, and the keeper is right to wait.
 			for range 3 {
 				var err error
+				decided = s.scaler.decided.Load() // before at, so that it is not later either
 				at = s.Now()
 				if holds, err = s.Store.ScalerHolds(ctx); err != nil {
 					return nil, 0, err
@@ -79,7 +82,7 @@ func (s *Server) mcpHoldsTool() mcp.Tool {
 				}
 			}
 			out := &mcp.ScalerHolds{AsOf: mcp.Time(at), Complete: true, HoldLabel: scaler.StopHoldLabel, Holds: []mcp.ScalerHold{}}
-			if decided := s.scaler.decided.Load(); decided != 0 {
+			if decided != 0 {
 				out.LastDecisionAt = mcp.TimePtr(new(time.Unix(decided, 0)))
 			}
 			for _, h := range holds {

@@ -296,7 +296,7 @@ func (s *Server) holdTooLate(ctx context.Context, power machinePower, vmID strin
 	switch {
 	case why == guardOff:
 		return "", ""
-	case why == "" && seen.Due.Sub(s.Now()) < holdLead:
+	case why == "" && seen.Due.Sub(s.Now()) < holdLead+holdWantFor+holdReadTime: // the hold can be asked for so much later
 		return guardShort, ""
 	}
 	return why, detail

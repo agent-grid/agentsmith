@@ -225,9 +225,18 @@ func newLiveFixtureN(t *testing.T, n int) *liveFixture {
 	e.srv.scaler.newPower = func(api.ScalerAzure) (machinePower, error) { return l.az, nil }
 	l.scalerFixture = newScalerFixtureOn(t, e, n)
 	t.Cleanup(e.srv.Wait)
-	e.srv.scaler.holdOf = l.held
+	l.holdsAtOnce()
 	l.live(true, true)
 	return l
+}
+
+// holdsAtOnce lets every stop have a hold when it needs one, also right after
+// another.
+func (l *liveFixture) holdsAtOnce() {
+	l.e.srv.scaler.holdOf = l.held
+	l.e.srv.scaler.noHold = func(context.Context, time.Time, map[string]bool, map[string]bool) (map[string]bool, error) {
+		return nil, nil
+	}
 }
 
 // held is a hold for every machine at once, for the tests of all other rules.
@@ -263,7 +272,7 @@ func (l *liveFixture) heldID(ctx context.Context, machine string) (int64, error)
 			return 0, err
 		}
 	}
-	h, err := st.AskHold(ctx, machine, l.roster(slices.Index(l.id, machine)), now)
+	h, err := st.AskHold(ctx, machine, l.roster(slices.Index(l.id, machine)), now, nil)
 	return h.ID, err
 }
 

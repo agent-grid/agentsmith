@@ -135,6 +135,26 @@ func TestHoldJudgesRunners(t *testing.T) {
 
 // What a machine to be held was there for must be known from the read right
 // before, or its hold would hide the very job that needs it.
+// That GitHub shows a runner with other labels is known whatever else could not be
+// read, and in whatever order.
+func TestHoldSeesLabelsBesideAFailedRead(t *testing.T) {
+	for name, c := range map[string]struct {
+		with func(j *judged)
+		want bool
+	}{
+		"held":             {func(*judged) {}, false},
+		"nothing was read": {func(j *judged) { j.r.runners = nil }, false},
+		"the first is not read, the second has its labels": {func(j *judged) { delete(j.r.runners, "acme"); j.r.runners["acme/web"][0].labels = []string{"docs"} }, true},
+		"the first has none, the second is not read":       {func(j *judged) { delete(j.r.runners, "acme/web"); j.r.runners["acme"][0].labels = []string{} }, true},
+	} {
+		j := newJudged()
+		c.with(j)
+		if v := j.m.judge(j.r, j.watched); v.labels != c.want {
+			t.Errorf("%s: %+v", name, v)
+		}
+	}
+}
+
 func TestHoldNotAskedFor(t *testing.T) {
 	for name, c := range map[string]struct {
 		with func(j *judged)

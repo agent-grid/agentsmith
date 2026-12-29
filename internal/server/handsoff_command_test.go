@@ -110,7 +110,7 @@ func TestExclusionWaitScope(t *testing.T) {
 	p := l.inventory()
 	ctx := t.Context()
 	st := l.e.st
-	if _, err := st.AskHold(ctx, l.id[1], []scaler.Listener{{ID: 1, Labels: []string{"docs"}}}, l.e.now()); err != nil {
+	if _, err := st.AskHold(ctx, l.id[1], []scaler.Listener{{ID: 1, Labels: []string{"docs"}}}, l.e.now(), nil); err != nil {
 		t.Fatal(err)
 	}
 	p.Machines[1].HandsOff, p.Machines[1].Reason = true, "repair"

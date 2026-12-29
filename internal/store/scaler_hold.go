@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/routing"
 	"github.com/agent-grid/agentsmith/internal/scaler"
 )
@@ -52,7 +53,9 @@ type ScalerHold struct {
 }
 
 // AskHold writes down that the machine's runners are to be held, and which.
-func (s *Store) AskHold(ctx context.Context, machine string, roster []scaler.Listener, now time.Time) (h ScalerHold, err error) {
+// allow, if any, judges the settings and the number of open holds, of all machines,
+// in the same transaction.
+func (s *Store) AskHold(ctx context.Context, machine string, roster []scaler.Listener, now time.Time, allow func(set api.ScalerSettings, open int) error) (h ScalerHold, err error) {
 	if len(roster) == 0 {
 		return h, errors.New("a hold without runners")
 	}
@@ -75,6 +78,18 @@ func (s *Store) AskHold(ctx context.Context, machine string, roster []scaler.Lis
 	}
 	if open > 0 {
 		return h, ErrHoldOpen
+	}
+	if allow != nil {
+		set, err := scalerSettings(ctx, tx)
+		if err != nil {
+			return h, err
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM scaler_holds WHERE phase <> 'closed'`).Scan(&open); err != nil {
+			return h, err
+		}
+		if err := allow(set, open); err != nil {
+			return h, err
+		}
 	}
 	h = ScalerHold{MachineID: machine, Phase: HoldWanted, PhaseAt: Time(Unix(now)), Roster: roster, Since: Time(Unix(now))}
 	res, err := tx.ExecContext(ctx, `INSERT INTO scaler_holds (machine_id, phase, roster, since) VALUES (?, ?, ?, ?)`, machine, h.Phase, raw, Unix(now))

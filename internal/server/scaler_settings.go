@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/cliutil"
@@ -191,7 +190,7 @@ func cleanScalerSettings(in api.ScalerSettings) (api.ScalerSettings, error) {
 		}
 		seen[m.MachineID] = true
 		if m.AzureID = strings.TrimSpace(m.AzureID); m.AzureID != "" {
-			if key := strings.ToLower(m.AzureID); !isVMID(m.AzureID) || seen[key] {
+			if key := strings.ToLower(m.AzureID); !validVMID(m.AzureID) || seen[key] {
 				return in, inputErrorf("scaler machine %d: azure_id must be the full resource id of one VM, listed once", i+1)
 			} else {
 				seen[key] = true
@@ -236,16 +235,7 @@ func cleanScalerSettings(in api.ScalerSettings) (api.ScalerSettings, error) {
 	return in, nil
 }
 
-var (
-	azureUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
-	azureVMID = regexp.MustCompile(`^(?i:/subscriptions/)[0-9a-fA-F-]{36}(?i:/resourceGroups/)[A-Za-z0-9._()-]{1,90}(?i:/providers/Microsoft\.Compute/virtualMachines/)[A-Za-z0-9._-]{1,80}$`)
-)
-
-// isVMID: id is the resource id of a VM. Without case a letter outside ASCII can
-// equal one of a fixed word: "ſ" is an s. Azure knows no such id.
-func isVMID(id string) bool {
-	return azureVMID.MatchString(id) && !strings.ContainsFunc(id, func(r rune) bool { return r > unicode.MaxASCII })
-}
+var azureUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
 
 var (
 	errScalerConfirm = errors.New("this change needs the admin password")
@@ -378,7 +368,7 @@ func (c *cli) scaler(args []string) error {
 	defer st.Close()
 	set, err := changeScaler(context.Background(), st, "", store.ActorCLI, time.Now(), []byte(raw), nil)
 	if errors.Is(err, errScalerConfirm) {
-		return errors.New("only the dashboard can turn starts or stops on, or, while they are on, add a machine, raise max_on, remove a hold label, widen start labels or change Azure or the tag. Turn them off first")
+		return errors.New("only the dashboard can turn starts or stops on, or, while they are on, add a machine, raise max_on or max_held, remove a hold label, widen start labels or change Azure or the tag. Turn them off first")
 	}
 	if err != nil {
 		return err

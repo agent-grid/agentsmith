@@ -22,7 +22,7 @@ func stopFixture(t *testing.T) (s *Store, hold int64, now time.Time) {
 	if err := s.PutSetting(t.Context(), SettingScaler, set); err != nil {
 		t.Fatal(err)
 	}
-	h, err := s.AskHold(t.Context(), "m1", []scaler.Listener{{Scope: "acme", ID: 1, Name: "build-1-a", Labels: []string{"docs"}}}, now)
+	h, err := s.AskHold(t.Context(), "m1", []scaler.Listener{{Scope: "acme", ID: 1, Name: "build-1-a", Labels: []string{"docs"}}}, now, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

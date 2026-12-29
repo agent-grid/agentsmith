@@ -38,6 +38,7 @@ const (
 	Reserved       = "reserved"       // kept for one kind of work
 	WakeLabels     = "wake_labels"    // not a requirement that may start this machine
 	RouteCovered   = "route_covered"  // a matching listener is free or on its way
+	HoldOpen       = "hold_open"      // the hold before a stop of it is not closed: its labels may be missing
 	Draining       = "draining"       // someone is taking it out of service
 	BusyUnknown    = "busy_unknown"   // nobody can say that it is idle
 	PowerUnknown   = "power_unknown"  // nobody can say that it is off
@@ -147,7 +148,10 @@ type Machine struct {
 	Draining  bool
 	// Leaving: its runners are held for a stop, or that stop was sent. It is no
 	// capacity for anyone else, but what needs it still holds its own stop.
-	Leaving  bool
+	Leaving bool
+	// HoldOpen: a hold before a stop is not closed, also when it is over and the
+	// labels are on their way back.
+	HoldOpen bool
 	Hold     string // what holds it, "" for nothing
 	Reserved bool
 	// CantStart and CantStop: why the last try was refused, until it is tried
@@ -1337,6 +1341,8 @@ func (d *decider) cantStart(m Machine, req string) string {
 		return HandsOff
 	case m.Power != Off:
 		return PowerUnknown
+	case m.HoldOpen:
+		return HoldOpen
 	case m.Draining:
 		return Draining
 	case m.OffersUnknown || !m.serves(req):
@@ -1546,7 +1552,7 @@ func (d *decider) stopGuard(m Machine) (why, req, detail string) {
 func (d *decider) needed(m Machine) (why, req, detail string) {
 	on := func(req string) (n int) {
 		for _, o := range d.in.Machines {
-			if o.ID != m.ID && !o.Leaving && !d.stopped[o.ID] && o.serving(req) {
+			if o.ID != m.ID && !o.Leaving && !o.HoldOpen && !d.stopped[o.ID] && o.serving(req) {
 				n++
 			}
 		}
@@ -1597,6 +1603,9 @@ func (d *decider) startable(m Machine, req string) (ok bool, detail string) {
 		}
 		if o.ID == m.ID || d.stopped[o.ID] {
 			o.Power = Off
+		}
+		if o.ID == m.ID {
+			o.HoldOpen = false // its own ends after this stop, unlike one that got stuck
 		}
 		if d.cantStart(o, req) != "" {
 			continue

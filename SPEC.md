@@ -2722,13 +2722,13 @@ Only the Settings card shows the account, reason, time, repair origin and whethe
 | `stop_late` | a stop is decided, no check refuses it, and it was not sent for 3 minutes | warning |
 | `stop_check_slow` | a shared machine stays on because the final check took too long, with the duration of the hold | warning |
 | `labels_not_back` | the hold on a machine ended 10 minutes ago, but GitHub still doesn't show its runners' job labels ("The hold before a stop"). It takes no jobs without them. Until they are back | warning |
-| `hold_not_set` | a machine is to be stopped, but 2 minutes after its hold was asked for GitHub still shows job labels on its runners ("The hold before a stop"). It isn't stopped. Until they are off, or the hold ends | warning |
+| `hold_not_set` | a machine is to be stopped, but 2 minutes after its hold was asked for GitHub does not show `stop-hold` as the only label of all its runners ("The hold before a stop"). It isn't stopped. Until they are off, or the hold ends | warning |
 | `making_room` | settings only. Shows which job hit which limit, why the idle machine was chosen and whether Azure has confirmed it off. Clears after 90 seconds off or a newer action on that machine | info |
 | `limit_reached` | jobs wait and the limit lets no machine start. An open stop to free the hourly reserve suppresses this warning only for its own route. It clears at 00:00 UTC, also when no decision was made since or the queue is stale | warning |
 | `last_on_budget` | with starts and stops on, the daily limit keeps the last machine on for a requirement. One warning per machine, with `requires` (repo and labels), `usd_per_hour` (its compute price) and `day_start` (00:00 UTC). A change to any of the three shows a dismissed warning again. The text says when labels are unknown. No waiting job is needed. It clears at the reset, when the decision or queue is stale, or when the refusal no longer applies. Changes to the rules, connected list, limit or prices require a fresh decision. MCP puts the repo and labels in the subject | warning |
 | `azure_sign_in` | Azure refuses the certificate, or its files can't be used. After a refusal the next request reads both files again, so a certificate renewed at the same paths needs no change of the settings and no restart. With `guard_lead_s` set also before starts and stops are on, and also when only the read of a shutdown time is refused | critical |
 | `certificate` | it ends within 14 days; critical once it has ended. Meanwhile the files are read again before each use. It goes away once they hold one that is valid and ends later, and says why if they can't be used. With `guard_lead_s` set also before starts and stops are on. Once it has ended, not beside `azure_sign_in` | warning |
-| `cant_read` | for 10 minutes a machine can't be started or stopped because GitHub, Azure or its agent can't be read, or it lacks the tag, or because its guard refuses every start (not for `guard_waiting`, nor when a `guard_` alert names the machine or `azure_sign_in` covers it) | warning |
+| `cant_read` | for 10 minutes a machine can't be started or stopped because GitHub, Azure or its agent can't be read, or it lacks the tag, or because its guard refuses every start (not for `guard_waiting`, nor when a `guard_` alert names the machine or `azure_sign_in` covers it), or because its shutdown time holds back every stop (`guard_*` under "When no hold is asked for") | warning |
 | `jobs_stale` | the waiting jobs were read too long ago and that holds back a start or stop, or for 10 minutes whatever is due; says how old they are, how many machines it holds back and the repo that can't be read, if known. Gone with the next read. A stop held back by a failing fast read is under `queue_not_read` instead, and while that is listed the 10 minutes don't count here | warning |
 | `queue_not_read` | for 10 minutes without a break a due stop is held back because not every run in the queue was read; says why, how many machines and the repo that can't be read, if known. While the fast read fails it stays through full syncs, and also while the last read is too old, when it adds that none is started either | warning |
 | `runners_stale` | a start or stop is due, the machine's runner list is older than 90 seconds and could not be read | warning |
@@ -2767,13 +2767,16 @@ A machine has at most one hold that isn't closed. None is asked for while a star
 
 | Reason | When |
 |---|---|
-| `held_enough` | `max_held` machines have a hold that isn't closed. One whose labels don't come back counts too. A machine that can't be held doesn't keep the others waiting: which one gets the place is decided after the read |
-| `guard_short` | with `guard_lead_s` set: less than 60 minutes are left until Azure's own shutdown of the machine, which could otherwise fall into the hold or the return of the labels. `guard_unreadable` and `guard_wrong`: nobody can say how long. A machine without a shutdown time can be held. Without `guard_lead_s` the time isn't read, and this isn't checked |
+| `held_enough` | `max_held` machines have a hold that isn't closed. One whose labels don't come back counts too. Counted in the transaction that writes the hold. A machine that can't be held doesn't keep the others waiting |
+| `guard_short` | with `guard_lead_s` set: less than 62 minutes and 15 seconds are left until Azure's own shutdown of the machine, so that at least 60 are left when the hold is asked for (the decision counts for 90 seconds, the read takes up to 45). The shutdown could otherwise fall into the hold or the return of the labels. `guard_unreadable` and `guard_wrong`: nobody can say how long. A machine without a shutdown time can be held. Without `guard_lead_s` the time isn't read, and this isn't checked |
 | `repo_runner` | a runner belongs to a repository. The keeper changes only runners of an organization |
+| `switched_off` | the settings let the scaler stop the machine no more. They are read again in the transaction that writes the hold |
 
-**A start needs a closed hold.** While a hold of the machine is open in any phase, the machine isn't started (`hold_open`), also when GitHub shows its labels already. The transaction that writes the start checks it again.
+**Another machine gets its turn.** A machine whose hold was refused in the last 2 minutes, was let go in the last 15, or isn't closed can't be chosen for a stop (`no_hold`), so another one that may go in its place is. To make room, a machine that is held already is chosen before a dearer one.
 
-**Nobody sets the labels.** `hold_not_set` warns when a read that began 2 minutes or more after the hold was asked for still shows other labels than `stop-hold`, or none. A read that can't say ends the warning, and after a restart of the server the 2 minutes begin again. The usual causes: the keeper isn't running, doesn't list the machine, or allows fewer machines at once than `max_held`.
+**A start needs a closed hold.** While a hold of the machine is open in any phase, the machine isn't started (`hold_open`), also when GitHub shows its labels already. Nor does it count as on, or as one that can be started, when the last machine or the minimum of a requirement is kept on. The transaction that writes the start checks it again.
+
+**Nobody sets the labels.** `hold_not_set` warns when a read that began 2 minutes or more after the hold was asked for still shows other labels than `stop-hold`, or none. A read that shows this of one runner is enough, whatever else it could not read. One that can't say ends the warning, and after a restart of the server the 2 minutes begin again. The usual causes: the keeper isn't running, doesn't list the machine, or allows fewer machines at once than `max_held`.
 
 **The labels from before.** The read right before the hold is asked for also gives each runner's id, name and labels. They are stored with the hold exactly as GitHub gave them and never change. The runners get them back, and they say what the machine is there for. So no hold is asked for when they aren't known (`labels_unknown`), when there are none (`no_job_labels`), when `stop-hold` is among them (`held_already`: somebody else holds it), or when GitHub set one itself (`own_labels`). Nobody can take those off. So a runner with GitHub's default labels (`self-hosted`, its system, its architecture) can't be held until it is registered again with `--no-default-labels` of GitHub's `config.sh`; `agentsmith runner add` refuses that flag (§3.2).
 
@@ -4289,7 +4292,7 @@ The tools call the same store queries and analytics as the UI API (§5.2, §6), 
       "since": "2026-12-28T09:12:04Z",
       "runners": [
         {"github_id": 101, "name": "build-1-a", "scope": "acme", "labels": ["linux-checks", "Docs"]},
-        {"github_id": 101, "name": "build-1-b", "scope": "acme/web", "labels": ["linux-checks"]}
+        {"github_id": 102, "name": "build-1-b", "scope": "acme", "labels": ["linux-checks"]}
       ]
     }
   ]
