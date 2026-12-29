@@ -546,9 +546,6 @@ func (s *Store) JobGitHubStatus(ctx context.Context) (api.GitHubStatus, error) {
 			q.ReadAt = at
 			setQueueStale(&q, s.now())
 		}
-		if q.BusyWithoutJob, err = s.busyWithoutJob(ctx, q.Oldest, status.LastSuccessAt); err != nil {
-			return status, err
-		}
 		status.Queue = &q
 	}
 	return status, nil
@@ -595,7 +592,7 @@ func QueueHoldsStops(q *api.QueueRead, now time.Time) string {
 // open run that is read with it, with all its jobs, was read then or later. It
 // is the oldest of those reads, not q.ReadAt. nil while a stop would be held at
 // now (QueueHoldsStops): something is missing, or that time is too old. It goes
-// by GitHub's lists alone: see QueueRead.BusyWithoutJob for what contradicts them.
+// by GitHub's lists alone: BusyWithoutJob compares them with what the agents see.
 func QueueCompleteAsOf(q *api.QueueRead, now time.Time) *time.Time {
 	if QueueHoldsStops(q, now) != "" {
 		return nil

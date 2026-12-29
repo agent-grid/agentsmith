@@ -114,8 +114,8 @@ type OpenJobs struct {
 	// the lists of open runs in full.
 	QueuePauseReason string `json:"queue_pause_reason,omitempty"`
 	QueuePausedUntil *Time  `json:"queue_paused_until,omitempty"`
-	// BusyWithoutJob (api.QueueRead) is there only while it alone keeps
-	// CompleteAsOf out.
+	// BusyWithoutJob (store.BusyWithoutJob) is as of CompleteAsOf, and there only
+	// with it. It does not change it.
 	BusyWithoutJob int `json:"busy_without_job,omitempty"`
 	// CompleteAsOf (store.QueueCompleteAsOf) is there only while all of the
 	// above allow to act: nothing left out, nothing too old, not Stale.
@@ -139,12 +139,12 @@ var openJobsSchema = Obj(map[string]Schema{
 	"queue_pause_reason": Enum("Present only while the fast read between syncs is paused: why. github_reserve: GitHub's remaining count is low; budget: its own hourly cap; github_retry: GitHub asked to wait. Syncs go on and move read_at, but only the fast read gets the lists of open runs in full, so list_capped is then often true.",
 		"github_reserve", "budget", "github_retry"),
 	"queue_paused_until": timeS("When that pause ends at the earliest."),
-	"busy_without_job": Int("Runners that an agent has reported busy for over a minute with no job in the list to explain it: GitHub's lists may lack a job, and others may wait that are not listed. Do not stop or drain a machine because nothing waits for it. " +
-		"The job of an organization's runner can also be of a repository that is not watched: such a runner counts only until a later full sync has succeeded. Given only while nothing else keeps complete_as_of out. Absent at 0."),
+	"busy_without_job": Int("Runners that an agent has reported busy since a minute before complete_as_of or longer, with no job in the list to explain it. While it is over 0 the list may lack a job: before you stop or drain a machine, ask the machine itself. " +
+		"The job of an organization's runner can also be of a repository that is not watched, so it need not go to 0. It does not change complete_as_of, and is given only with it. Absent at 0."),
 	"complete_as_of": timeS("Every open run in the watched repositories (queued, in progress, or held for an approval or a concurrency group), with all its jobs, was read from GitHub at this time or later. Not covered: runs held for over 72 hours, unless GitHub changed them since; jobs queued for over 72 hours, unless this server saw them held and let go; and runs queued for over 72 hours, unless that or GitHub changed them since. " +
 		"A run that changed state within one read can, rarely, be missing until the next: before you stop a machine, take two reads with different values of this field, and check the machine itself last. " +
-		"The one time to go by before you stop or drain a machine because nothing waits: check its age again right before. queue_times.queued_now counts the queued jobs; list_jobs has them all only with status queued and window 7d, over all pages. " +
-		"Absent while anything is missing or over 90 seconds old, busy_without_job is over 0, or sync is stale or paused: the queue is then not known in full, not empty."),
+		"The one time to go by before you stop or drain a machine because nothing waits: check its age again right before, and look at busy_without_job. queue_times.queued_now counts the queued jobs; list_jobs has them all only with status queued and window 7d, over all pages. " +
+		"Absent while anything is missing or over 90 seconds old, or sync is stale or paused: the queue is then not known in full, not empty."),
 }, "stale", "read_stale")
 
 // JobsFrozenField is the first field of every result built from job data

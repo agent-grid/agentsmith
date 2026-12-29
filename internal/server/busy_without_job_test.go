@@ -1,12 +1,14 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
-	"github.com/agent-grid/agentsmith/internal/github"
+	"github.com/agent-grid/agentsmith/internal/mcp"
 )
 
 // busyEnv is a queueEnv with one machine that reports one runner.
@@ -52,13 +54,21 @@ func (e busyEnv) job(id, ended int, runner string) {
 		id, status, e.t0.Unix(), completed, runner)
 }
 
-// want checks busy_without_job, and that complete_as_of is there only at 0.
-// No stop is held either way: the scaler does not go by this mark.
+// open is the open_jobs of a reply with the jobs created up to until.
+func (e busyEnv) open(until time.Time) mcp.OpenJobs {
+	e.Helper()
+	o := mcpOpenJobs(e.status(), e.now, until)
+	if err := e.s.addBusyWithoutJob(e.Context(), &o); err != nil {
+		e.Fatal(err)
+	}
+	return o
+}
+
+// want checks busy_without_job, and that complete_as_of is there whatever it is.
 func (e busyEnv) want(when string, n int) {
 	e.Helper()
-	o := mcpOpenJobs(e.status(), e.now, e.now)
-	if o.BusyWithoutJob != n || (o.CompleteAsOf == nil) != (n > 0) || e.holds() != "" {
-		e.Errorf("%s: busy_without_job %d, complete_as_of %v, stops held: %q; want %d", when, o.BusyWithoutJob, o.CompleteAsOf, e.holds(), n)
+	if o := e.open(e.now); o.BusyWithoutJob != n || o.CompleteAsOf == nil {
+		e.Errorf("%s: busy_without_job %d, complete_as_of %v; want %d and a time", when, o.BusyWithoutJob, o.CompleteAsOf, n)
 	}
 }
 
@@ -136,8 +146,8 @@ func TestBusyWithoutJob(t *testing.T) {
 }
 
 // Each read moves T past the last report. While that report is current the
-// runner still counts, or complete_as_of would be back after every read until the
-// next heartbeat. Once the machine is offline its report says nothing.
+// runner still counts, or the number would drop after every read until the next
+// heartbeat. Once the machine is offline its report says nothing.
 func TestBusyWithoutJobGoesByTheCurrentReport(t *testing.T) {
 	e := busyTest(t)
 	e.beats(10, 110, api.RunnerState{RootHash: "000000000001", Name: "build-1-a", Scope: "acme/web", Listener: true, Busy: true})
@@ -150,22 +160,49 @@ func TestBusyWithoutJobGoesByTheCurrentReport(t *testing.T) {
 }
 
 // The job of an organization's runner can be of a repository that is not
-// watched: a full sync that began over 60 s after it became busy ends the hold.
+// watched. Nothing tells, so it counts for as long as it is busy without a job,
+// whatever full syncs succeed meanwhile, also when a job on it has ended.
 func TestBusyWithoutJobOfAnOrganization(t *testing.T) {
 	for _, scope := range []string{"acme", "acme-web", ""} {
-		for synced, want := range map[int]int{0: 1, 70: 1, 71: 0} { // busy since 10
-			e := busyTest(t)
-			r := api.RunnerState{RootHash: "000000000001", Name: "build-1-a", Scope: scope, Listener: true, Busy: true}
-			e.beats(10, 70, r)
-			if synced > 0 {
-				e.now = e.at(synced)
-				e.full()
-			}
-			e.beats(80, 120, r)
-			e.read(2 * time.Minute)
-			e.beats(130, 130, r)
-			e.want("scope "+scope+", full sync at "+e.at(synced).Format(time.TimeOnly), want)
+		for _, backToBack := range []bool{false, true} {
+			t.Run(scope+", back to back "+strconv.FormatBool(backToBack), func(t *testing.T) {
+				e := busyTest(t)
+				r := api.RunnerState{RootHash: "000000000001", Name: "build-1-a", Scope: scope, Listener: true, Busy: true}
+				if backToBack {
+					e.job(1, 30, "build-1-a")
+				}
+				e.beats(10, 80, r)
+				for m := 2; m <= 4; m++ { // busy for over 60 s before the first of them
+					e.now = e.at(60*m - 30)
+					e.full()
+					if at := e.status().LastSuccessAt; at == nil || !at.Equal(e.now) {
+						t.Fatalf("no full sync at %s: %v", e.now, at)
+					}
+					e.beats(60*m-30, 60*m, r)
+					e.read(time.Duration(m) * time.Minute)
+					e.want("after full sync "+strconv.Itoa(m-1), 1)
+				}
+				e.job(2, 0, "build-1-a")
+				e.want("its job was read", 0)
+			})
 		}
+	}
+}
+
+// The number is as of the complete_as_of that the reply gives, also when that is
+// the end of the reply's jobs, and is not there without one.
+func TestBusyWithoutJobFitsTheTimeGiven(t *testing.T) {
+	e := busyTest(t)
+	e.beats(50, 120, api.RunnerState{RootHash: "000000000001", Name: "build-1-a", Scope: "acme/web", Listener: true, Busy: true})
+	e.read(2 * time.Minute)
+	for until, want := range map[int]int{120: 1, 110: 1, 109: 0} { // busy since 50
+		if o := e.open(e.at(until)); o.CompleteAsOf == nil || !time.Time(*o.CompleteAsOf).Equal(e.at(until)) || o.BusyWithoutJob != want {
+			t.Errorf("jobs up to %d s: %d as of %v, want %d as of then", until, o.BusyWithoutJob, o.CompleteAsOf, want)
+		}
+	}
+	e.exec(`UPDATE runners SET busy_since = ?`, e.t0.Add(-time.Hour).Unix())
+	if o := e.open(e.at(29)); o.CompleteAsOf != nil || o.BusyWithoutJob != 0 { // over 90 s ago
+		t.Errorf("no complete_as_of: %+v", o)
 	}
 }
 
@@ -192,45 +229,62 @@ func TestBusyWithoutJobSinceUnknown(t *testing.T) {
 	}
 }
 
-// Every reply says it, and complete_as_of is back once a read has the job.
-func TestCompleteAsOfIsBackOnceTheJobIsRead(t *testing.T) {
+// Every reply has the number while GitHub does not list the job, and no longer
+// once a read has it. complete_as_of is the same with and without it, and no stop
+// is held.
+func TestRepliesWithBusyWithoutJob(t *testing.T) {
 	e := busyTest(t)
 	r := api.RunnerState{RootHash: "000000000001", Name: "build-1-a", Scope: "acme/web", Listener: true, Busy: true}
+	replies := func(when string, want any, at string) {
+		t.Helper()
+		if h := e.holds(); h != "" {
+			t.Errorf("%s: stops held: %s", when, h)
+		}
+		for name, call := range map[string]func(context.Context, json.RawMessage) (any, int, error){
+			"list_jobs": e.s.toolListJobs, "queue_times": e.s.toolQueueTimes, "fleet_summary": e.s.toolFleetSummary, "what_needs_attention": e.s.mcpAttentionTool().Call,
+		} {
+			out, _, err := call(t.Context(), json.RawMessage(`{}`))
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			raw, _ := json.Marshal(out)
+			var got struct {
+				OpenJobs map[string]any `json:"open_jobs"`
+			}
+			if err := json.Unmarshal(raw, &got); err != nil || got.OpenJobs["busy_without_job"] != want || got.OpenJobs["complete_as_of"] != at {
+				t.Errorf("%s, %s: %v (%v), want %v as of %s", when, name, got.OpenJobs, err, want, at)
+			}
+		}
+	}
 	e.beats(10, 120, r)
 	e.read(2 * time.Minute)
 	e.beats(130, 130, r)
-	e.want("GitHub does not list it", 1)
-	if o := mcpOpenJobs(e.status(), e.now, e.at(100)); o.CompleteAsOf != nil || o.BusyWithoutJob != 1 {
-		t.Errorf("a reply with jobs up to an earlier time: %+v", o)
-	}
-	for name, call := range map[string]func() (any, int, error){
-		"list_jobs":     func() (any, int, error) { return e.s.toolListJobs(t.Context(), json.RawMessage(`{}`)) },
-		"queue_times":   func() (any, int, error) { return e.s.toolQueueTimes(t.Context(), json.RawMessage(`{}`)) },
-		"fleet_summary": func() (any, int, error) { return e.s.toolFleetSummary(t.Context(), json.RawMessage(`{}`)) },
-		"attention":     func() (any, int, error) { out, err := e.s.attention(t.Context()); return out, 0, err },
-	} {
-		out, _, err := call()
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		raw, _ := json.Marshal(out)
-		var got struct {
-			OpenJobs map[string]any `json:"open_jobs"`
-		}
-		if err := json.Unmarshal(raw, &got); err != nil || got.OpenJobs["busy_without_job"] != 1.0 || got.OpenJobs["complete_as_of"] != nil {
-			t.Errorf("%s: %v (%v)", name, got.OpenJobs, err)
-		}
-	}
+	replies("GitHub does not list the job", 1.0, "2026-01-02T16:02:00Z")
+	e.exec(`UPDATE runners SET busy = 0`)
+	replies("not busy", nil, "2026-01-02T16:02:00Z")
+	e.exec(`UPDATE runners SET busy = 1`)
 
 	run := e.hub.add("acme/web", 7, e.at(5), "in_progress", selfHosted, "in_progress")
-	e.hub.edit(func() {
-		run.jobs = []github.Job{{ID: 70, Attempt: 1, Name: "build", Status: "in_progress", Created: e.at(5), Started: &run.run.Created, RunnerName: "build-1-a", Labels: selfHosted}}
-	})
+	e.hub.edit(func() { run.jobs[0].RunnerName = "build-1-a" })
 	e.beats(140, 180, r)
 	e.read(3 * time.Minute)
 	e.beats(190, 190, r)
-	e.want("the job was read", 0)
-	if at := e.complete(); at != 3*time.Minute {
-		t.Errorf("complete_as_of %s, want the read's time", at)
+	replies("the job was read", nil, "2026-01-02T16:03:00Z")
+}
+
+// Only the MCP tools ask for the number: the status that the scaler, the alarms
+// and the pages read does not fail with it.
+func TestBusyWithoutJobFailsNoOther(t *testing.T) {
+	e := busyTest(t)
+	e.read(2 * time.Minute)
+	e.exec(`ALTER TABLE runners DROP COLUMN busy_since`)
+	if o := mcpOpenJobs(e.status(), e.now, e.now); o.CompleteAsOf == nil {
+		t.Errorf("no complete_as_of: %+v", o)
+	}
+	if _, err := e.s.attentionAll(t.Context()); err != nil {
+		t.Errorf("the alarms: %v", err)
+	}
+	if _, _, err := e.s.toolQueueTimes(t.Context(), json.RawMessage(`{}`)); err == nil {
+		t.Error("the tool did not ask for the number")
 	}
 }
