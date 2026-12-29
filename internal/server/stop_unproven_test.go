@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/github"
 	"github.com/agent-grid/agentsmith/internal/mcp"
 	"github.com/agent-grid/agentsmith/internal/scaler"
 	"github.com/agent-grid/agentsmith/internal/store"
@@ -35,7 +36,8 @@ func sameUnproven(a, b unprovenStops) bool {
 // hours of that somebody is told, once. The time is kept with the decision: a restart of
 // the server in between changes nothing. That the message went out is kept too: after a
 // restart right behind it there is no second one. The alert stays while the machine is
-// held once more, and is over as soon as the machine has work.
+// held once more, and is over as soon as the machine has work. Two holds are enough
+// here: the first one is moved back by 90 minutes once it has ended.
 func TestStopUnproven(t *testing.T) {
 	const told = "It should be off, but for hours AgentSmith"
 	h := newHeldFixture(t)
@@ -59,20 +61,19 @@ func TestStopUnproven(t *testing.T) {
 		a.rt, a.pause, a.began = x, func(context.Context) {}, h.e.now()
 	}
 	var messages []string
+	var earlier, restarted bool
 	for n, seen := 1, 0; seen < 36; n++ {
-		switch {
-		case n > 200:
+		if n > 120 {
 			t.Fatal("nobody is told")
-		case n == 40: // while the machine is held
-			restart()
-		case n%30 == 0:
+		}
+		if n%30 == 0 {
 			h.e.srv.renewAppToken(t.Context())
 		}
 		slow(true)
 		h.minute()
 		slow(false)
-		var first, last int64 // when the first hold was asked for, and when the last one ended
-		if err := h.e.st.DB.QueryRow(`SELECT COALESCE(MIN(since), 0), COALESCE(MAX(release_at), 0) FROM scaler_holds`).Scan(&first, &last); err != nil {
+		var holds, first, last int64 // when the first hold was asked for, and when the last one ended
+		if err := h.e.st.DB.QueryRow(`SELECT COUNT(*), COALESCE(MIN(since), 0), COALESCE(MAX(release_at), 0) FROM scaler_holds`).Scan(&holds, &first, &last); err != nil {
 			t.Fatal(err)
 		}
 		all, err := h.e.srv.scalerAlerts(t.Context(), h.e.now())
@@ -91,7 +92,21 @@ func TestStopUnproven(t *testing.T) {
 				messages = append(messages, x.hear(told)...)
 			}
 		}
-		if seen == 1 {
+		switch {
+		case last != 0 && !earlier: // the first hold is moved back, as if others had ended like it since
+			earlier = true
+			one := h.last().Unproven[h.id[0]]
+			one.Since = one.Since.Add(-90 * time.Minute)
+			raw, err := json.Marshal(unprovenStops{h.id[0]: one})
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.noted(string(raw))
+			h.exec(`UPDATE scaler_holds SET since = since - 90 * 60`)
+		case holds == 2 && !restarted: // while the machine is held
+			restarted = true
+			restart()
+		case seen == 1:
 			if want := "build-1 should be off, but for 2 hours AgentSmith couldn't prove that its runners have no job. It stays on and costs money. " +
 				"GitHub answered too slowly: the last check has 14 seconds for at least 9 answers (1 repository may use its runners). AgentSmith keeps trying. " +
 				"If you turn it off yourself, stop its runners first: one could get a job at any moment."; all[i].Text != want {
@@ -266,17 +281,27 @@ func TestUnprovenTries(t *testing.T) {
 	}
 }
 
-// The wait goes well each time, but GitHub can't be read right before the stop. Such a
-// hold isn't ended for that, and has no reason of its own when its time is over: what
-// refused the stop counts.
+// The wait goes well each time, and so does the last look. Only the list of the runners
+// right after it can't be read. Such a hold isn't ended for that, and has no reason of its
+// own when its time is over: what refused the stop counts.
 func TestUnprovenAtTheLastCheck(t *testing.T) {
 	h := newHeldFixture(t)
 	h.due()
-	down := func(yes bool) { h.hub(func() { h.gh.down = yes }) }
 	for range 12 {
-		down(true)
+		lists := 0 // of runs, in the last look
+		h.q.edit(func() {
+			h.q.tick = func(string) { // the lock of what GitHub answers is held
+				// The look has read the runners too: that list must be older, to be read again.
+				h.e.advance(time.Millisecond)
+				if lists++; lists == len(github.ListsForHold)+1 {
+					h.gh.down = true
+				}
+			}
+		})
 		h.minute()
-		down(false)
+		h.q.edit(func() { h.q.tick = nil })
+		h.hub(func() { h.gh.down = false })
+		h.e.advance(time.Second) // the next read doesn't share the list that failed
 		h.follow()
 		if _, phase, _ := h.hold(); phase != store.HoldWanted {
 			break

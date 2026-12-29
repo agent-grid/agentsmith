@@ -398,6 +398,7 @@ func TestHoldNeedsALookThatFits(t *testing.T) {
 			h := newHeldFixture(t)
 			try := func(x hub) (sent int) {
 				h.admit(acmeRepos(x.repos)...)
+				h.sync() // the runners' group is known only for the repositories that are watched now
 				h.q.edit(func() {
 					h.q.runs, h.q.fail = map[string][]*hubRun{}, nil
 					if x.down != "" {
