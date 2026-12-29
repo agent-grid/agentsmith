@@ -16,12 +16,14 @@ name: CI
 #   duration-weighted server race lane.
 # - race-server-third: the lane script's own tests when applicable and another
 #   duration-weighted server race lane.
-# - race-server-fourth: the race tests of every other package and another
-#   duration-weighted server race lane.
+# - race-server-fourth: the race tests of every package that no other job runs
+#   and another duration-weighted server race lane.
 # - race-server-sixth: the Windows build and vet and another duration-weighted
 #   server race lane.
-# - race-server-fifth, race-server-seventh and race-server-eighth: the remaining
-#   duration-weighted server race lanes.
+# - race-server-eighth: the race tests of internal/store and internal/burst and
+#   another duration-weighted server race lane.
+# - race-server-fifth and race-server-seventh: the remaining duration-weighted
+#   server race lanes.
 # - policy: workflow policy, gitleaks and docs tests.
 # - ui: the dashboard in headless Chromium, when what it shows may have changed.
 #   Not required yet.
@@ -552,7 +554,7 @@ jobs:
       - *paths
       - *setup-go
       - *fetch_node
-      - name: race tests outside internal/server
+      - name: race tests of the other packages
         if: steps.paths.outputs.docs_only != 'true'
         env:
           CGO_ENABLED: "1"
@@ -691,6 +693,13 @@ jobs:
       - *paths
       - *setup-go
       - *fetch_node
+      - name: race tests of internal/store and internal/burst
+        if: steps.paths.outputs.docs_only != 'true'
+        env:
+          CGO_ENABLED: "1"
+          # Both at a time, as in race-server-fourth.
+          GOFLAGS: "-p=2"
+        run: sh scripts/test-go-race.sh store-and-burst
       - run: sh scripts/test-go-race.sh eighth
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup_go.outcome == 'success' }}
         env:
