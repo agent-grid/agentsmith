@@ -13,7 +13,6 @@ func TestAlarmsCard(t *testing.T) {
 const now = new Date().toISOString();
 st = { available: true, missing: "token" };
 const sent = [];
-api.alarms = async () => st;
 await open();
 const say = what => console.log(what + ": " + [text(id("alarms-next")), text(id("alarms-said")), text(id("alarms-not-yet")).startsWith("No alarms are sent yet.") && /sign of life through a second service/.test(text(id("alarms-not-yet")))].join(" | "));
 say("start");
@@ -68,6 +67,7 @@ Node.prototype.querySelector = function (s) { return find(this, n => n !== this 
 Node.prototype.focus = function () { document.activeElement = this; };
 const { alarmsCard } = await import("./js/alarms.js");
 let st, el;
+api.alarms = async () => st;
 const id = x => find(el, n => n.attrs && n.attrs.id === x);
 const open = async () => { el = alarmsCard(ctx); await el.loaded; };
 `
@@ -81,6 +81,7 @@ func TestAlarmTokenOnlyToOwnServer(t *testing.T) {
 const TOKEN = "1234567890:OBVIOUSLY-FAKE-TEST-TOKEN-0000", calls = [], stored = [];
 for (const s of ["localStorage", "sessionStorage"]) globalThis[s] = { getItem: () => null, removeItem() {}, setItem(k, v) { stored.push(k + v); } };
 globalThis.fetch = async (url, init) => { calls.push([url, init]); return { ok: true, status: 200, headers: new Map(), text: async () => JSON.stringify(st) }; };
+api.setAlarmToken = (await import("./js/api.js?real")).api.setAlarmToken; // this harness's own client is the mock
 st = { available: true, missing: "token" };
 await open();
 id("alarms-token").value = TOKEN;
