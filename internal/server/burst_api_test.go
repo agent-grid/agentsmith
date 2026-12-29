@@ -9,6 +9,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -276,8 +277,9 @@ func TestBurstDeleteAllAndStop(t *testing.T) {
 		e.out.runners[vm.Name] = burst.Runner{ID: int64(i + 1), Name: vm.Name, Online: true, Busy: true} // the loops leave it alone
 	}
 	ctx, stop := context.WithCancel(t.Context())
-	defer stop()
 	deleting, goOn := make(chan struct{}), make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(goOn) })
+	defer func() { stop(); letGo(); e.srv.Wait() }() // also when a check stops the test
 	e.out.onDrop = func() { close(deleting); <-goOn }
 	// The loops' first runs wait for the stop, or they could send a delete too.
 	e.srv.burst.ticks = func(time.Duration) (<-chan time.Time, func()) { <-ctx.Done(); return nil, func() {} }
@@ -295,7 +297,7 @@ func TestBurstDeleteAllAndStop(t *testing.T) {
 		t.Error("Wait returned during a delete")
 	case <-time.After(100 * time.Millisecond): // only a wrong Wait returns
 	}
-	close(goOn)
+	letGo()
 	<-waited
 	if e.out.lastErr == nil || len(e.out.vms) != 1 {
 		t.Errorf("the deletes go on after the server stopped: %d VMs left", len(e.out.vms))
@@ -337,11 +339,13 @@ func TestBurstResumeDuringDeletes(t *testing.T) {
 	e := newLoopEnv(t, api.BurstOn)
 	e.row(burst.Busy, nil)
 	deleting, goOn := make(chan struct{}), make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(goOn) })
+	defer func() { letGo(); e.srv.Wait() }() // also when a check stops the test
 	e.out.onDrop = func() { close(deleting); <-goOn }
 	e.deleteAll()
 	<-deleting
 	e.mustStatus(http.StatusOK, "POST", "/api/ui/burst/resume", api.BurstConfirm{Password: testPassword})
-	close(goOn)
+	letGo()
 	e.srv.Wait()
 	if got := e.status(); got.Pause != nil || e.actions() != "dashboard burst_delete_all, dashboard burst_pause, dashboard burst_resume" || len(e.out.vms) != 0 {
 		t.Errorf("paused again: %+v; %s; %d VMs", got.Pause, e.actions(), len(e.out.vms))

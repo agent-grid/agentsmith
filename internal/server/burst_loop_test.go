@@ -588,6 +588,7 @@ func TestBurstLoopsStartAndStop(t *testing.T) {
 		orphan := burst.VMName(testInstall, burst.NewRowID())
 		e.out.vms[orphan] = burst.VM{Name: orphan}
 		ctx, stop := context.WithCancel(t.Context())
+		defer func() { stop(); e.srv.Wait() }() // also when a check stops the test
 		listing := make(chan struct{})
 		if tc.want {
 			e.out.onList = func(ctx context.Context) { close(listing); <-ctx.Done(); e.out.err = ctx.Err() }

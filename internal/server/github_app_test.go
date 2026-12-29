@@ -474,15 +474,14 @@ func TestRefreshFencedByDisconnectAndReconnect(t *testing.T) {
 			e.expireAccess()
 			gate, parked := make(chan struct{}), make(chan struct{}, 1)
 			openGate := sync.OnceFunc(func() { close(gate) })
-			// Registered after newGHEnv, so it runs before f.ts.Close: a
-			// refresh held on the gate after a failure can't hang Close.
-			t.Cleanup(openGate)
 			f.mu.Lock()
 			f.refreshGate, f.refreshParked = gate, parked
 			f.mu.Unlock()
 			done := make(chan error, 1)
 			go func() { defer close(done); _, err := e.srv.appToken(context.Background()); done <- err }()
-			defer func() { openGate(); <-done }() // also when a check stops the test
+			// Also when a check stops the test, and before f.ts.Close, which
+			// a refresh held on the gate would hang.
+			defer func() { openGate(); <-done }()
 			// Wait until the refresh request is at GitHub, blocked on the
 			// gate: holding the refresh lock is not enough, because a
 			// request that arrives later would pass and rotate the tokens

@@ -281,13 +281,16 @@ func TestAppTokenLifecycle(t *testing.T) {
 	f.set(nil)
 	e.advance(tokenRetryMax)
 	loop, stop := context.WithCancel(t.Context())
-	go e.srv.tokenLoop(loop)
+	ended := make(chan struct{})
+	go func() { defer close(ended); e.srv.tokenLoop(loop) }()
+	defer func() { stop(); <-ended }() // also when a check stops the test
 	select {
 	case <-e.srv.jobs.wake:
 	case <-time.After(30 * time.Second):
 		t.Error("the poller is not woken for the new token")
 	}
 	stop()
+	<-ended
 	st = e.cycle()
 	if got := f.usedNow(); !slices.Equal(got, []string{testAppToken(3)}) {
 		t.Fatalf("after recovery: polled with %v", got)
