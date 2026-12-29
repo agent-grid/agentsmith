@@ -146,9 +146,11 @@ func (k *keeper) round(ctx context.Context) bool {
 	})
 	failed := k.write(ctx, in, d.Writes)
 	reports = append(reports, failed...)
-	if fit && !k.renew(whole, in) {
-		fit = false
-		reports = append(reports, Report{"", NoDecision})
+	if fit && !slices.ContainsFunc(failed, func(r Report) bool { return r.Code == ListRefused || r.Code == RestartNeeded }) {
+		if code := k.renew(whole, in); code != "" {
+			fit = false
+			reports = append(reports, Report{"", code})
+		}
 	}
 	renewed, late := k.renewed(f)
 	reports = append(reports, late...)
@@ -308,12 +310,14 @@ func (k *keeper) write(ctx context.Context, in Input, writes []Write) []Report {
 		}
 		r := Report{w.MachineID, WriteFailed} // the round is over: not tried
 		if !over && ctx.Err() == nil && !k.gh.paused() {
-			// The short rest of a round is no fair try: it keeps its turn.
-			if i == 0 || time.Until(end) >= k.limits.write {
-				k.tried[w.Runner.GitHubID] = k.now()
-			}
+			// The short rest of a round is no fair try, nor is one that ends the
+			// round: it keeps its turn. The first had all of it, so it goes back.
+			began, fair := k.now(), i == 0 || time.Until(end) >= k.limits.write
 			if r.Code, over = k.writeOne(ctx, in, w); r.Code == ListRefused || r.Code == RestartNeeded {
 				r.Machine = ""
+			}
+			if i == 0 || fair && !over {
+				k.tried[w.Runner.GitHubID] = began
 			}
 		}
 		if r.Code == "" {
@@ -362,7 +366,7 @@ func (k *keeper) writeOne(ctx context.Context, in Input, w Write) (code string, 
 	}
 	if !awake || !in.stands(w, k.now()) {
 		k.tell("the decision is too old: the next round decides", about...)
-		return WriteFailed, !awake || in.age(k.now()) > maxAnswerAge
+		return WriteFailed, !awake || in.expired(k.now())
 	}
 	if !k.act {
 		k.tell("would set labels", append(about, "labels", w.Labels)...)

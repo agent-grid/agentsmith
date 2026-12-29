@@ -324,10 +324,16 @@ func (in Input) inTime(h Hold, now time.Time) bool {
 	return in.Holds.AsOf.Sub(h.Since)+in.age(now) <= maxHoldAge && now.Sub(h.Since) <= maxHoldAge
 }
 
-// stands reports whether a write may still be sent now: what it was decided
-// with is no older than an answer may be, and a stop can still follow a hold.
+// expired reports whether what was decided with is older than an answer may be.
+// That is so for every write of the round, and no fault of a machine or runner.
+func (in Input) expired(now time.Time) bool {
+	return in.age(now).Abs() > maxAnswerAge || in.Holds.recent(in.Now) && !in.Holds.recent(now)
+}
+
+// stands reports whether a write may still be sent now: the answer has not
+// expired, and a stop can still follow a hold.
 func (in Input) stands(w Write, now time.Time) bool {
-	if in.age(now).Abs() > maxAnswerAge || in.Holds.recent(in.Now) && !in.Holds.recent(now) {
+	if in.expired(now) {
 		return false
 	}
 	return !w.Hold || in.Holds != nil && slices.ContainsFunc(in.Holds.Holds, func(h Hold) bool {
