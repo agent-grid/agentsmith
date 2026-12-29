@@ -272,14 +272,8 @@ func TestHoldLookAcrossAMinute(t *testing.T) {
 				t.Fatal(err)
 			}
 			h.admit(acmeRepos(15)...)
-			// The first read is cut. Of the next one most answers are as before, and free.
-			for i := 0; len(h.open()) == 0; i++ {
-				if i == 10 {
-					t.Fatalf("not held: %+v", h.e.srv.scaler.holds.refused)
-				}
-				h.spent(0, -1, time.Hour)
-				h.turn()
-			}
+			h.spent(0, -1, time.Hour)
+			h.asks() // whole: the second list of each queue is free, as it did not change
 			id, _, _ := h.hold()
 			h.relabels(stopHeld)
 			now := h.e.now()

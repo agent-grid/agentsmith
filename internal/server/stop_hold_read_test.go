@@ -388,14 +388,13 @@ func TestHoldNeedsALookThatFits(t *testing.T) {
 		sent  int // requests for it, -1: not looked at
 		then  hub // with it the machine is held
 	}{
-		"43 repositories":         {hub{repos: 43}, holdWhy{holdTooBig, "303/300/43/0"}, 3, hub{repos: 40}},
-		"42 repositories":         {hub{repos: 42}, holdWhy{refusedTooMuch, ""}, -1, hub{repos: 40}},
+		"43 repositories":         {hub{repos: 43}, holdWhy{holdTooBig, "303/300/43/0"}, 3, hub{repos: 42}},
 		"300 open runs":           {hub{repos: 2, runs: 300}, holdWhy{holdTooBig, "316/300/2/300"}, 3 + 14, hub{repos: 2, runs: 200}},
 		"300, and one is unread":  {hub{repos: 2, runs: 300, down: "acme/lib-1"}, holdWhy{holdTooBig, "316/300/2/300"}, -1, hub{repos: 2}},
 		"only one is unread":      {hub{repos: 2, down: "acme/lib-1"}, holdWhy{holdReadFailed, "acme/lib-1"}, -1, hub{repos: 2}},
 		"95 runs that are over":   {hub{repos: 2, runs: 95, over: true, limit: 1000}, holdWhy{refusedTooMuch, ""}, -1, hub{repos: 2, limit: 1000}},
 		"a busy hour":             {hub{repos: 1, runs: 120, used: 183}, holdWhy{refusedTooMuch, ""}, -1, hub{repos: 1, runs: 120}},
-		"1,000 requests an hour":  {hub{repos: 16, limit: 1000}, holdWhy{holdTooBig, "114/110/16/0"}, 3, hub{repos: 13, limit: 1000}},
+		"1,000 requests an hour":  {hub{repos: 16, limit: 1000}, holdWhy{holdTooBig, "114/110/16/0"}, 3, hub{repos: 15, limit: 1000}},
 		"none left for any check": {hub{repos: 1, limit: 500}, holdWhy{holdTooBig, "2/0/0/0"}, 0, hub{repos: 1}},
 	} {
 		t.Run(name, func(t *testing.T) {
