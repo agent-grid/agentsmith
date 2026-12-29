@@ -117,6 +117,34 @@ func TestMCPRunnerListTimeRewritten(t *testing.T) {
 		f.at(23).beat("a!")
 		f.wantList("the next one", "as of 23, current, seen 23")
 	}
+	// A failed scan was held up too and came first: its sent_at is usable by then,
+	// and above the rewritten one.
+	f = newIdleFixture(t)
+	f.agent = 312 * time.Second
+	f.at(10).beat("a!")
+	f.agent, f.noList = 299*time.Second, true // sent at 12
+	f.at(25).beat()
+	f.agent, f.noList = 286*time.Second, false // sent at 0
+	f.at(26).beat("a")
+	f.wantList("one held up behind a failed scan", "as of 26, not current, seen 26")
+	f.agent = 299 * time.Second
+	f.at(36).beat("a!")
+	f.wantList("the next one", "as of 36, current, seen 36")
+	// Both clocks were an hour ahead, and the server's was set right: the newest
+	// usable sent_at is from before that.
+	f = newIdleFixture(t)
+	f.at(3600).beat("a")
+	f.at(0)
+	if err := f.e.st.ForgetReadsAhead(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f.agent = 312 * time.Second
+	f.at(10).beat("a!")
+	f.agent = 299 * time.Second // sent at 0 by the same clock
+	f.at(13).beat("a")
+	f.wantList("one held up after the server's clock was set back", "as of 13, not current, seen 13")
+	f.at(23).beat("a!")
+	f.wantList("the next one", "as of 23, current, seen 23")
 	// The server had the same wrong clock, and only it was set back.
 	f = newIdleFixture(t)
 	f.at(3600).beat("a")

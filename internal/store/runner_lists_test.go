@@ -133,13 +133,27 @@ func TestForgottenRunnerReports(t *testing.T) {
 	step(3590, false)
 	idle("idle", true)
 	forget(0)
-	idle("idle last, forgotten", false)
+	idle("idle last, forgotten", true)
 	step(3590, false)
 	step(3600, true)
 	forget(0)
 	idle("busy last, both forgotten", false)
+	// Not busy, and not proven idle either: a job may run that nobody sees.
 	step(20, false)
+	step(3590, false)
+	now = 3600
+	if _, err := s.ApplyHeartbeat(t.Context(), "m_a", at(now), api.Heartbeat{SentAt: at(0), Host: api.Host{OS: "linux"}, RunnersOK: true,
+		Runners: []api.RunnerState{{RootHash: "000000000001", Name: "build-1-a", Listener: true, Exposed: []string{api.ExposedUnknown}}}}); err != nil {
+		t.Fatal(err)
+	}
+	idle("not proven idle", false)
+	forget(30)
+	idle("not proven idle, both forgotten", false)
+	step(40, false)
 	idle("idle again", true)
+	if quiet, err := s.RunnerIdleSince(t.Context(), at(40)); err != nil || !quiet[[2]string{"m_a", "000000000001"}].Equal(at(40)) {
+		t.Errorf("idle since %v, want 40, %v", quiet, err)
+	}
 	step(1000, false)
 	step(2000, true)
 	forget(1500) // set back twice: first only the last report is ahead
@@ -192,7 +206,7 @@ func TestForgottenReportKeepsTheOther(t *testing.T) {
 		{3600, 80, 0, 80},
 		{95, 80, 95, 80},
 		{3600, 3590, 0, unknown},
-		{3600, 3600, 0, unknown},
+		{3600, 3600, 0, 0},
 	} {
 		unix := func(n int) int64 {
 			if n == unknown {

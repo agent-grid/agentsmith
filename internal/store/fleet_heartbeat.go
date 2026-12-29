@@ -56,11 +56,16 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 	// that ForgetReadsAhead wrote: the server saw no silence then.
 	var prevSeen, storedSent sql.NullInt64
 	var storedSubsec int64
-	var storedRewritten bool // its sent_at was the server's: above every usable one
+	// storedRewritten: its sent_at was the server's. It is above every usable one so
+	// far, or as far ahead of its own receipt, which its runners have, as is allowed:
+	// a later usable one, or one from before the clock was set back, can be higher.
+	var storedRewritten bool
 	// The snapshot watermark is unchanged until this transaction applies
 	// the runner report, so read it with the previous receipt.
 	if err := tx.QueryRowContext(ctx, `SELECT CASE WHEN heartbeat_received_ns IS NOT NULL THEN last_seen_at END,
-		runners_sent_at, runners_sent_subsec_ns, COALESCE(runners_sent_at > COALESCE(drain_ready_sent_at, 0), 0) FROM machines WHERE id = ?`, machineID).
+		runners_sent_at, runners_sent_subsec_ns, COALESCE(runners_sent_at > COALESCE(drain_ready_sent_at, 0)
+			OR runners_sent_at >= (SELECT NULLIF(MAX(last_seen_at), 0) FROM runners WHERE machine_id = machines.id) + ?, 0) FROM machines WHERE id = ?`,
+		int64(SampleMaxFuture/time.Second), machineID).
 		Scan(&prevSeen, &storedSent, &storedSubsec, &storedRewritten); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return out, err
 	}
