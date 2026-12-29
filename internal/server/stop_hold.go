@@ -143,16 +143,16 @@ func (r holdReason) String() string {
 }
 
 // endHold lets the machine's runners go, unless a stop was sent under the hold
-// and may still turn the machine off, and notes in h that it did and why.
+// and may still turn the machine off, and notes in h that it did, when and why.
 func (s *Server) endHold(ctx context.Context, h *store.ScalerHold, why holdWhy) error {
-	reason := holdReason{Why: why.Why, Detail: why.Detail}.String()
-	err := s.Store.ReleaseHold(ctx, h.ID, s.Now(), reason)
+	now, reason := s.Now(), holdReason{Why: why.Why, Detail: why.Detail}.String()
+	err := s.Store.ReleaseHold(ctx, h.ID, now, reason)
 	if errors.Is(err, store.ErrHoldSent) {
 		return nil
 	}
 	if err == nil {
-		h.Phase, h.Reason = store.HoldRelease, reason
-		s.Log.Info("scaler hold let go", "hold", h.ID, "machine_id", h.MachineID, "why", why.Why, "detail", why.Detail)
+		h.Phase, h.PhaseAt, h.Reason = store.HoldRelease, now, reason
+		s.Log.Info("scaler hold ended", "hold", h.ID, "machine_id", h.MachineID, "why", why.Why, "detail", why.Detail)
 	}
 	return err
 }
@@ -344,7 +344,7 @@ func (s *Server) checkHold(ctx context.Context, h store.ScalerHold, off time.Tim
 	}
 	if v.end.Why != "" {
 		if err := s.endHold(ctx, &h, v.end); err != nil {
-			s.Log.Warn("a hold could not be let go", "hold", h.ID, "err", err)
+			s.Log.Warn("a hold could not be ended", "hold", h.ID, "err", err)
 		}
 		return false
 	}
@@ -669,9 +669,11 @@ func (s *Server) watchHold(ctx context.Context, m heldMachine, r *holdRead, watc
 	return nil
 }
 
-// closeHold closes a hold that was let go once r shows every runner with the
-// labels it had. One that GitHub no longer has is done after two reads in a row
-// without it: a single one can miss it.
+// closeHold closes a hold that ended once r shows every runner with the labels it
+// had. One that GitHub no longer has is done after two reads in a row without it:
+// a single one can miss it. r has to begin StopHoldSettle after the end at least:
+// until then stop-hold can still come. When the end lies ahead, the clock was set
+// back. Such a hold doesn't wait: the keeper takes no answer that has one.
 func (s *Server) closeHold(ctx context.Context, m heldMachine, r *holdRead) error {
 	c := &s.scaler.holds
 	c.mu.Lock()
@@ -696,7 +698,7 @@ func (s *Server) closeHold(ctx context.Context, m heldMachine, r *holdRead) erro
 		}
 	}
 	c.mu.Unlock()
-	if !back {
+	if age := r.began.Sub(m.PhaseAt); !back || age >= 0 && age < scaler.StopHoldSettle {
 		return nil
 	}
 	reason := readHoldReason(m.Reason)

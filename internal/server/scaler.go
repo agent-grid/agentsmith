@@ -288,7 +288,7 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 	if in.StopsHeld == "" && !in.Incomplete { // stops are held while the jobs are stale too
 		s.scaler.decided.Store(now.Unix())
 		if err := s.dropHolds(ctx, now, d); err != nil {
-			s.Log.Warn("holds that no stop needs could not be let go", "err", err)
+			s.Log.Warn("holds that no stop needs could not be ended", "err", err)
 		}
 	}
 	if d.Stale != last.Stale {

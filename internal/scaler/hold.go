@@ -20,6 +20,12 @@ const StopHoldLabel = "stop-hold"
 // left 14 s.
 const StopHoldWait = 300 * time.Second
 
+// StopHoldSettle is how long after its end a hold stays open at least, so that it
+// still explains a stop-hold that comes late. The keeper writes a label at most
+// 75 s after it asked which machines are held: an answer is good for 60 s, and a
+// write takes up to 15 s. The rest is for GitHub to show it.
+const StopHoldSettle = 2 * time.Minute
+
 // The phases of a hold as programs outside see them (MCP scaler_holds). A
 // closed hold is not shown.
 const (

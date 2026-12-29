@@ -3,6 +3,7 @@
 package server
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -38,12 +39,11 @@ func TestHoldAfterRestart(t *testing.T) {
 // runners' owner lets it go by itself then.
 func TestHoldGivesUp(t *testing.T) {
 	for name, c := range map[string]struct {
-		off   bool // its labels
-		phase string
-		last  string
+		off  bool // its labels
+		last string
 	}{
-		"its labels stay on":   {false, store.HoldClosed, holdLabelsOn}, // nothing to put back
-		"GitHub can't be read": {true, store.HoldRelease, holdReadFailed},
+		"its labels stay on":   {false, holdLabelsOn}, // and yet it is not closed at once: stop-hold can still come
+		"GitHub can't be read": {true, holdReadFailed},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHeldFixture(t)
@@ -61,10 +61,91 @@ func TestHoldGivesUp(t *testing.T) {
 				t.Errorf("before it was let go: %q", got)
 			}
 			h.turn()
-			h.wantHold(c.phase, holdWhy{holdTooLong, c.last})
+			h.wantHold(store.HoldRelease, holdWhy{holdTooLong, c.last})
 			h.wantSent()
 		})
 	}
+}
+
+// What endHold notes in the copy of its caller, who goes on with it, is what it
+// stored.
+func TestHoldEndIsNoted(t *testing.T) {
+	h := newHeldFixture(t)
+	h.asks()
+	stored := func() store.ScalerHold {
+		holds, err := h.e.st.ScalerHolds(t.Context())
+		if err != nil || len(holds) != 1 {
+			t.Fatal(holds, err)
+		}
+		return holds[0]
+	}
+	noted := stored()
+	h.e.advance(time.Minute)
+	if err := h.e.srv.endHold(t.Context(), &noted, holdWhy{holdTooLong, holdLabelsOn}); err != nil {
+		t.Fatal(err)
+	}
+	if got := stored(); noted.Phase != got.Phase || !noted.PhaseAt.Equal(got.PhaseAt) || noted.Reason != got.Reason {
+		t.Errorf("noted %+v, stored %+v", noted, got)
+	}
+}
+
+// ends is a machine whose hold ended half a minute after the last read, with its
+// labels on all the time.
+func (h *heldFixture) ends() {
+	h.t.Helper()
+	h.asks()
+	h.e.advance(holdEvery / 2)
+	h.live(false, false)
+	h.follow()
+	h.wantHold(store.HoldRelease, holdWhy{holdSwitchedOff, ""})
+}
+
+// A hold is closed by a read that begins at least two minutes after it ended. When
+// that read ends does not count, and neither does a restart in between. When the
+// clock was set back to before the end, the hold must not wait until it catches up:
+// the keeper takes no answer with a phase that is yet to begin.
+func TestHoldClosesTwoMinutesAfterItsEnd(t *testing.T) {
+	for after, phase := range map[time.Duration]string{
+		2*time.Minute - time.Second: store.HoldRelease,
+		2 * time.Minute:             store.HoldClosed,
+		-time.Minute:                store.HoldClosed,
+	} {
+		for _, restarted := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%v, restarted %v", after, restarted), func(t *testing.T) {
+				h := newHeldFixture(t)
+				h.ends()
+				h.e.advance(after)
+				if restarted {
+					h.e.srv = h.restart()
+					h.e.srv.renewAppToken(t.Context())
+				}
+				h.hub(func() { h.gh.during = func() { h.e.advance(time.Second) } })
+				h.follow()
+				h.wantHold(phase, holdWhy{holdSwitchedOff, ""})
+			})
+		}
+	}
+}
+
+// The program that changes the labels may act on an answer from before the end, so
+// stop-hold can come when the machine is not held any more. The hold is still open
+// then: the labels go back, and somebody is told when they don't.
+func TestHoldOutlastsALateLabel(t *testing.T) {
+	h := newHeldFixture(t)
+	h.ends()
+	h.e.advance(holdEvery / 2)
+	h.follow() // no label is missing
+	h.wantHold(store.HoldRelease, holdWhy{holdSwitchedOff, ""})
+	h.relabels(stopHeld)
+	for range 10 {
+		h.turn()
+		h.wantHold(store.HoldRelease, holdWhy{holdSwitchedOff, ""})
+	}
+	h.wantAlerts("labels_not_back 1")
+	h.keeper()
+	h.turn()
+	h.wantHold(store.HoldClosed, holdWhy{holdSwitchedOff, ""})
+	h.wantAlerts()
 }
 
 // A wait that has to begin again right before its end still fits in.
@@ -348,6 +429,8 @@ func TestHoldClosesWithoutGoneRunners(t *testing.T) {
 	// So it does when the clock was set back.
 	h = newHeldFixture(t)
 	h.lets(false)
+	h.turn()
+	h.turn()
 	gone(h, true)
 	h.turn()
 	h.e.advance(-time.Minute)
@@ -355,6 +438,17 @@ func TestHoldClosesWithoutGoneRunners(t *testing.T) {
 	h.wantHold(store.HoldRelease, holdWhy{holdJobWaits, "acme/web"})
 	h.turn()
 	h.wantHold(store.HoldClosed, holdWhy{holdJobWaits, "acme/web"})
+
+	// Nor is it closed before the two minutes after its end are over.
+	h = newHeldFixture(t)
+	h.asks()
+	gone(h, true)
+	h.live(false, false)
+	for _, phase := range []string{store.HoldRelease, store.HoldRelease, store.HoldClosed} { // the first read right at its end
+		h.e.advance(holdEvery)
+		h.follow()
+		h.wantHold(phase, holdWhy{holdSwitchedOff, ""})
+	}
 
 	// A read that failed is none.
 	h = newHeldFixture(t)

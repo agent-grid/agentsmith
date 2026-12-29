@@ -168,6 +168,7 @@ Such a program reads the tool `scaler_holds` over [MCP](connect-an-agent.md). It
 - **A runner of an organization** has to be in a group that is limited to selected repositories, and the dashboard has to watch all of them.
 - **No workflow may ask for the label `stop-hold`.**
 - **The waiting jobs** have to be read at least every 90 seconds (`queue_interval_s`; with a GitHub App it is 60 unless you change it).
+- **The program must not act on an answer that is over a minute old.** The dashboard closes a hold 2 minutes after its end at the earliest. A `stop-hold` that is set later belongs to no hold: the runner gets no jobs, and the dashboard doesn't warn.
 
 A job that waits and could run on the machine ends the hold, so with one pool of equal runners machines are stopped only when nothing waits. See SPEC.md §3.10 "The hold before a stop".
 

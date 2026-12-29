@@ -76,8 +76,10 @@ func TestHoldStatus(t *testing.T) {
 	h.says(0, &api.ScalerHold{Phase: "release", Why: holdJobWaits, Detail: "acme/web", Until: off})
 	h.relabels(customS)
 	h.turn()
+	h.says(0, &api.ScalerHold{Phase: "release", Why: holdJobWaits, Detail: "acme/web", Until: off}) // stop-hold can still come
+	h.turn()
 	h.says(0, &api.ScalerHold{Phase: "closed", Why: holdJobWaits, Detail: "acme/web", Until: off})
-	for range 12 {
+	for range 11 {
 		h.turn()
 	}
 	h.says(0, &api.ScalerHold{Phase: "closed", Why: holdJobWaits, Detail: "acme/web", Until: off})
@@ -97,6 +99,7 @@ func TestHoldStatusOfAStop(t *testing.T) {
 	h.turn()
 	h.says(0, &api.ScalerHold{Phase: "release", Why: holdStopped, Until: new(time.Time)})
 	h.relabels(customS)
+	h.turn()
 	h.turn()
 	h.says(0, &api.ScalerHold{Phase: "closed", Why: holdStopped, Until: new(time.Time)})
 }
