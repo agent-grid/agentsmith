@@ -48,6 +48,15 @@ func queueReadTime(interval time.Duration) time.Duration {
 // when that read ran longer: the next starts at once.
 func queueDue(start time.Time, interval time.Duration) time.Time { return start.Add(interval) }
 
+// nextQueue is when the next fast read is due at interval.
+func (j *jobsState) nextQueue(interval time.Duration) time.Time {
+	due := queueDue(j.queueStart, interval)
+	if !j.queueBy.IsZero() {
+		due = minTime(due, j.queueBy)
+	}
+	return due
+}
+
 // queueInterval is the fast read's interval in effect; a minute when the
 // settings can't be read.
 func (s *Server) queueInterval(ctx context.Context) time.Duration {
@@ -134,6 +143,7 @@ func (s *Server) queueCycle(ctx context.Context) (time.Duration, error) {
 // effect. It never touches the full sync's status, budget count or listing progress.
 // inSync: a full sync is running, and makes it between two of its requests.
 func (s *Server) fastRead(ctx context.Context, now time.Time, inSync bool) (time.Duration, error) {
+	s.jobs.queueBy = time.Time{}
 	settings, err := s.Store.Settings(ctx)
 	if err != nil {
 		return time.Minute, err
@@ -205,6 +215,15 @@ func (s *Server) fastRead(ctx context.Context, now time.Time, inSync bool) (time
 		q.PauseReason, q.PausedUntil, q.PausedSince = c.pause.kind, &c.pause.at, last.PausedSince
 		if last.PauseReason == "" || q.PausedSince == nil || store.Ahead(*q.PausedSince, now) { // or the clock was set back
 			q.PausedSince = &now
+		}
+		// The end of its own hourly cap frees only a minute's requests, too few
+		// for a whole read.
+		if c.pause.kind != api.GitHubPauseBudget {
+			// A read goes by whole seconds (now), so it is still paused in the
+			// second in which the pause ends. Never sooner than in one second: a
+			// read that ran past the end would be followed at once.
+			end := c.pause.at.Add(time.Second - 1).Truncate(time.Second)
+			s.jobs.queueBy = time.Now().Add(max(time.Second, end.Sub(s.Now())))
 		}
 	case !ok:
 		if !q.Failed || q.FailedSince == nil {
