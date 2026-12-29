@@ -55,7 +55,7 @@ UI: **Organization → Settings → Actions → Runner groups → the group → 
 
 ### 2.2 Fork pull request approval: all external contributors
 
-The one setting that holds back a fork's workflow run. Set it at the **organization and the repo**.
+The one setting that holds back an external contributor's workflow run. Set it at the **organization and the repo**.
 
 ```sh
 # Organization.
@@ -71,7 +71,8 @@ UI: **Settings → Actions → General → Fork pull request workflows from outs
 
 - Only `all_external_contributors` is acceptable. `first_time_contributors_new_to_github` and `first_time_contributors` let a repeat contributor's fork run start unapproved.
 - **While the repo was private, the repo-level call returned `422` ("not allowed for private repositories").** Set the org level before, and the repo level **immediately after going public**. Read it back.
-- A public repo can't turn fork workflows off: only this policy holds them.
+- A public repo can't turn fork workflows off: only this policy holds them, and only for external contributors.
+- GitHub looks at the pull request's author and at the person who triggered the event. Members of the organization and members or owners of the repository are exempt, so their forks' workflows need no approval. Make only people members whom you trust to run code on your runners. ([GitHub's policy](https://docs.github.com/en/organizations/managing-organization-settings/disabling-or-limiting-github-actions-for-your-organization#configuring-required-approval-for-workflows-from-public-forks))
 
 ### 2.3 Workflow token: read-only, can't approve pull requests
 
@@ -260,13 +261,13 @@ The docs website still deploys from a shared runner ([#669](https://github.com/a
 > [!CAUTION]
 > **Never click "Approve and run" on a fork pull request.**
 
-A fork can edit its own workflow file, drop the `if:` guard and name any runner group or label the repo can reach. Once you approve, that workflow runs on your persistent machines. Only the approval setting (2.2) stands in between.
+A fork can edit its own workflow file, drop the `if:` guard and name any runner group or label the repo can reach. Once you approve, that workflow runs on your persistent machines. Only the approval setting (2.2) stands in between, and it covers external contributors only.
 
-**What happens to a fork pull request**
+**What happens to an external contributor's fork pull request**
 
 ```mermaid
 flowchart LR
-  F[Fork pull request] --> A{Run approved?}
+  F["External contributor's<br/>fork pull request"] --> A{Run approved?}
   A -->|No| P["Checks stay pending<br/>nothing runs"]
   A -->|"Yes: never do this"| R["Fork's workflow runs<br/>on your runners"]
   F --> M["Maintainer reads the diff,<br/>pushes it as a same-repo branch"]
@@ -287,7 +288,7 @@ To get CI on an outside contribution:
    Close the original with a link.
 3. If a fork run is **ever approved by mistake**, cancel it at once (`gh run cancel RUN_ID -R ORG/REPO`, or **Actions → the run → Cancel workflow**). Treat any runner that took a job as compromised: drain it, rotate the credentials on it and rebuild it.
 
-An unapproved fork pull request shows "Waiting for approval" and can't merge until you re-push it. Say so in your CONTRIBUTING; AgentSmith's [for maintainers](../CONTRIBUTING.md#for-maintainers) section has wording.
+An external contributor's unapproved fork pull request shows "Waiting for approval" and can't merge until you re-push it. Say so in your CONTRIBUTING; AgentSmith's [for maintainers](../CONTRIBUTING.md#for-maintainers) section has wording.
 
 ## 🔑&nbsp;5. Optional extra lock: a workflow allowlist
 
