@@ -35,7 +35,7 @@ func Main(args []string, stdout, stderr io.Writer) error {
 	var asJSON, online, watchOnly bool
 	if args[0] == "check" {
 		flags.BoolVar(&asJSON, "json", false, "print the result as one JSON object")
-		flags.BoolVar(&online, "online", false, "also read the server, GitHub and Azure; changes nothing")
+		flags.BoolVar(&online, "online", false, "also ask the server and GitHub; changes nothing")
 	} else {
 		flags.BoolVar(&watchOnly, "watch-only", false, "say what would be written, and write nothing")
 	}
