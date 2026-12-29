@@ -47,6 +47,9 @@ func (e *alarmEnv) RoundTrip(r *http.Request) (*http.Response, error) {
 	if e.during != nil {
 		e.during(r, method)
 	}
+	if err := r.Context().Err(); err != nil && method == "sendMessage" {
+		return nil, err
+	}
 	if e.cut {
 		return nil, errors.New("no route for " + r.URL.String())
 	}
@@ -608,8 +611,12 @@ func TestAlarmChangeIsWhole(t *testing.T) {
 // leaving sends a request whose browser goes away before the answer.
 func (e *alarmEnv) leaving(ctx context.Context, method, path string, body any) {
 	e.t.Helper()
-	raw, _ := json.Marshal(body)
-	req, err := http.NewRequestWithContext(ctx, method, e.ts.URL+"/api/ui/alarms"+path, strings.NewReader(string(raw)))
+	var raw io.Reader // none for nil: a server sees that the browser left only once a body is read
+	if body != nil {
+		b, _ := json.Marshal(body)
+		raw = strings.NewReader(string(b))
+	}
+	req, err := http.NewRequestWithContext(ctx, method, e.ts.URL+"/api/ui/alarms"+path, raw)
 	if err != nil {
 		e.t.Fatal(err)
 	}
