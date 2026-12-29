@@ -41,6 +41,7 @@ const (
 	azureNotFound    = azurepower.CodeNotFound
 	azureInvalid     = azurepower.CodeInvalid
 	azureUnavailable = azurepower.CodeUnavailable
+	azureRateLimited = azurepower.CodeRateLimited
 	azureLocked      = azurepower.CodeLocked
 )
 

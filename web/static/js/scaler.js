@@ -214,7 +214,7 @@ function details(set, st, limit, names, since, age) {
     { label: '$ an hour', num: true, cell: m => (typeof m.usd_per_hour === 'number' ? usd(m.usd_per_hour) : na()) },
   ], st.machines, { rowKey: m => `scaler-machine:${m.machine_id}`, cls: 'burst-vms' })
     : h('p', { class: 'small muted', 'data-scope': 'scaler-machines-none' }, !set.machines.length ? 'No machines are listed.'
-      : `${set.machines.length} listed. ${set.mode === 'off' ? 'Nothing looks at them while this is off, so their state is not known here.' : 'Their state is not known yet.'}`);
+      : `${set.machines.length} listed. ${set.mode === 'off' ? 'No decision is made about them while this is off, so their state is not known here.' : 'Their state is not known yet.'}`);
   const actions = st && st.actions.length ? ui.table([
     { label: 'Machine', cell: a => names[a.machine_id] || na() },
     { label: 'Action', cell: a => (a.action === 'stop' ? 'Stop' : 'Start') },

@@ -4,13 +4,11 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
-	"github.com/agent-grid/agentsmith/internal/mcp"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
@@ -58,8 +56,6 @@ type guardSeen struct {
 	// Moved is the read before the one that found a later time: the earliest
 	// that the renewal can have been. Zero: none was seen.
 	Moved time.Time `json:"moved"`
-	// Found is the read that found it: the latest that the renewal can have been.
-	Found time.Time `json:"found"`
 }
 
 // next is g after clock was read at now.
@@ -67,23 +63,18 @@ func (g guardSeen) next(clock string, now time.Time) guardSeen {
 	// Only the wall clock: the monotonic one that time.Now adds hides that the
 	// clock was set back, and stands still while the host sleeps.
 	now = now.Round(0)
-	h, m := int(clock[0]-'0')*10+int(clock[1]-'0'), int(clock[2]-'0')*10+int(clock[3]-'0')
-	y, mo, d := now.UTC().Date()
-	due := time.Date(y, mo, d, h, m, 0, 0, time.UTC)
-	if !due.After(now) {
-		due = due.AddDate(0, 0, 1)
-	}
-	out := guardSeen{Clock: clock, Due: due, Read: now, Since: g.Since, Moved: g.Moved, Found: g.Found}
+	due := nextAt(clock, now)
+	out := guardSeen{Clock: clock, Due: due, Read: now, Since: g.Since, Moved: g.Moved}
 	gap := now.Sub(g.Read)
 	switch {
 	case gap < 0 || gap > guardMoved, // the clock was set back, or nobody looked for too long
 		clock != g.Clock && due.Before(g.Due),          // moved back by somebody
 		clock != g.Clock && due.Sub(g.Due) > guardJump: // the same, to before now: so it is due tomorrow
-		out.Since, out.Moved, out.Found = now, time.Time{}, time.Time{}
+		out.Since, out.Moved = now, time.Time{}
 	case clock != g.Clock:
-		out.Moved, out.Found = g.Read, now
+		out.Moved = g.Read
 	case !due.Equal(g.Due): // the same time a day later: it passed, and nobody renewed it
-		out.Since, out.Moved, out.Found = time.Time{}, time.Time{}, time.Time{} // stale until it moves, not waiting
+		out.Since, out.Moved = time.Time{}, time.Time{} // stale until it moves, not waiting
 	}
 	return out
 }
@@ -109,13 +100,7 @@ type guardState struct {
 	mu     sync.Mutex
 	loaded bool
 	seen   map[string]guardSeen
-	faults map[string]guardFault  // of the last read; not stored, the first read after a restart finds it again
 	reads  map[string]*sync.Mutex // one read of a VM at a time, so that none is noted after a later one
-}
-
-type guardFault struct {
-	why, detail string
-	since       time.Time
 }
 
 // readGuard reads the VM's shutdown time and notes it. why is "" when there is
@@ -135,7 +120,30 @@ func (s *Server) readGuard(ctx context.Context, power machinePower, vmID string)
 	one.Lock()
 	defer one.Unlock()
 
-	now := s.Now() // before the request: a time that passes during it is not taken for tomorrow's
+	now, clock, why, detail := s.askShutdown(ctx, power, vmID)
+	if ctx.Err() != nil {
+		return seen, cmp.Or(why, guardUnreadable), detail // the server stops: that is no fault of the guard
+	}
+	s.watchRead(vmID, clock, why, detail, now)
+	if why == guardUnreadable {
+		return seen, why, detail // says nothing about the time
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	s.loadGuard(ctx)
+	if why != "" {
+		delete(g.seen, key) // whatever comes after it has to prove itself again
+	} else {
+		seen = g.seen[key].next(clock, now)
+		g.seen[key] = seen
+	}
+	s.saveGuard(ctx)
+	return seen, why, ""
+}
+
+// askShutdown asks Azure for the VM's shutdown time. why is "" when there is one.
+func (s *Server) askShutdown(ctx context.Context, power machinePower, vmID string) (now time.Time, clock, why, detail string) {
+	now = s.Now() // before the request: a time that passes during it is not taken for tomorrow's
 	callCtx, cancel := context.WithTimeout(ctx, azureCall)
 	defer cancel()
 	schedule, err := power.Schedule(callCtx, vmID)
@@ -147,35 +155,16 @@ func (s *Server) readGuard(ctx context.Context, power machinePower, vmID string)
 	case schedule.Clock == "":
 		why = guardWrong
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if ctx.Err() != nil {
-		return seen, cmp.Or(why, guardUnreadable), detail // the server stops: that is no fault of the guard
+	return now, schedule.Clock, why, detail
+}
+
+// readShutdown reads it for the watch only.
+func (s *Server) readShutdown(ctx context.Context, power machinePower, vmID string) (_ guardSeen, why, detail string) {
+	now, clock, why, detail := s.askShutdown(ctx, power, vmID)
+	if ctx.Err() == nil {
+		s.watchRead(vmID, clock, why, detail, now)
 	}
-	if why == "" {
-		delete(g.faults, key)
-	} else {
-		if g.faults == nil {
-			g.faults = map[string]guardFault{}
-		}
-		fault := guardFault{why, detail, now.Round(0)}
-		if old, ok := g.faults[key]; ok && old.why == why && !now.Before(old.since) {
-			fault.since = old.since
-		}
-		g.faults[key] = fault
-	}
-	if why == guardUnreadable {
-		return seen, why, detail // says nothing about the time
-	}
-	s.loadGuard(ctx)
-	if why != "" {
-		delete(g.seen, key) // whatever comes after it has to prove itself again
-	} else {
-		seen = g.seen[key].next(schedule.Clock, now)
-		g.seen[key] = seen
-	}
-	s.saveGuard(ctx)
-	return seen, why, ""
+	return guardSeen{}, why, detail
 }
 
 // loadGuard is called with guard.mu held, as is saveGuard. What can't be read
@@ -226,20 +215,21 @@ func (s *Server) readGuards(ctx context.Context) {
 		}
 		return
 	}
-	g := &s.scaler.guard
-	g.mu.Lock()
-	for key := range g.faults { // one that comes back to the list begins anew
-		if set.Mode == api.ScalerOff || set.GuardLeadS == 0 || !slices.ContainsFunc(set.Machines, func(m api.ScalerMachine) bool { return strings.ToLower(m.AzureID) == key }) {
-			delete(g.faults, key)
-		}
-	}
-	g.mu.Unlock()
-	if set.Mode == api.ScalerOff || set.GuardLeadS == 0 {
+	if set.GuardLeadS == 0 {
+		s.forgetWatch(ctx)
 		return
 	}
+	seen, err := s.watch(ctx, set, s.Now(), true)
+	if err != nil && ctx.Err() == nil {
+		s.Log.Warn("could not bring the watch over the shutdown times up to date", "err", err)
+	}
+	defer s.watchDone(ctx, set)
 	power, err := s.scaler.azurePower(set.Azure, s.Now())
-	if err != nil {
-		return // the alert azure_sign_in says so
+	if err != nil { // the alert azure_sign_in says so
+		for _, m := range set.Machines {
+			s.watchRead(m.AzureID, "", guardUnreadable, azureCredential, s.Now())
+		}
+		return
 	}
 	var all sync.WaitGroup
 	room := make(chan struct{}, 4) // calls at once
@@ -250,12 +240,23 @@ func (s *Server) readGuards(ctx context.Context) {
 		all.Go(func() {
 			room <- struct{}{}
 			defer func() { <-room }()
-			if _, why, detail := s.readGuard(ctx, power, m.AzureID); why != "" && ctx.Err() == nil {
+			read := s.readGuard
+			if set.Mode == api.ScalerOff { // for the watch alone: no start needs a proof
+				read = s.readShutdown
+			}
+			if _, why, detail := read(ctx, power, m.AzureID); why != "" && ctx.Err() == nil {
 				s.Log.Warn("scaler guard", "machine_id", m.MachineID, "why", why, "detail", detail)
+			}
+			if seen[m.MachineID].Aside {
+				s.watchPower(ctx, power, m)
 			}
 		})
 	}
 	all.Wait()
+	if set.Mode == api.ScalerOff {
+		return
+	}
+	g := &s.scaler.guard
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	// Not at once: one that is about to be listed (scalerGates) is seen here
@@ -308,15 +309,6 @@ func (g *startGuard) expired() bool {
 	return age < 0 || age > guardFresh || g.seen.why(now, g.lead) != ""
 }
 
-// ends is whether Azure is going to turn the machine off, as of the last read:
-// too little time is left, or it was surely not renewed for guardMoved. why
-// dates a renewal as early as it can have been, to refuse a start; here that
-// would be a false alarm whenever a few reads fail.
-func (g guardSeen) ends(lead time.Duration) bool {
-	last := cmp.Or(g.Found, g.Moved, g.Since) // no Found: stored by a server before it had that
-	return g.Due.Sub(g.Read) < lead || g.Read.Sub(last) > guardMoved
-}
-
 // setAside is which machines the owner set aside, by id: they are never started,
 // and nobody has to renew their shutdown time meanwhile. None when the owner's
 // rules can't be read.
@@ -333,70 +325,4 @@ func (s *Server) setAside(ctx context.Context, machines []api.ScalerMachine) (ma
 		aside[m.MachineID] = rule.HandsOff
 	}
 	return aside, nil
-}
-
-// guardAlerts is what a person has to know of the machines that are on (by id):
-// Azure is about to turn them off with their jobs, because nobody renews their
-// time, or it would never turn them off.
-func (s *Server) guardAlerts(ctx context.Context, set api.ScalerSettings, on map[string]time.Time, now time.Time, name func(string) string, add func(code, severity, machine string, since *time.Time, format string, args ...any)) error {
-	if set.GuardLeadS == 0 {
-		return nil
-	}
-	aside, err := s.setAside(ctx, set.Machines)
-	if err != nil {
-		return err
-	}
-	g := &s.scaler.guard
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	s.loadGuard(ctx)
-	var ends, missing []string // machine ids
-	var due, since time.Time   // the earliest of each
-	var words string           // of the first one missing
-	for _, m := range set.Machines {
-		if _, ok := on[m.MachineID]; !ok || aside[m.MachineID] {
-			continue
-		}
-		key := strings.ToLower(m.AzureID)
-		seen, watched := g.seen[key]
-		f, faulty := g.faults[key]
-		// Half of what a start needs: a machine that is on may come closer. An
-		// old read says nothing: it may have been renewed since.
-		if age := now.Sub(seen.Read); watched && age >= 0 && age <= guardMoved && seen.ends(time.Duration(set.GuardLeadS)*time.Second/2) {
-			if ends = append(ends, m.MachineID); due.IsZero() || seen.Due.Before(due) {
-				due = seen.Due
-			}
-			continue
-		}
-		// One read that fails is none; that there is no schedule is an answer.
-		if faulty && (f.why != guardUnreadable || now.Sub(f.since) >= scalerOdd) {
-			if missing = append(missing, m.MachineID); words == "" {
-				if words = guardWords[f.why]; f.detail != "" {
-					words += " (" + f.detail + ")"
-				}
-			}
-			if since.IsZero() || f.since.Before(since) {
-				since = f.since
-			}
-		}
-	}
-	about := func(ids []string) (machine, subject, verb string) {
-		if len(ids) == 1 {
-			return ids[0], name(ids[0]), "is"
-		}
-		names := make([]string, len(ids))
-		for i, id := range ids {
-			names[i] = name(id)
-		}
-		return "", machineCount(len(ids)) + " (" + strings.Join(names, ", ") + ")", "are"
-	}
-	if len(ends) > 0 {
-		machine, subject, _ := about(ends)
-		add("guard_ends", mcp.SeverityCritical, machine, nil, "Azure turns off %s, with any job there, from %s UTC on: its shutdown time is not being renewed, or is too close. Repair the loop that renews it, or move the time on in Azure.", subject, due.UTC().Format("15:04"))
-	}
-	if len(missing) > 0 {
-		machine, subject, verb := about(missing)
-		add("guard_missing", mcp.SeverityWarning, machine, &since, "%s %s on, and nothing is known to turn that off should AgentSmith stop: %s.", subject, verb, words)
-	}
-	return nil
 }

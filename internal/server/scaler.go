@@ -57,6 +57,7 @@ type scalerState struct {
 	asks      []time.Time            // under actMu: when decisions asked for a job (mayAsk)
 	wake      chan struct{}          // the queue was read
 	guard     guardState
+	watch     guardWatch
 }
 
 func (s *Server) initScaler() {

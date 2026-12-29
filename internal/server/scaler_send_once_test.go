@@ -252,7 +252,7 @@ func TestStopTurnedAway(t *testing.T) {
 			t.Errorf("%s: refusal %q", c.code, got)
 		}
 		l.wantAlerts("no_effect 1")
-		if a := l.read().Alerts; len(a) != 1 || !strings.Contains(a[0].Text, c.text) {
+		if a := l.warnings(); len(a) != 1 || !strings.Contains(a[0].Text, c.text) {
 			t.Errorf("%s: alerts %+v", c.code, a)
 		}
 		for range 12 {
@@ -298,7 +298,7 @@ func TestStopFollowsTheOperation(t *testing.T) {
 			t.Errorf("%+v: request %s, %s, POSTs %q", c, state, reason, w.stops)
 		}
 		if c.reason == store.StopOperationFailed {
-			if a := l.read().Alerts; len(a) != 1 || a[0].Code != "no_effect" || !strings.Contains(a[0].Text, "partly off") {
+			if a := l.warnings(); len(a) != 1 || a[0].Code != "no_effect" || !strings.Contains(a[0].Text, "partly off") {
 				t.Errorf("%+v: alerts %+v", c, a)
 			}
 		}

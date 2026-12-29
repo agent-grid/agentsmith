@@ -425,6 +425,85 @@ jobs: {benchmark: {runs-on: [self-hosted, agentsmith-ci]}}' bench-self-hosted.ym
 expect fail bench-wrong-self-hosted-pool 'on: workflow_dispatch
 jobs: {a: {runs-on: {group: self-hosted-ci, labels: [self-hosted, linux, x64]}}}' bench-self-hosted-macos.yml
 
+# The temporary wake check: the committed file and nothing else (#872). Each
+# case below changes one thing in it.
+wake_file="$here/../.github/workflows/wake-check.yml"
+wake=$(cat "$wake_file")
+wake_label='labels: ["wake-check-${{ inputs.runner }}"]'
+expect ok wake-check "$wake" wake-check.yml
+expect fail wake-check-other-comment "# another comment
+$wake" wake-check.yml
+for renamed in wake-check.yaml Wake-check.yml wake-check-2.yml .wake-check.yml ci.yml bench-wake-check.yml release.yml; do
+	expect fail "wake-check-as-$renamed" "$wake" "$renamed"
+done
+wake_changed() { # wake_changed NAME OLD NEW: OLD is in the file and becomes NEW
+	changed=$(OLD=$2 NEW=$3 awk '
+		BEGIN { old = ENVIRON["OLD"]; new = ENVIRON["NEW"] }
+		{
+			at = index($0, old)
+			if (at) { $0 = substr($0, 1, at - 1) new substr($0, at + length(old)); n++ }
+			print
+		}
+		END { exit n != 1 }' "$wake_file") || {
+		echo "FAIL wake-check-$1: the text to change is not in the file exactly once"
+		fail=1
+		return
+	}
+	expect fail "wake-check-$1" "$changed" wake-check.yml
+}
+n=0
+for labels in 'labels: [agentsmith-linux]' 'labels: [agentsmith-light]' 'labels: [agentsmith-release]' \
+	'labels: [wake-check-a]' 'labels: [wake-check-e]' 'labels: ["${{ inputs.runner }}"]' \
+	'labels: ["wake-check-${{ github.actor }}"]' 'labels: ["wake-check-${{ inputs.runner }}", linux]' \
+	'labels: "wake-check-${{ inputs.runner }}"' 'labels: [ubuntu-latest]' 'labels: [windows-latest]' \
+	'labels: [macos-latest]'; do
+	n=$((n + 1))
+	wake_changed "label-$n" "$wake_label" "$labels"
+done
+wake_changed more-options '[a, b, c, d]' '[a, b, c, d, e]'
+wake_changed other-option '[a, b, c, d]' '[a, b, c, ubuntu-latest]'
+wake_changed free-text 'type: choice' 'type: string'
+wake_changed wrong-group 'group: agentsmith-ci' 'group: another-group'
+wake_changed push '  workflow_dispatch:' '  push:
+  workflow_dispatch:'
+wake_changed pull-request '  workflow_dispatch:' '  pull_request:
+  workflow_dispatch:'
+wake_changed schedule '  workflow_dispatch:' '  schedule: [{cron: "7 7 * * *"}]
+  workflow_dispatch:'
+wake_changed permissions 'permissions: {}' 'permissions: {contents: read}'
+# Other spellings of the same values are not the reviewed file either.
+wake_changed tag 'permissions: {}' 'permissions: !example {}'
+wake_changed hex-number 'timeout-minutes: 5' 'timeout-minutes: 0x5'
+wake_changed duplicate-key 'permissions: {}' 'permissions: {}
+permissions: {}'
+wake_changed cancels 'cancel-in-progress: false' 'cancel-in-progress: true'
+wake_changed longer 'timeout-minutes: 5' 'timeout-minutes: 60'
+wake_changed other-command 'echo "wake check done"' 'env'
+wake_changed checkout '    steps:' '    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
+wake_changed matrix '    timeout-minutes: 5' '    strategy: {matrix: {copy: [1, 2]}}
+    timeout-minutes: 5'
+wake_changed hosted-job 'jobs:' 'jobs:
+  other: {runs-on: ubuntu-latest}'
+wake_changed second-job 'jobs:' "jobs:
+  other: {runs-on: $light_selector}"
+# In every other file the labels are refused, and only for the selector.
+for target in ci.yml:policy ci.yml:race-server-first pages.yml:build bench-self-hosted.yml:benchmark \
+	deploy-build.yml:build release.yml:release w.yml:wake-check; do
+	file=${target%:*} job=${target#*:} on='on: workflow_dispatch'
+	[ "$file" = deploy-build.yml ] && on=$main_only
+	for label in wake-check-a '"wake-check-${{ inputs.runner }}"'; do
+		name="$label-in-$target"
+		expect fail "$name" "$on
+jobs: {$job: {runs-on: {group: agentsmith-ci, labels: [$label]}}}" "$file"
+		said=$(sh "$check" "$tmp/$name" 2>&1 | grep -c "^$tmp") || true
+		if [ "$said" != 1 ] || ! sh "$check" "$tmp/$name" 2>&1 | grep -q "job $job must use an approved runs-on selector"; then
+			echo "FAIL $name: not refused for its selector alone"
+			fail=1
+		fi
+	done
+done
+
 # The repo's own workflows must pass.
 if sh "$check" "$here/../.github/workflows" >/dev/null 2>&1; then
 	echo "ok   repo-workflows"

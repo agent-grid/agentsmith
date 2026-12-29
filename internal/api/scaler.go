@@ -106,8 +106,9 @@ type ScalerStatus struct {
 // (making_room, in ScalerStatus only). Alert codes are job_lost, no_effect,
 // listeners_short, vm_gone, start_slow, stop_slow, stop_late, stop_check_slow, limit_reached, last_on_budget, azure_sign_in,
 // certificate, cant_read, jobs_stale, queue_not_read, runners_stale,
-// starts_held, hands_off, hands_off_new, hands_off_wait, start_unresolved, guard_ends or
-// guard_missing.
+// starts_held, hands_off, hands_off_new, hands_off_wait, start_unresolved,
+// guard_ends, guard_silent, guard_unread, guard_missing or guard_watch
+// (ScalerStatus only).
 type ScalerAlert struct {
 	Code       string     `json:"code"`
 	EventID    string     `json:"event_id,omitempty"` // public exclusion id for acquisition or emergency release, active-<id> for the current warning
@@ -119,6 +120,15 @@ type ScalerAlert struct {
 	Requires   string     `json:"requires,omitempty"`     // last_on_budget or hands_off_wait: repo and labels
 	USDPerHour *float64   `json:"usd_per_hour,omitempty"` // last_on_budget: the machine kept on
 	DayStart   *time.Time `json:"day_start,omitempty"`    // last_on_budget: start of the UTC budget day
+	// The guard_ alerts: every machine that one names, also a single one. In
+	// guard_ends those that are on come first.
+	Machines []ScalerAlertMachine `json:"machines,omitempty"`
+	DueAt    *time.Time           `json:"due_at,omitempty"` // guard_ends: when Azure turns off the first, or was due to
+}
+
+type ScalerAlertMachine struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 // ScalerWrongPool: jobs wait although machines that are on have an idle runner
