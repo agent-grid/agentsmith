@@ -537,13 +537,17 @@ type Decision struct {
 // Decide is the whole decision. An approval can take days, so a released start
 // does not wait for one if that alone keeps its machine on. Whether it does
 // depends on every other start and stop: such a start is over only in a decision
-// that really stops its machine.
+// that really stops its machine. They are tried in the order of the stops, so
+// the dearer of two machines goes.
 func Decide(in Input) Decision {
 	out := decide(in)
 	if in.Stale || !in.Settings.Stops {
 		return out
 	}
-	for _, o := range in.Open {
+	open, order := slices.Clone(in.Open), stopOrder(in.Machines)
+	at := func(o Open) int { return slices.IndexFunc(order, func(m Machine) bool { return m.ID == o.Machine }) }
+	slices.SortStableFunc(open, func(a, b Open) int { return cmp.Compare(at(a), at(b)) })
+	for _, o := range open {
 		if o.Stop || o.Failed || !o.Released || out.ended(o.ID) ||
 			!slices.ContainsFunc(in.Demand, func(w Demand) bool { return w.Held && slices.Contains(o.Takes, w.ID) }) {
 			continue
@@ -1380,7 +1384,7 @@ func (m Machine) stopDetail(reason string) string {
 }
 
 func (d *decider) stop() {
-	for _, m := range d.stopOrder() {
+	for _, m := range stopOrder(d.in.Machines) {
 		if !m.Listed || d.stopped[m.ID] || d.started[m.ID].Machine != "" {
 			continue
 		}
@@ -1413,8 +1417,8 @@ func (d *decider) stop() {
 
 // stopOrder is the machines in the order they are stopped: the cheapest last,
 // those without a price first.
-func (d *decider) stopOrder() []Machine {
-	order := slices.Clone(d.in.Machines)
+func stopOrder(machines []Machine) []Machine {
+	order := slices.Clone(machines)
 	slices.SortStableFunc(order, func(a, b Machine) int {
 		usd := func(m Machine) float64 {
 			if m.USDPerHour == nil {
@@ -1437,7 +1441,7 @@ func (d *decider) hold() {
 		work    int // index into d.in.Demand, -1 for none
 	}
 	var places []place
-	order := d.stopOrder()
+	order := stopOrder(d.in.Machines)
 	slices.Reverse(order)
 	for _, due := range []bool{false, true} {
 		for _, m := range order {
