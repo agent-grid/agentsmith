@@ -134,13 +134,6 @@ func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.Scal
 		if len(a.Takes) == 0 {
 			return ErrScalerClaimed
 		}
-		var held bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM scaler_holds WHERE machine_id = ? AND phase <> 'closed')`, a.MachineID).Scan(&held); err != nil {
-			return err
-		}
-		if held {
-			return ErrHoldOpen
-		}
 		ids, err := json.Marshal(a.Takes)
 		if err != nil {
 			return err
@@ -173,6 +166,15 @@ func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.Scal
 	}
 	if others > 0 {
 		return ErrScalerSwitchedOff
+	}
+	if a.Action == "start" {
+		var held bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM scaler_holds WHERE machine_id = ? AND phase <> 'closed')`, a.MachineID).Scan(&held); err != nil {
+			return err
+		}
+		if held {
+			return ErrHoldOpen
+		}
 	}
 	row := *a
 	row.Kind, row.Stage, row.TriedAt, row.Tries, row.Error = api.ScalerAuto, ScalerSent, &now, a.Tries+1, ""
