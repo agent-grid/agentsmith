@@ -746,7 +746,7 @@ func TestFinishedRunsStopWithoutAToken(t *testing.T) {
 	}
 }
 
-// A run that left both lists has not always finished: GitHub holds it back, here
+// A run that left the lists has not always finished: GitHub holds it back, here
 // for an approval, while another of its jobs waits for a runner. That job is
 // read at once, also with no request to spare.
 func TestARunHeldBackIsReadAtOnce(t *testing.T) {

@@ -22,19 +22,20 @@ cd "$tmp"
 mkdir -p internal/server/child scripts
 cp "$here/test-go-race.sh" "$here/server-race-shards.go" "$here/race-test-timings.go" scripts/
 # The fixture has allowances and weights of its own, so correcting the real ones
-# never moves a test here. The eight big tests fill one process each, in lane
-# order, and Example then goes to the lightest, the fourth lane's second. A new
+# never moves a test here. The ten big tests fill one process each, in lane
+# order, and Example then goes to the lightest, the fifth lane's second. A new
 # fixture weight or allowance must keep these totals well apart: a few seconds
 # can be enough to move a test.
-sed -i.bak 's/^var allowancesMS = .*/var allowancesMS = []int{10_000, 20_000, 30_000, 40_000}/' scripts/server-race-shards.go
-grep -q '{10_000, 20_000, 30_000, 40_000}' scripts/server-race-shards.go
+sed -i.bak 's/^var allowancesMS = .*/var allowancesMS = []int{10_000, 20_000, 30_000, 40_000, 50_000}/' scripts/server-race-shards.go
+grep -q '{10_000, 20_000, 30_000, 40_000, 50_000}' scripts/server-race-shards.go
 # Tests without a weight go by their hash alone here. The planner's own tests
 # check what they count for.
 sed -i.bak 's/^const unmeasuredMS = .*/const unmeasuredMS = 0/' scripts/server-race-shards.go
 grep -q '^const unmeasuredMS = 0$' scripts/server-race-shards.go
 cat >scripts/server-race-weights.json <<'EOF'
 {"weights_ms":{"TestListed":900000,"FuzzNew":800000,"TestSecond":700000,"TestHeavy":600000,
-"TestThird":500000,"TestThirdToo":400000,"TestFourth":300000,"TestFourthToo":200000,"Example":5000}}
+"TestThird":500000,"TestThirdToo":400000,"TestFourth":300000,"TestFourthToo":200000,
+"TestFifth":150000,"TestFifthToo":100000,"Example":5000}}
 EOF
 # Use the real module path, so excluding our packages from race instrumentation
 # also excludes the fixture and fails the planted-race check below.
@@ -52,6 +53,8 @@ func TestThird(t *testing.T) {}
 func TestThirdToo(t *testing.T) {}
 func TestFourth(t *testing.T) {}
 func TestFourthToo(t *testing.T) {}
+func TestFifth(t *testing.T) {}
+func TestFifthToo(t *testing.T) {}
 func TestListedNew(t *testing.T) {}
 func TestUnlisted(t *testing.T) {}
 func FuzzNew(f *testing.F) { f.Add(1); f.Fuzz(func(t *testing.T, i int) {}) }
@@ -98,7 +101,7 @@ check() {
 check_coverage() {
 	# Compare the sorted multiset of executed parent names with the Go suite
 	# listing. A missing or duplicated test fails the same comparison.
-	cat executed-first executed-rest executed-third executed-fourth | sort >executed
+	cat executed-first executed-rest executed-third executed-fourth executed-fifth | sort >executed
 	go test -race -list '^(Test|Fuzz|Example)' ./internal/server >listed
 	awk '$0 != "TestMain" && /^(Test|Fuzz|Example)[[:alnum:]_]*$/' listed | sort >discovered
 	diff -u discovered executed
@@ -106,9 +109,10 @@ check_coverage() {
 # These assignments are independent expectations for known weights and hashes.
 # TestMain runs once in each of a lane's two processes.
 check first TestMain TestMain TestRaceTag TestListed TestListed/child FuzzNew FuzzNew/seed#0
-check rest TestMain TestMain TestExternal TestSecond TestHeavy
-check third TestMain TestMain TestThird TestThirdToo
-check fourth TestMain TestMain TestListedNew TestUnlisted TestFourth TestFourthToo Example
+check rest TestMain TestMain TestSecond TestHeavy
+check third TestMain TestMain TestUnlisted TestThird TestThirdToo
+check fourth TestMain TestMain TestExternal TestFourth TestFourthToo
+check fifth TestMain TestMain TestListedNew TestFifth TestFifthToo Example
 check_coverage
 check other TestChild
 
@@ -120,9 +124,10 @@ import "testing"
 func TestAdded(t *testing.T) {}
 EOF
 check first TestMain TestMain TestRaceTag TestListed TestListed/child FuzzNew FuzzNew/seed#0
-check rest TestMain TestMain TestExternal TestSecond TestHeavy
-check third TestMain TestMain TestAdded TestThird TestThirdToo
-check fourth TestMain TestMain TestListedNew TestUnlisted TestFourth TestFourthToo Example
+check rest TestMain TestMain TestAdded TestSecond TestHeavy
+check third TestMain TestMain TestUnlisted TestThird TestThirdToo
+check fourth TestMain TestMain TestExternal TestFourth TestFourthToo
+check fifth TestMain TestMain TestListedNew TestFifth TestFifthToo Example
 check_coverage
 
 fail() {
@@ -156,7 +161,7 @@ python3 "$here/regenerate-server-race-weights.py" regenerated.json 1 2 3
 	fail "the weights script missed a test"
 
 # TestFailureOutput routes to the first lane's first process, next to the
-# passing TestListed, and TestFailureSecond to its second.
+# passing TestListed, and TestFailureToo to its second.
 plant() { # plant NAME BODY
 	cat >"internal/server/$1_test.go" <<EOF
 package server
@@ -176,7 +181,7 @@ for failing in 1 2 '1 2'; do
 	for process in $failing; do
 		case $process in
 		1) want1=fail; plant TestFailureOutput 't.Fatal("intentional failure 1")' ;;
-		2) want2=fail; plant TestFailureSecond 't.Fatal("intentional failure 2")' ;;
+		2) want2=fail; plant TestFailureToo 't.Fatal("intentional failure 2")' ;;
 		esac
 	done
 	if timed first failed; then
@@ -203,7 +208,7 @@ done
 # it was running had said, and nothing of the tests that passed.
 for process in 1 2; do
 	name=TestFailureOutput
-	[ "$process" = 1 ] || name=TestFailureSecond
+	[ "$process" = 1 ] || name=TestFailureToo
 	plant "$name" "t.Log(\"last words $process\"); syscall.Kill(os.Getpid(), syscall.SIGKILL); time.Sleep(time.Minute)"
 	if timed first died; then
 		fail "a killed test binary in process $process was concealed"
@@ -235,20 +240,20 @@ mkdir pids
 note='os.WriteFile("'$tmp'/pids/" + t.Name(), []byte(fmt.Sprint(os.Getpid())), 0o600)'
 # Go itself exits with 2 on SIGABRT.
 for signal in SIGKILL SIGABRT; do
-	plant TestFailureSecond "$note; syscall.Kill(os.Getppid(), syscall.$signal); time.Sleep(time.Minute)"
+	plant TestFailureToo "$note; syscall.Kill(os.Getppid(), syscall.$signal); time.Sleep(time.Minute)"
 	if timed first killed; then
 		fail "a go test ended by $signal was concealed"
 	fi
 	grep -q 'could not generate server race timing report' killed-log
-	[ -s pids/TestFailureSecond ]
+	[ -s pids/TestFailureToo ]
 	gone
 done
 plant TestFailureOutput "$note; time.Sleep(time.Minute)"
-plant TestFailureSecond "$note; time.Sleep(time.Minute)"
+plant TestFailureToo "$note; time.Sleep(time.Minute)"
 GOFLAGS=-count=1 sh scripts/test-go-race.sh first >stopped-log 2>&1 &
 script=$!
 tries=0
-until [ -s pids/TestFailureOutput ] && [ -s pids/TestFailureSecond ]; do
+until [ -s pids/TestFailureOutput ] && [ -s pids/TestFailureToo ]; do
 	tries=$((tries + 1))
 	[ "$tries" -lt 600 ] || fail "the lane's two processes did not run at the same time"
 	sleep 0.1
@@ -262,8 +267,8 @@ gone
 rm internal/server/TestFailure*_test.go
 
 # The lanes must still report a data race in our own packages, in the first
-# process (TestPlantedRace, in the fourth lane) as in the second (TestPlantedToo,
-# in the lane "rest"). Only the third-party SQLite packages may be left out of race instrumentation.
+# process (TestPlantedRace, in the first lane) as in the second (TestPlantedToo,
+# in the fifth). Only the third-party SQLite packages may be left out of race instrumentation.
 for planted in server:TestPlantedRace server:TestPlantedToo server/child:TestPlantedRace; do
 	package=${planted%:*} name=${planted#*:}
 	cat >"internal/$package/${name}_test.go" <<EOF
@@ -282,11 +287,11 @@ func $name(t *testing.T) {
 EOF
 done
 raced=
-for lane in first rest third fourth; do
+for lane in first rest third fourth fifth; do
 	timed "$lane" "raced-$lane" || raced="$raced $lane"
 done
-[ "$raced" = " rest fourth" ] || fail "planted data races failed the wrong lanes:$raced"
-[ "$(outcome raced-rest-2.json) $(outcome raced-fourth-1.json)" = "fail fail" ] ||
+[ "$raced" = " first fifth" ] || fail "planted data races failed the wrong lanes:$raced"
+[ "$(outcome raced-first-1.json) $(outcome raced-fifth-2.json)" = "fail fail" ] ||
 	fail "planted data races failed the wrong processes"
 [ "$(cat raced-*-log | grep -c 'WARNING: DATA RACE')" = 2 ] ||
 	fail "the server race lanes did not report each planted data race exactly once"
@@ -312,23 +317,23 @@ chmod +x stub/go
 # check_arguments DAILY SCOPE TIMINGS JSON: JSON is what a server lane adds.
 check_arguments() {
 	: >"$tmp/arguments"
-	for lane in other first rest third fourth compile; do
+	for lane in other first rest third fourth fifth compile; do
 		PATH="$tmp/stub:$PATH" STUB_LOG="$tmp/arguments" GOFLAGS='' AGENTSMITH_RACE_SQLITE=$1 \
 			AGENTSMITH_RACE_TIMINGS=$3 sh scripts/test-go-race.sh "$lane"
 	done
 	{
 		echo "test -race $2 -timeout 25m x/web store"
-		for lane in first rest third fourth; do
+		for lane in first rest third fourth fifth; do
 			echo "test -race $2 -list ^(Test|Fuzz|Example) ./internal/server"
 			echo "test $4-race $2 -timeout 25m -run ^(TestX)\$ ./internal/server"
 			echo "test $4-race $2 -timeout 25m -run ^(TestY)\$ ./internal/server"
 		done
 		echo "test -race $2 -count=1 -exec true ./..."
-		# Each of the eight summaries gets the weights, except in the daily run.
+		# Each of the ten summaries gets the weights, except in the daily run.
 		if [ -n "$4" ]; then
 			weights=server-race-weights.json
 			[ "$1" = false ] || weights=
-			for process in 1 2 3 4 5 6 7 8; do
+			for process in 1 2 3 4 5 6 7 8 9 10; do
 				echo "timings $weights"
 			done
 		fi
