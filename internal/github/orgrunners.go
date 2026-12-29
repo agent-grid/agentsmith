@@ -15,14 +15,20 @@ import (
 
 // OrgRunner is a runner as the organization's endpoints report it.
 type OrgRunner struct {
-	ID     int64   `json:"id"`
-	Name   string  `json:"name"`
-	Status *string `json:"status"`
-	Busy   *bool   `json:"busy"`
-	Labels []struct {
+	ID      int64   `json:"id"`
+	Name    string  `json:"name"`
+	Status  *string `json:"status"`
+	Busy    *bool   `json:"busy"`
+	GroupID int64   `json:"runner_group_id"` // 0: GitHub did not say
+	Labels  []struct {
 		Name string `json:"name"`
+		Type string `json:"type"` // OwnLabel, custom, or "" when GitHub did not say
 	} `json:"labels"`
 }
+
+// OwnLabel is the type of a label that GitHub gave the runner itself: nobody can
+// take it off.
+const OwnLabel = "read-only"
 
 // OrgRunnerGroup is a runner group with the fields that say who can use it.
 type OrgRunnerGroup struct {
