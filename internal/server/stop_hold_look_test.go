@@ -206,16 +206,15 @@ func TestHoldsShareTheirReads(t *testing.T) {
 		})
 		h.turn()
 		h.quiet(holdEvery)
-		before := h.asked()
-		h.follow()
 		// The runners, the groups and who may use this one, seven lists of the runs
-		// of each repository, and the jobs of the one open run.
-		if got := h.asked() - before; got != 1+2+2*7+1 {
-			t.Errorf("%d holds: %d requests a minute", n, got)
+		// of each repository, and the jobs of the one open run. While nothing changes
+		// only the runners count.
+		if sent, counted := h.cost(h.follow); sent != 1+2+2*7+1 || counted != 1 {
+			t.Errorf("%d holds: %d requests a minute, %d counted", n, sent, counted)
 		}
+		var sent, counted int
 		for range 8 {
-			before = h.asked()
-			if h.minute(); len(h.az.calls()) > 0 {
+			if sent, counted = h.cost(h.minute); len(h.az.calls()) > 0 {
 				break
 			}
 			h.follow()
@@ -223,9 +222,9 @@ func TestHoldsShareTheirReads(t *testing.T) {
 		if got := len(h.az.calls()); got != n {
 			t.Fatalf("%d stops were sent, want %d", got, n)
 		}
-		// The same once more, and the runners again after it.
-		if got := h.asked() - before; got != 1+2+2*7+1+1 {
-			t.Errorf("%d stops: %d requests right before them", n, got)
+		// The same once more, all of it anew, and the runners again after it.
+		if sent != 1+2+2*7+1+1 || counted != sent {
+			t.Errorf("%d stops: %d requests right before them, %d counted", n, sent, counted)
 		}
 	}
 }

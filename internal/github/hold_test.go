@@ -59,6 +59,58 @@ func TestRunsForHold(t *testing.T) {
 	}
 }
 
+// A list is read again page by page, each with the ETag of its own last answer: a
+// first page that did not change says nothing about the second. A page that is not
+// read, or that GitHub calls unchanged though nobody has it, makes it no list. With
+// nothing kept, as after a restart, no page is asked for by an ETag.
+func TestHoldListsPageByPage(t *testing.T) {
+	second, status := "queued", 0
+	var asked []string
+	c := holdClient(t, func(w http.ResponseWriter, r *http.Request) {
+		q, tag := r.URL.Query(), r.Header.Get("If-None-Match")
+		job, own := Job{ID: 1, Status: "queued"}, `"first"`
+		if q.Get("page") == "2" {
+			job, own = Job{ID: 2, Status: second}, `"second, `+second+`"`
+		}
+		asked = append(asked, tag)
+		switch {
+		case job.ID == 2 && status != 0:
+			w.WriteHeader(status)
+			return
+		case job.ID == 1:
+			q.Set("page", "2")
+			w.Header().Set("Link", "<"+testutil.FakeURL(r)+r.URL.Path+"?"+q.Encode()+`>; rel="next"`)
+		}
+		w.Header().Set("ETag", own)
+		if tag == own {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "jobs": []Job{job}})
+	})
+	c.ETags, c.ETagKey = NewETagCache(1<<20), "test"
+	for i, x := range []struct {
+		with func()
+		tags []string
+		ok   bool
+	}{
+		{func() {}, []string{"", ""}, true},
+		{func() {}, []string{`"first"`, `"second, queued"`}, true},
+		{func() { second = "completed" }, []string{`"first"`, `"second, queued"`}, true},
+		{func() { status = http.StatusBadGateway }, []string{`"first"`, `"second, completed"`}, false},
+		{func() { status = 0 }, []string{`"first"`, `"second, completed"`}, true},
+		{c.ETags.Clear, []string{"", ""}, true},
+		{func() { c.ETags.Clear(); status = http.StatusNotModified }, []string{"", ""}, false},
+	} {
+		x.with()
+		asked = nil
+		jobs, err := c.EveryJob(t.Context(), "acme/web", 7)
+		if (err == nil) != x.ok || x.ok && (len(jobs) != 2 || jobs[1].Status != second) || !x.ok && jobs != nil || !slices.Equal(asked, x.tags) {
+			t.Errorf("read %d: %+v, %v, asked with %q", i, jobs, err, asked)
+		}
+	}
+}
+
 // The jobs of the attempts before count too, and a list that GitHub does not
 // give whole is no list.
 func TestEveryJob(t *testing.T) {

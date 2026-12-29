@@ -3,6 +3,7 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -27,6 +28,7 @@ type heldFixture struct {
 	listedGroup int64
 	admits      []string // by the group
 	tags        []string // the If-None-Match of each request about the group
+	same        int      // of those, how many were answered with 304
 }
 
 func newHeldFixture(t *testing.T) *heldFixture { return newHeldFixtureN(t, 2) }
@@ -44,17 +46,23 @@ func newHeldFixtureN(t *testing.T, n int) *heldFixture {
 		}
 		l.gh.own = map[int64]bool{}
 		l.gh.groups = func(w http.ResponseWriter, r *http.Request) {
-			h.tags = append(h.tags, r.Header.Get("If-None-Match"))
-			w.Header().Set("ETag", `"1"`)
-			if !strings.HasSuffix(r.URL.Path, "/repositories") {
-				testJSON(t, w, map[string]any{"total_count": 1, "runner_groups": []any{map[string]any{"id": h.listedGroup, "name": "ci", "visibility": h.visibility, "inherited": h.inherited}}})
+			body := map[string]any{"total_count": 1, "runner_groups": []any{map[string]any{"id": h.listedGroup, "name": "ci", "visibility": h.visibility, "inherited": h.inherited}}}
+			if strings.HasSuffix(r.URL.Path, "/repositories") {
+				repos := []any{}
+				for i, name := range h.admits {
+					repos = append(repos, map[string]any{"id": i + 1, "full_name": name})
+				}
+				body = map[string]any{"total_count": len(repos), "repositories": repos}
+			}
+			tag, etag := r.Header.Get("If-None-Match"), fmt.Sprintf(`"%s %v"`, r.URL.Path, body)
+			h.tags = append(h.tags, tag)
+			w.Header().Set("ETag", etag)
+			if tag == etag {
+				h.same++
+				w.WriteHeader(http.StatusNotModified)
 				return
 			}
-			repos := []any{}
-			for i, name := range h.admits {
-				repos = append(repos, map[string]any{"id": i + 1, "full_name": name})
-			}
-			testJSON(t, w, map[string]any{"total_count": len(repos), "repositories": repos})
+			testJSON(t, w, body)
 		}
 	})
 	l.sync()
@@ -92,6 +100,21 @@ func (h *heldFixture) turn() {
 	h.t.Helper()
 	h.minute()
 	h.follow()
+}
+
+// cost is how many requests GitHub got while do ran, and how many of them it
+// counts: an answer that nothing changed is free.
+func (h *heldFixture) cost(do func()) (sent, counted int) {
+	h.t.Helper()
+	free := func() int {
+		_, same, _ := h.q.counts()
+		h.hub(func() { same += h.same })
+		return same
+	}
+	was, before := free(), h.asked()
+	do()
+	sent = h.asked() - before
+	return sent, sent - (free() - was)
 }
 
 func (h *heldFixture) follow() {
