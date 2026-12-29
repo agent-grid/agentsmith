@@ -342,7 +342,7 @@ func TestDroppedStopThenOnAgain(t *testing.T) {
 			}
 			c := &l.e.srv.scaler
 			key := refusedKey{l.id[0], true}
-			if why := c.refused[key].why.Reason; why != scaler.PowerUnknown {
+			if why := l.e.srv.lastStop(l.id[0]).why.Reason; why != scaler.PowerUnknown {
 				t.Fatalf("the stop was refused as %q", why)
 			}
 			l.minutes(silent)
@@ -485,6 +485,7 @@ func TestPowerSince(t *testing.T) {
 		"off, says the cloud":       {m: offAt(ago(time.Hour)), known: scaler.Known{Off: ago(time.Minute)}, off: ago(time.Minute)},
 		"off, by an older list":     {m: offAt(ago(2 * time.Hour)), last: scalerLast{PowerUnknown: at(ago(time.Hour))}, unknown: ago(time.Hour)},
 		"off by an older list, gap": {m: scaler.Machine{Power: scaler.Off, Slots: []scaler.Slot{{ListAt: ago(2 * time.Hour)}}, AgentAt: ago(time.Minute), ReportAt: ago(time.Minute)}, last: scalerLast{At: ago(47 * time.Hour), PowerUnknown: at(ago(48 * time.Hour)), MissedFrom: at(ago(48 * time.Hour))}, unknown: ago(time.Minute)},
+		"off by a newer list, gap":  {m: scaler.Machine{Power: scaler.Off, Slots: []scaler.Slot{{ListAt: now}}, AgentAt: ago(time.Minute), ReportAt: ago(time.Minute)}, last: scalerLast{At: ago(47 * time.Hour), PowerUnknown: at(ago(48 * time.Hour)), MissedFrom: at(ago(48 * time.Hour))}, off: now},
 		"a newer list had it on":    {m: offAt(ago(2 * time.Minute)), last: scalerLast{At: ago(time.Minute), OnlineAt: at(ago(time.Minute))}, unknown: now},
 		"its agent was on after it": {m: called(offAt(ago(2*time.Minute)), ago(3*time.Minute)), last: scalerLast{At: ago(time.Minute), OnSince: at(ago(time.Hour)), OnlineAt: at(ago(4 * time.Minute))}, off: ago(2 * time.Minute)},
 		"a list from the future":    {m: offAt(ago(2 * time.Minute)), last: scalerLast{At: ago(time.Minute), OnlineAt: at(now.Add(time.Hour))}, off: ago(2 * time.Minute)},
