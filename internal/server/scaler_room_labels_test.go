@@ -107,18 +107,20 @@ func TestScalerRoomLabelsHold(t *testing.T) {
 		}},
 		"ambiguous": {labels: `["self-hosted, gpu"]`},
 	} {
-		t.Run(name, func(t *testing.T) {
-			l := roomFixture(t)
-			o := l.otherJob(c.labels)
-			if c.change != nil {
-				c.change(l)
-			}
-			l.minute()
-			l.wantSent()
-			if o.asked != 0 {
-				t.Errorf("%d requests for a stop that must not be tried", o.asked)
-			}
-		})
+		for trigger, fixture := range roomTriggers {
+			t.Run(trigger+"/"+name, func(t *testing.T) {
+				l := fixture(t)
+				o := l.otherJob(c.labels)
+				if c.change != nil {
+					c.change(l)
+				}
+				l.minute()
+				l.wantSent()
+				if o.asked != 0 {
+					t.Errorf("%d requests for a stop that must not be tried", o.asked)
+				}
+			})
+		}
 	}
 }
 
@@ -172,30 +174,35 @@ func TestScalerRoomLabelsRecheck(t *testing.T) {
 			}
 		}, refusedTooMuch},
 	} {
-		t.Run(name, func(t *testing.T) {
-			l := roomFixture(t)
-			o := l.otherJob(`["self-hosted","linux","gpu"]`)
-			c.change(l, o)
-			l.minute()
-			l.wantSent()
-			if got := l.e.srv.scaler.refused[refusedKey{l.id[0], true}].why.Reason; got != c.reason {
-				t.Errorf("refused with %q, want %q", got, c.reason)
-			}
-			if o.asked > ruledOutReads {
-				t.Errorf("%d requests, at most %d are allowed", o.asked, ruledOutReads)
-			}
-			if name == "no budget left" && o.asked != 1 {
-				t.Errorf("%d requests, want none after the budget was gone", o.asked)
-			}
-			if name == "too many repositories" && o.asked != 0 {
-				t.Errorf("%d requests, want none", o.asked)
-			}
-			if name == "too much" { // the runs alone say so, and the next minute doesn't ask again
-				if l.minute(); o.asked != len(github.ListsBeforeStop) {
-					t.Errorf("%d requests, want the listings only", o.asked)
+		for trigger, fixture := range roomTriggers {
+			t.Run(trigger+"/"+name, func(t *testing.T) {
+				l := fixture(t)
+				o := l.otherJob(`["self-hosted","linux","gpu"]`)
+				c.change(l, o)
+				l.minute()
+				l.wantSent()
+				if l.gh.runs == "pending" {
+					l.triedForHeldRun()
 				}
-			}
-		})
+				if got := l.e.srv.scaler.refused[refusedKey{l.id[0], true}].why.Reason; got != c.reason {
+					t.Errorf("refused with %q, want %q", got, c.reason)
+				}
+				if o.asked > ruledOutReads {
+					t.Errorf("%d requests, at most %d are allowed", o.asked, ruledOutReads)
+				}
+				if name == "no budget left" && o.asked != 1 {
+					t.Errorf("%d requests, want none after the budget was gone", o.asked)
+				}
+				if name == "too many repositories" && o.asked != 0 {
+					t.Errorf("%d requests, want none", o.asked)
+				}
+				if name == "too much" { // the runs alone say so, and the next minute doesn't ask again
+					if l.minute(); o.asked != len(github.ListsBeforeStop) {
+						t.Errorf("%d requests, want the listings only", o.asked)
+					}
+				}
+			})
+		}
 	}
 	t.Run("just within the limit", func(t *testing.T) {
 		l := roomFixture(t)

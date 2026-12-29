@@ -158,7 +158,7 @@ func (s *Server) roomJob(ctx context.Context, client *github.Client, row *api.Sc
 			return errNewRun
 		}
 	}
-	state, err := s.jobWaits(ctx, client, repo, id, row.Requires)
+	state, _, err := s.jobWaits(ctx, client, repo, id, row.Requires)
 	if err == nil && state != jobReady {
 		return errNewRun
 	}
