@@ -60,6 +60,35 @@ func TestARunWithAllJobsHeld(t *testing.T) {
 	}
 }
 
+// A held job counts beside a queued one while GitHub lists it: read again with
+// nothing changed, or confirmed without a read. Once a read of the run leaves it out
+// its row stays as it was, and says nothing any more.
+func TestJobsBesideGoesByTheLastRead(t *testing.T) {
+	e := queueTest(t, "acme/web")
+	hr := e.hub.add("acme/web", 7, e.t0.Add(30*time.Second), "pending", selfHosted, "queued", "pending")
+	beside := func(when string, want bool) {
+		t.Helper()
+		if held, ran, err := e.s.Store.JobsBeside(t.Context(), 7, 1, 70); err != nil || held != want || ran {
+			t.Errorf("%s: held %v, ran %v, %v; want held %v", when, held, ran, err, want)
+		}
+	}
+	e.read(time.Minute)
+	beside("read", true)
+	e.read(2 * time.Minute)
+	beside("read again, nothing changed", true)
+	if ok, err := e.s.Store.ConfirmUnchangedRunJobs(t.Context(), "acme/web", hr.run, e.now.Add(-time.Minute), e.now.Add(30*time.Second)); err != nil || !ok {
+		t.Fatalf("not confirmed: %v", err)
+	}
+	beside("confirmed", true)
+	e.hub.edit(func() { hr.jobs = hr.jobs[:1] })
+	e.read(4 * time.Minute)
+	beside("left out", false)
+	var status string
+	if err := e.s.Store.DB.QueryRow(`SELECT status FROM jobs WHERE id=71`).Scan(&status); err != nil || status != "pending" {
+		t.Errorf("the row of the job that was left out is %q, %v", status, err)
+	}
+}
+
 // A run held for days, with nothing changed, is not asked for its jobs at all.
 func TestARunHeldForDaysIsNotRead(t *testing.T) {
 	for _, held := range heldStatuses {

@@ -207,6 +207,7 @@ func TestScalerStartsForAHeldRun(t *testing.T) {
 		change              string // of the job beside it
 		why                 string // in the log; "": nothing starts
 		plain               bool   // it starts as ever, without that line
+		read                string // the last read of the run: "with" the job beside it, "without" it; "": not known
 	}{
 		"one is pending":             {run: "pending", beside: "pending", why: siblingHeld},
 		"one waits for an approval":  {run: "waiting", beside: "waiting", why: siblingHeld},
@@ -219,9 +220,12 @@ func TestScalerStartsForAHeldRun(t *testing.T) {
 		"held in the attempt before": {run: "pending", beside: "pending", change: "run_attempt = 1"},
 		"a copy from the attempt before": {run: "pending", beside: "completed", runner: "build-9-a",
 			change: "started_at = created_at - 600"},
-		"one of another run":     {run: "pending", beside: "pending", change: "run_id = 3"},
-		"the run is queued":      {run: "queued", beside: "pending", plain: true},
-		"the run is in progress": {run: "in_progress", beside: "pending", plain: true},
+		"one of another run":                         {run: "pending", beside: "pending", change: "run_id = 3"},
+		"held, says the last read":                   {run: "pending", beside: "pending", read: "with", why: siblingHeld},
+		"held, but the last read left it out":        {run: "pending", beside: "pending", read: "without"},
+		"one runs, though the last read left it out": {run: "pending", beside: "in_progress", runner: "build-9-a", read: "without", why: siblingRan},
+		"the run is queued":                          {run: "queued", beside: "pending", plain: true},
+		"the run is in progress":                     {run: "in_progress", beside: "pending", plain: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := waiting(t)
@@ -237,7 +241,21 @@ func TestScalerStartsForAHeldRun(t *testing.T) {
 			l.hub(func() { l.gh.runs, l.gh.attempt = c.run, 2 })
 			var out bytes.Buffer
 			l.e.srv.Log = slog.New(slog.NewTextHandler(&out, nil))
-			l.pass(true)
+			for range 3 {
+				l.e.advance(20 * time.Second)
+				l.beat()
+			}
+			now := l.e.now().Unix()
+			l.exec(`UPDATE jobs SET synced_at = ? WHERE status <> 'completed'`, now)
+			if c.read != "" {
+				l.exec(`INSERT INTO runs (id, repo, workflow_name, status, run_attempt, created_at, updated_at, jobs_synced_updated_at, jobs_synced_attempt, jobs_read_at)
+					VALUES (1, 'acme/web', 'CI', ?1, 2, ?2, ?2, ?2, 2, ?2)`, c.run, now)
+			}
+			if c.read == "without" {
+				l.exec(`UPDATE jobs SET synced_at = ? WHERE id = ?`, now-60, beside)
+			}
+			l.queueRead(l.e.now())
+			l.decideNow()
 			l.e.srv.Wait()
 			if c.why == "" && !c.plain {
 				l.wantSent()
@@ -261,6 +279,28 @@ func TestScalerStartsForAHeldRun(t *testing.T) {
 				t.Errorf("log %q, want one line with %q", log, want)
 			}
 		})
+	}
+}
+
+// A job over the limit that is ready keeps every ordinary machine on for as long as
+// it waits, also one that can't serve it. The queued job of a held run does so too
+// once it counts as ready. While the run waits as a whole it keeps only the one
+// machine that it needs.
+func TestScalerReadyJobOfAHeldRunKeepsAll(t *testing.T) {
+	for beside, sent := range map[string][]string{"": {"deallocate 1"}, "pending": nil} {
+		l := idling(t)
+		l.hub(func() {
+			l.labels[0], l.labels[1] = []string{"self-hosted", "linux", "docs"}, sizeS
+			l.gh.runs = "pending"
+		})
+		l.job("queued", "", time.Hour)
+		if beside != "" {
+			l.job(beside, "", time.Hour)
+		}
+		for range 3 {
+			l.minute()
+		}
+		l.wantSent(sent...)
 	}
 }
 

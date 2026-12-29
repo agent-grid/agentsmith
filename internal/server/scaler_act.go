@@ -1063,7 +1063,8 @@ func (s *Server) jobWaits(ctx context.Context, client *github.Client, repo strin
 
 // heldRunWhy is why a queued job is ready although GitHub lists its run as held. That
 // GitHub gives such a job to a runner was seen once and is documented nowhere. If
-// it is wrong a machine starts too early, and no job is lost.
+// it is wrong a machine starts too early and the pool stays on for a job that can't
+// start yet, but no job is lost.
 type heldRunWhy struct {
 	id     int64
 	status string // of the run; "" for a job that is ready without all this
