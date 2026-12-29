@@ -178,7 +178,7 @@ func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.Scal
 		return err
 	}
 	if a.Action == "stop" {
-		if err := holdForStop(ctx, tx, check.Hold, a.MachineID, row.ID, now); err != nil {
+		if err := check.holdForStop(ctx, tx, a.MachineID, row.ID, now); err != nil {
 			return err
 		}
 		if err := useStopPermit(ctx, tx, a.RequestID, a.MachineID, a.AzureID, check.Hold, row.ID, now); err != nil {

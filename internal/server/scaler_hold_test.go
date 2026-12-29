@@ -58,7 +58,7 @@ func TestScalerStopNeedsHold(t *testing.T) {
 	for range 3 {
 		refused("a released hold")
 	}
-	if err := st.CloseHold(t.Context(), old.ID, l.e.srv.Now()); err != nil {
+	if err := st.CloseHold(t.Context(), old.ID, l.e.srv.Now(), ""); err != nil {
 		t.Fatal(err)
 	}
 	h := ask(0, l.e.srv.Now())

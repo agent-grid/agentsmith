@@ -239,7 +239,7 @@ func TestExclusionEmergency(t *testing.T) {
 func TestExclusionPreservesOpen(t *testing.T) {
 	s, p, now := controlled(t)
 	ctx := t.Context()
-	h, err := s.AskHold(ctx, "m1", []scaler.Listener{{ID: 1}}, now)
+	h, err := s.AskHold(ctx, "m1", []scaler.Listener{{ID: 1, Labels: []string{"docs"}}}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,7 +316,7 @@ func TestExclusionRestore(t *testing.T) {
 	if !errors.Is(err, ErrRollback) || !out.Unreadable || out.RecoveryVersion != 1 || out.Status[0].State != "blocked" {
 		t.Fatal("rollback not detected", err)
 	}
-	if _, err := s.AskHold(ctx, "m1", []scaler.Listener{{ID: 1}}, now); !errors.Is(err, ErrRollback) {
+	if _, err := s.AskHold(ctx, "m1", []scaler.Listener{{ID: 1, Labels: []string{"docs"}}}, now); !errors.Is(err, ErrRollback) {
 		t.Fatal("admitted after rollback", err)
 	}
 	if _, err := s.SetHandsOff(ctx, p, false, now, a); !errors.Is(err, ErrRollback) {
@@ -396,7 +396,7 @@ func TestExclusionEnrolledRestore(t *testing.T) {
 	if status, err := s.ReadHandsOff(ctx); !errors.Is(err, ErrRollback) || !status.Unreadable || status.RecoveryVersion != 2 {
 		t.Fatal("checkpoint ahead of enrolled database missed", err)
 	}
-	if _, err := s.AskHold(ctx, "m2", []scaler.Listener{{ID: 1}}, now); !errors.Is(err, ErrRollback) {
+	if _, err := s.AskHold(ctx, "m2", []scaler.Listener{{ID: 1, Labels: []string{"docs"}}}, now); !errors.Is(err, ErrRollback) {
 		t.Fatal("new work on a previously available machine", err)
 	}
 	recovered, err := s.ReconcileHandsOff(ctx, 2, true, now)

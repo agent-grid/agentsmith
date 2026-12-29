@@ -224,7 +224,7 @@ func TestHandsoffWait(t *testing.T) {
 	l := idling(t)
 	p := l.inventory()
 	st, ctx := l.e.st, t.Context()
-	h, err := st.AskHold(ctx, l.id[0], []scaler.Listener{{ID: 1}}, l.e.now())
+	h, err := st.AskHold(ctx, l.id[0], []scaler.Listener{{ID: 1, Labels: []string{"docs"}}}, l.e.now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +237,7 @@ func TestHandsoffWait(t *testing.T) {
 	if err := st.ReleaseHold(ctx, h.ID, l.e.now(), "test"); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.CloseHold(ctx, h.ID, l.e.now()); err != nil {
+	if err := st.CloseHold(ctx, h.ID, l.e.now(), ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := historyCLI("", nil).waitHandsOff(st, r, time.Second, sink); err != nil {

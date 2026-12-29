@@ -245,7 +245,7 @@ func TestExclusionRepeatWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	previouslyVerified(t, st, "build-1", testVM(0))
-	h, err := st.AskHold(ctx, "build-1", []scaler.Listener{{ID: 1}}, time.Now())
+	h, err := st.AskHold(ctx, "build-1", []scaler.Listener{{ID: 1, Labels: []string{"docs"}}}, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +262,7 @@ func TestExclusionRepeatWait(t *testing.T) {
 	if err := st.ReleaseHold(ctx, h.ID, time.Now(), "test"); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.CloseHold(ctx, h.ID, time.Now()); err != nil {
+	if err := st.CloseHold(ctx, h.ID, time.Now(), ""); err != nil {
 		t.Fatal(err)
 	}
 	reader := &historyReader{vm: azureVM{Power: vmRunning, UniqueID: exampleIdentity}}

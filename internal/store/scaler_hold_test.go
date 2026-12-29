@@ -11,6 +11,20 @@ import (
 	"github.com/agent-grid/agentsmith/internal/scaler"
 )
 
+// bindHold is the part of a stop's transaction that ties it to its hold.
+func bindHold(t *testing.T, s *Store, check ScalerCheck, machine string, action int64, now time.Time) error {
+	t.Helper()
+	tx, err := s.DB.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := check.holdForStop(t.Context(), tx, machine, action, now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func TestScalerHold(t *testing.T) {
 	s := openTokens(t)
 	ctx, now := t.Context(), time.Unix(1_750_000_000, 0)
@@ -28,21 +42,13 @@ func TestScalerHold(t *testing.T) {
 	if got, err := s.ScalerHolds(ctx); err != nil || len(got) != 1 || !reflect.DeepEqual(got[0], h) {
 		t.Fatalf("%+v, %v\nwant %+v", got, err, h)
 	}
-	if err := s.CloseHold(ctx, h.ID, now); err == nil {
+	if err := s.CloseHold(ctx, h.ID, now, ""); err == nil {
 		t.Error("closed before it was released")
 	}
 
 	// The stop and the tie to its hold are written together, or neither is.
 	bind := func(hold int64, machine string, action int64, now time.Time) error {
-		tx, err := s.DB.BeginTx(ctx, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = tx.Rollback() }()
-		if err := holdForStop(ctx, tx, hold, machine, action, now); err != nil {
-			return err
-		}
-		return tx.Commit()
+		return bindHold(t, s, ScalerCheck{Hold: hold}, machine, action, now)
 	}
 	id := addStop(t, s, "m1", now)
 	for name, err := range map[string]error{
@@ -84,11 +90,19 @@ func TestScalerHold(t *testing.T) {
 	if err := bind(h.ID, "m1", id, now); !errors.Is(err, ErrNoHold) {
 		t.Errorf("sent under a released hold: %v", err)
 	}
-	if err := s.CloseHold(ctx, h.ID, now); err != nil {
+	if err := s.CloseHold(ctx, h.ID, now, "failed, gone"); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := s.ScalerHolds(ctx); err != nil || len(got) != 0 {
 		t.Fatalf("%+v, %v", got, err)
+	}
+	// How it ended stays known for the machine, whoever asks for the next one.
+	ended, err := s.EndedHolds(ctx, now.Add(time.Minute))
+	if e := ended["m1"]; err != nil || len(ended) != 1 || e.ID != h.ID || e.Reason != "failed, gone" || !e.PhaseAt.Equal(now.Add(time.Minute)) || e.ActionID != id {
+		t.Errorf("%+v, %v", ended, err)
+	}
+	if ended, err := s.EndedHolds(ctx, now.Add(time.Minute+time.Second)); err != nil || len(ended) != 0 {
+		t.Errorf("let go before that: %+v, %v", ended, err)
 	}
 	if next, err := s.AskHold(ctx, "m1", roster, now); err != nil || next.ID <= h.ID {
 		t.Fatalf("the number was used again: %+v, %v", next, err)
@@ -159,7 +173,7 @@ func TestScalerHoldPhases(t *testing.T) {
 		t.Fatal(err)
 	}
 	want("released", HoldRelease, over)
-	if err := s.CloseHold(ctx, hold, over); err != nil {
+	if err := s.CloseHold(ctx, hold, over, ""); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := s.ScalerHolds(ctx); err != nil || len(got) != 0 {

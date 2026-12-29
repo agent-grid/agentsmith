@@ -96,7 +96,7 @@ func TestHandsoffTransfer(t *testing.T) {
 	if err := s.PutSetting(ctx, SettingScaler, set); err != nil {
 		t.Fatal(err)
 	}
-	h, err := s.AskHold(ctx, "m1", []scaler.Listener{{ID: 1}}, now)
+	h, err := s.AskHold(ctx, "m1", []scaler.Listener{{ID: 1, Labels: []string{"docs"}}}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestHandsoffTransfer(t *testing.T) {
 		t.Fatal(err)
 	}
 	rejected()
-	if err := s.CloseHold(ctx, h.ID, now); err != nil {
+	if err := s.CloseHold(ctx, h.ID, now, ""); err != nil {
 		t.Fatal(err)
 	}
 	publishRules(t, s, &p, now)
@@ -165,7 +165,7 @@ func TestHandsoffRoster(t *testing.T) {
 	}
 	p = afterRosterChange(t, s, p)
 	for _, m := range set.Machines {
-		_, err := s.AskHold(ctx, m.MachineID, []scaler.Listener{{ID: 2}}, now)
+		_, err := s.AskHold(ctx, m.MachineID, []scaler.Listener{{ID: 2, Labels: []string{"docs"}}}, now)
 		if m.MachineID == "m2" && err != nil || m.MachineID != "m2" && !errors.Is(err, ErrHandsOff) {
 			t.Errorf("%s: %v", m.MachineID, err)
 		}
@@ -199,7 +199,7 @@ func TestHandsoffUnreadable(t *testing.T) {
 		if _, err := s.DB.Exec(q, handsOffKey); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.AskHold(t.Context(), "m2", []scaler.Listener{{ID: 1}}, now); !errors.Is(err, ErrHandsOffRead) {
+		if _, err := s.AskHold(t.Context(), "m2", []scaler.Listener{{ID: 1, Labels: []string{"docs"}}}, now); !errors.Is(err, ErrHandsOffRead) {
 			t.Fatal(err)
 		}
 	}
@@ -218,7 +218,7 @@ func TestHandsoffLegacy(t *testing.T) {
 func TestHandsoffIdleAtWrite(t *testing.T) {
 	s, p, now := controlled(t)
 	ctx := t.Context()
-	h, err := s.AskHold(ctx, "m1", []scaler.Listener{{ID: 1}}, now)
+	h, err := s.AskHold(ctx, "m1", []scaler.Listener{{ID: 1, Labels: []string{"docs"}}}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +279,7 @@ func TestHandsoffHold(t *testing.T) {
 			if at == "hold" {
 				exclude()
 			}
-			h, err := s.AskHold(ctx, "m1", []scaler.Listener{{ID: 1}}, now)
+			h, err := s.AskHold(ctx, "m1", []scaler.Listener{{ID: 1, Labels: []string{"docs"}}}, now)
 			if at == "hold" {
 				if !errors.Is(err, ErrHandsOff) {
 					t.Fatal("new hold", err)
@@ -334,7 +334,7 @@ func TestHandsoffHold(t *testing.T) {
 			if v, err := s.ReadHandsOff(ctx); err != nil || v.Status[0].State != "protected_pending" {
 				t.Fatal(v, err)
 			}
-			if err := s.CloseHold(ctx, h.ID, now); err != nil {
+			if err := s.CloseHold(ctx, h.ID, now, ""); err != nil {
 				t.Fatal(err)
 			}
 			if v, err := s.ReadHandsOff(ctx); err != nil || v.Status[0].State != "protected_clear" {
@@ -460,7 +460,7 @@ func TestHandsoffRepair(t *testing.T) {
 func TestHandsoffRetained(t *testing.T) {
 	s, p, now := controlled(t)
 	ctx := t.Context()
-	h, err := s.AskHold(ctx, "m1", []scaler.Listener{{ID: 1}}, now)
+	h, err := s.AskHold(ctx, "m1", []scaler.Listener{{ID: 1, Labels: []string{"docs"}}}, now)
 	if err != nil {
 		t.Fatal(err)
 	}

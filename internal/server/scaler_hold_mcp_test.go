@@ -57,7 +57,7 @@ func TestScalerHoldsTool(t *testing.T) {
 	if !reflect.DeepEqual(got["holds"], want) {
 		t.Errorf("holds %v\nwant %v", got["holds"], want)
 	}
-	for _, f := range []func() error{func() error { return l.e.st.ReleaseHold(t.Context(), h.ID, l.e.now(), "test") }, func() error { return l.e.st.CloseHold(t.Context(), h.ID, l.e.now()) }} {
+	for _, f := range []func() error{func() error { return l.e.st.ReleaseHold(t.Context(), h.ID, l.e.now(), "test") }, func() error { return l.e.st.CloseHold(t.Context(), h.ID, l.e.now(), "") }} {
 		if err := f(); err != nil {
 			t.Fatal(err)
 		}

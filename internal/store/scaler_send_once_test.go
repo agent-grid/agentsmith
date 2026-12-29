@@ -22,7 +22,7 @@ func stopFixture(t *testing.T) (s *Store, hold int64, now time.Time) {
 	if err := s.PutSetting(t.Context(), SettingScaler, set); err != nil {
 		t.Fatal(err)
 	}
-	h, err := s.AskHold(t.Context(), "m1", []scaler.Listener{{Scope: "acme", ID: 1, Name: "build-1-a"}}, now)
+	h, err := s.AskHold(t.Context(), "m1", []scaler.Listener{{Scope: "acme", ID: 1, Name: "build-1-a", Labels: []string{"docs"}}}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +282,7 @@ func TestStopRequestsKept(t *testing.T) {
 		}
 	}
 	kept(now.Add(ScalerRetention+time.Hour), true) // its hold is open
-	if err := errors.Join(s.ReleaseHold(ctx, hold, now, "job"), s.CloseHold(ctx, hold, now)); err != nil {
+	if err := errors.Join(s.ReleaseHold(ctx, hold, now, "job"), s.CloseHold(ctx, hold, now, "")); err != nil {
 		t.Fatal(err)
 	}
 	kept(now.Add(NeverSentRetention), true)

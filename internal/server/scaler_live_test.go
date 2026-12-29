@@ -246,7 +246,7 @@ func (l *liveFixture) held(ctx context.Context, machine string) (int64, error) {
 		if errors.Is(err, store.ErrHoldSent) {
 			return h.ID, nil // another try of the same stop
 		}
-		if err := errors.Join(err, st.CloseHold(ctx, h.ID, now)); err != nil {
+		if err := errors.Join(err, st.CloseHold(ctx, h.ID, now, "")); err != nil {
 			return 0, err
 		}
 	}
