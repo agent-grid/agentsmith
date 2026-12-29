@@ -11,6 +11,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/github"
 	"github.com/agent-grid/agentsmith/internal/mcp"
+	"github.com/agent-grid/agentsmith/internal/store"
 )
 
 // Jobs that GitHub gave up on because no runner took them (SPEC.md §3.10,
@@ -52,8 +53,10 @@ type notTakenJob struct {
 	Read   bool      `json:"read,omitempty"`
 	GaveUp bool      `json:"gave_up,omitempty"`
 	Tries  int       `json:"tries,omitempty"` // that failed for a reason of the job
-	Fails  int       `json:"fails,omitempty"` // all that failed
+	Fails  int       `json:"fails,omitempty"` // all that failed, but for refusals
+	Asked  time.Time `json:"asked,omitzero"`  // the last time
 	NextAt time.Time `json:"next_at,omitzero"`
+	Own    bool      `json:"own,omitempty"` // NextAt is for a reason of the job
 }
 
 // notTakenRepo is kept for each repository, not for the sign-in: one user's App
@@ -132,10 +135,20 @@ func (p *pollCycle) readNotTaken(repos []*repoCycle) bool {
 			st.Repos[name] = repo
 		}
 	}
+	for _, j := range jobs { // so are the jobs' pauses that weren't their own
+		if job := st.Jobs[j.ID]; !readable[j.Repo] && !job.Own && !job.NextAt.IsZero() {
+			job.NextAt, back = time.Time{}, true
+			st.Jobs[j.ID] = job
+		}
+	}
 	st.Credential = p.budgetKey
 	if back && save("") {
 		return true
 	}
+	// Those that were never asked about first, the newest of them first, then the
+	// one that was asked about longest ago: one that always fails, and pauses its
+	// repository each time, would hold up all the others.
+	slices.SortStableFunc(jobs, func(a, b store.WaitingJobEnded) int { return st.Jobs[a.ID].Asked.Compare(st.Jobs[b.ID].Asked) })
 	asked := 0
 	for _, j := range jobs {
 		job, repo := st.Jobs[j.ID], st.Repos[j.Repo]
@@ -148,6 +161,7 @@ func (p *pollCycle) readNotTaken(repos []*repoCycle) bool {
 			break
 		}
 		p.queueTurn()
+		job.Asked = now
 		gaveUp, err := p.client.NotAcquired(p.ctx, j.Repo, j.ID)
 		var failure *github.HTTPError
 		status, throttled := 0, false
@@ -162,7 +176,6 @@ func (p *pollCycle) readNotTaken(repos []*repoCycle) bool {
 				s.Log.Warn("GitHub won't say why jobs were cancelled, so jobs that no runner took aren't found. A GitHub App needs Checks: read.", "repo", j.Repo)
 			}
 			st.Repos[j.Repo] = notTakenRepo{Refused: true, NextAt: now.Add(notTakenRefusedWait)}
-			job.NextAt = now.Add(notTakenRefusedWait + time.Minute) // another job first: it may be about this one
 			st.Jobs[j.ID] = job
 			if save(j.Repo) {
 				return true
@@ -179,12 +192,12 @@ func (p *pollCycle) readNotTaken(repos []*repoCycle) bool {
 		case own: // one job says nothing about the sync, so it isn't recorded as its failure
 			job.Tries++
 			job.Fails++
-			job.NextAt = now.Add(notTakenDelay(job.Fails))
+			job.NextAt, job.Own = now.Add(notTakenDelay(job.Fails)), true
 		default: // the sign-in, the network or GitHub itself
 			job.Fails++
 			repo.Fails++
 			repo.NextAt = now.Add(notTakenDelay(repo.Fails))
-			job.NextAt = now.Add(notTakenDelay(job.Fails))
+			job.NextAt, job.Own = now.Add(notTakenDelay(job.Fails)), false
 		}
 		st.Jobs[j.ID], st.Repos[j.Repo] = job, repo
 		if save(j.Repo) {

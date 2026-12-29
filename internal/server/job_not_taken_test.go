@@ -306,6 +306,68 @@ func TestJobNotTakenOutage(t *testing.T) {
 	}
 }
 
+// Once the repository can be read again, no pause of the outage is left, but the
+// job's own is.
+func TestJobNotTakenBackAfterOutage(t *testing.T) {
+	e := newNotTakenEnv(t)
+	e.job(1, 0, "")
+	e.fails(1, http.StatusBadGateway)
+	for _, wait := range []time.Duration{0, time.Minute, 5 * time.Minute, 15 * time.Minute} {
+		e.advance(wait)
+		e.wantAsked("fails", 1)
+	}
+	outage := func() {
+		t.Helper()
+		e.advance(time.Minute)
+		e.down["acme/web"] = http.StatusBadGateway
+		e.wantAsked("not even the runs")
+		delete(e.down, "acme/web")
+		e.advance(time.Minute)
+	}
+	outage()
+	e.says(1, notes(gaveUp))
+	e.wantAsked("access is back", 1)
+	e.wantTold("found", 1)
+
+	e.job(2, 0, "null")
+	e.advance(time.Minute)
+	e.wantAsked("its own fault", 2)
+	e.advance(time.Minute)
+	e.wantAsked("and again", 2)
+	outage()
+	e.wantAsked("its own pause goes on")
+	e.advance(3 * time.Minute)
+	e.wantAsked("until it is over", 2)
+}
+
+// The newest job always fails, and pauses its repository each time. The older
+// ones are read all the same, however far apart the syncs are.
+func TestJobNotTakenOneAlwaysFails(t *testing.T) {
+	for _, status := range []int{http.StatusBadGateway, http.StatusNotFound} {
+		for _, every := range []time.Duration{time.Minute, 6 * time.Minute, 2 * time.Hour} {
+			t.Run(fmt.Sprint(status, " ", every), func(t *testing.T) {
+				e := newNotTakenEnv(t)
+				e.job(1, 0, "")
+				e.fails(1, status)
+				for id := int64(2); id <= 8; id++ {
+					e.job(id, time.Duration(id)*time.Minute, notes(gaveUp))
+				}
+				e.wantAsked("the newest", 1)
+				if status == http.StatusNotFound { // it looks like a refusal, for an hour
+					e.advance(time.Hour)
+				}
+				e.advance(every)
+				e.wantAsked("then the others", 2, 3, 4, 5, 6)
+				e.advance(every)
+				if got := e.sync(); !slices.Contains(got, 7) || !slices.Contains(got, 8) {
+					t.Errorf("asked for %v", got)
+				}
+				e.wantTold("all but the one", 2, 3, 4, 5, 6, 7, 8)
+			})
+		}
+	}
+}
+
 // Many jobs behind a long sign-in failure: one request at a time for the
 // repository while it lasts, then at most five in a sync, until all are found.
 func TestJobNotTakenBacklog(t *testing.T) {
@@ -371,13 +433,26 @@ func TestJobNotTakenRefused(t *testing.T) {
 			e.watch("acme/web")
 			e.says(1, notes(gaveUp))
 			e.says(2, notes(replaced))
-			e.wantAsked("allowed now", 2)
+			e.wantAsked("allowed now", 2, 1)
 			e.wantRefused("a read worked", false)
-			e.advance(time.Minute)
-			e.wantAsked("the other", 1)
 			e.wantTold("read at last", 1)
 		})
 	}
+	t.Run("syncs 7 minutes apart", func(t *testing.T) {
+		e := newNotTakenEnv(t)
+		for id := range int64(3) {
+			e.job(id+1, time.Duration(id+1)*time.Minute, "")
+			e.fails(id+1, http.StatusForbidden)
+		}
+		var asked []int64
+		for range 54 { // 6 hours and 11 minutes; every ninth sync is over an hour later
+			asked = append(asked, e.sync()...)
+			e.advance(7 * time.Minute)
+		}
+		if want := []int64{1, 2, 3, 1, 2, 3}; !slices.Equal(asked, want) {
+			t.Errorf("asked for %v, want %v", asked, want)
+		}
+	})
 	t.Run("another credential", func(t *testing.T) {
 		e := newNotTakenEnv(t)
 		e.job(1, time.Minute, "")
@@ -457,8 +532,9 @@ func TestJobNotTakenNotRefused(t *testing.T) {
 		e.wantAsked("all of it")
 		delete(e.down, "acme/web")
 		e.says(1, notes(gaveUp))
+		e.says(2, notes(replaced))
 		e.advance(time.Minute)
-		e.wantAsked("back, long before the hour is over", 1)
+		e.wantAsked("back, long before the hour is over", 1, 2)
 		e.wantRefused("a read worked", false)
 	})
 }
@@ -478,7 +554,11 @@ func TestJobNotTakenTwoInstallations(t *testing.T) {
 					t.Errorf("hour %d: asked for %v", hour, got)
 				}
 				e.wantRefused(fmt.Sprint("hour ", hour), true)
-				e.advance(61 * time.Minute)
+				e.advance(10 * time.Minute)
+				e.job(30+hour, 0, notes(replaced))
+				e.wantAsked("only where it may read", 30+hour)
+				e.wantRefused(fmt.Sprint("a read elsewhere, hour ", hour), true)
+				e.advance(51 * time.Minute)
 			}
 			e.says(2, notes(gaveUp))
 			e.wantAsked("accepted there too", 2)
