@@ -416,7 +416,9 @@ func (c *queueCycle) run(repos []string) bool {
 	left, half, listing := queueJobReads(c.perRead), c.now.Add(c.until.Sub(c.now)/2), true
 	var open []openRun
 	for i, name := range repos {
-		if listing && i > 0 && (c.sent()+len(queueLists) > c.perRead-left || !c.server.Now().Before(half)) {
+		// Two: the second queued list almost never counts, and a read may go one
+		// over for it.
+		if listing && i > 0 && (c.sent()+2 > c.perRead-left || !c.server.Now().Before(half)) {
 			jobs.queueNext, listing = name, false
 		}
 		var listed map[int64]github.Run
@@ -440,6 +442,9 @@ func (c *queueCycle) run(repos []string) bool {
 			run, in := listed[q.Run.ID]
 			if !in && !complete {
 				run, in = q.Run, true // it may be on a page that was not read
+			}
+			if in && run.Older(q.Run) {
+				run = q.Run // what the store kept
 			}
 			open = append(open, openRun{name, q, run, in, jobs.queueFailed[q.Run.ID]})
 		}
@@ -677,9 +682,10 @@ func refusesAll(err error) bool {
 // list changed since.
 var queueLists = []string{"queued", "in_progress", "queued"}
 
-// list reads name's queued and in-progress runs and stores them; of a run in
-// more than one list the last answer counts. complete: no list was cut at
-// queueListPages.
+// list reads name's queued and in-progress runs and stores them. Of a run in
+// more than one list the newest state counts, and the one in progress when
+// updated_at is the same: GitHub can answer a list from before another. complete:
+// no list was cut at queueListPages.
 func (c *queueCycle) list(name string) (listed map[int64]github.Run, complete, ok bool) {
 	listed, complete = map[int64]github.Run{}, true
 	for _, status := range queueLists {
@@ -687,6 +693,10 @@ func (c *queueCycle) list(name string) (listed map[int64]github.Run, complete, o
 		if err != nil {
 			return nil, false, c.fail(name, "list "+status+" runs", err)
 		}
+		runs = slices.DeleteFunc(runs, func(run github.Run) bool {
+			had, ok := listed[run.ID]
+			return ok && !had.Older(run) && (run.Older(had) || run.Status != "in_progress")
+		})
 		if err := c.server.Store.SaveRunPage(c.ctx, name, runs); err != nil {
 			return nil, false, c.fail(name, "store workflow runs", err)
 		}

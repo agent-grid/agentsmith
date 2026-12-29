@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/github"
+	"github.com/agent-grid/agentsmith/internal/store"
 )
 
 // A run that is in progress while the queued runs are listed, and queued again
@@ -99,5 +100,102 @@ func TestTheSecondQueuedListIsConditional(t *testing.T) {
 	}
 	if q := e.queue(); len(q.Waiting) != 0 {
 		t.Errorf("a run that started still waits: %+v", q.Waiting)
+	}
+}
+
+// GitHub answers the second queued list from before the run started: the read
+// keeps the newer state, and with it the job that waits now.
+func TestAnOutdatedSecondQueuedList(t *testing.T) {
+	e := queueTest(t, "acme/web")
+	created, started := e.t0.Add(30*time.Second), e.t0.Add(time.Minute)
+	run := e.hub.add("acme/web", 1, created, "queued", selfHosted, "queued")
+	queued := 0
+	e.hub.edit(func() {
+		e.hub.tick = func(path string) {
+			switch {
+			case strings.Contains(path, "status=queued"):
+				if queued++; queued == 2 {
+					run.run.Status, run.run.Updated = "queued", created
+				}
+			case strings.Contains(path, "status=in_progress"):
+				run.jobs[0].Status, run.jobs[0].Started = "in_progress", &started
+				run.jobs = append(run.jobs, github.Job{ID: 77, Attempt: 1, Name: "next", Status: "queued", Created: started, Started: &started, Labels: selfHosted})
+				fallthrough
+			default:
+				run.run.Status, run.run.Updated = "in_progress", started
+			}
+		}
+	})
+	e.read(time.Minute)
+	if q := e.queue(); queued != 2 || len(q.Ready) != 1 || q.Ready[0].ID != 77 {
+		t.Errorf("after %d queued lists the read lacks the waiting job: %+v", queued, q.Ready)
+	}
+	if at := e.complete(); at != time.Minute {
+		t.Errorf("complete_as_of %s, want the read's time", at)
+	}
+}
+
+// The same without a new updated_at, for a run of over 72 h: stored as queued
+// again it would no longer be read with the queue, and nothing would say so.
+func TestAnOutdatedSecondQueuedListOfTheSameTime(t *testing.T) {
+	e := queueTest(t, "acme/web")
+	run := e.hub.add("acme/web", 1, e.t0.Add(-96*time.Hour), "queued", selfHosted, "queued")
+	queued := 0
+	e.hub.edit(func() {
+		e.hub.tick = func(path string) {
+			if strings.Contains(path, "status=queued") {
+				queued++
+				run.run.Status = "queued"
+				return
+			}
+			run.run.Status, run.jobs[0].Status = "in_progress", "in_progress"
+		}
+	})
+	e.read(time.Minute)
+	stored, err := e.s.Store.QueueRuns(t.Context(), "acme/web", e.now)
+	if err != nil || queued != 2 || len(stored) != 1 || stored[0].Run.Status != "in_progress" || stored[0].Unread {
+		t.Errorf("after %d queued lists: %+v, %v", queued, stored, err)
+	}
+}
+
+// At the smallest read, two busy repositories are still both listed in each.
+func TestTheSecondQueuedListTakesNoRoom(t *testing.T) {
+	e := queueTest(t, "acme/web", "acme/api")
+	if err := e.s.Store.PutSetting(t.Context(), store.SettingGitHubRequestsPerHour, 240); err != nil {
+		t.Fatal(err)
+	}
+	var runs []*hubRun
+	for i, repo := range []string{"acme/web", "acme/api"} {
+		runs = append(runs, e.hub.add(repo, int64(2*i+1), e.t0, "queued", selfHosted, "queued"), e.hub.add(repo, int64(2*i+2), e.t0, "in_progress", selfHosted, "in_progress"))
+	}
+	for n := range 4 {
+		at := time.Duration(n+1) * 2 * time.Minute
+		e.hub.touch(e.t0.Add(at), runs...)
+		e.read(at)
+		if e.status().Queue.ListCapped {
+			t.Errorf("the read at %s left out a list", at)
+		}
+	}
+}
+
+func TestRunOlder(t *testing.T) {
+	at := time.Unix(1_800_000_000, 0)
+	run := func(attempt int, after time.Duration) github.Run {
+		return github.Run{Attempt: attempt, Updated: at.Add(after)}
+	}
+	for _, c := range []struct {
+		a, b github.Run
+		want bool
+	}{
+		{run(1, 0), run(1, time.Second), true},
+		{run(1, time.Second), run(1, 0), false},
+		{run(1, 0), run(1, 0), false},
+		{run(0, 0), run(1, 0), false}, // no attempt is the first
+		{run(1, time.Second), run(2, 0), true},
+		{run(2, 0), run(1, time.Second), false},
+	} {
+		if got := c.a.Older(c.b); got != c.want {
+			t.Errorf("%+v older than %+v: %t", c.a, c.b, got)
+		}
 	}
 }
