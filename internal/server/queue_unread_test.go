@@ -401,6 +401,7 @@ func TestUnreadRunsUnderSteadyTraffic(t *testing.T) {
 	}{
 		{300, 3000, true}, // three times the busiest hour measured
 		{240, 2700, true}, // while the scaler may start machines
+		{225, 2550, true}, // while it may stop them
 		{300, 2700, false}, {360, 3000, false}, {420, 3000, false}, {480, 3000, false},
 	} {
 		t.Run(fmt.Sprintf("%d runs an hour, %d requests a read", tc.perHour, tc.limit/60), func(t *testing.T) {

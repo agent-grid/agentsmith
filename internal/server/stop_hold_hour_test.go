@@ -55,7 +55,7 @@ func newBusyHour(t *testing.T, load int, holds bool) *busyHour {
 	e.freezeAtNoon()
 	// So many requests a minute the queue read made, and the full syncs 7 besides,
 	// since GitHub's hour began 35 minutes ago.
-	now, pace := e.now(), min(load, 100)*45/100
+	now, pace := e.now(), min(load, 100)*42/100
 	b := &busyHour{testEnv: e, hub: &queueHub{runs: map[string][]*hubRun{}, byCreated: true},
 		reset: now.Add(25 * time.Minute), before: -35 * (pace + 10), nextAct: now, start: now}
 	if holds {
