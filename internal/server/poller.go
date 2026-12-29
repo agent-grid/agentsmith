@@ -515,6 +515,17 @@ func (p *pollCycle) run(names []string, backfillHours int) {
 		if p.record(repo.name, "read pending runs", err) {
 			return
 		}
+		// The jobs of these runs were open when they were last read, and hold
+		// stops and drains until they are read again. Once each: a job that
+		// GitHub never closes is left to the backfill.
+		ended, err := st.EndedRuns(p.ctx, []string{repo.name}, -1)
+		if p.record(repo.name, "read ended runs", err) {
+			return
+		}
+		holds := map[int64]bool{}
+		for _, r := range ended {
+			holds[r.Run.ID] = true
+		}
 		var open []github.Run
 		for _, run := range runs {
 			if run.Status != "completed" {
@@ -523,7 +534,7 @@ func (p *pollCycle) run(names []string, backfillHours int) {
 				} else if p.queueRun(repo, &repo.active, run, false) {
 					return
 				}
-			} else if !run.Created.Before(repo.liveFrom) &&
+			} else if holds[run.ID] || !run.Created.Before(repo.liveFrom) &&
 				!maxTime(run.Created, run.Updated).Before(p.now.Add(-liveJobHorizon)) {
 				if p.queueRun(repo, &repo.recent, run, false) {
 					return

@@ -121,6 +121,7 @@ type Slot struct {
 	Working      bool            // the list at ListAt says so
 	AgentWorking bool            // a worker on this listener in the current agent report
 	ListAt       time.Time       // when the list that says so was read
+	AbsentAt     time.Time       // when a full list was read that no longer has it, zero for none
 	JobAt        time.Time       // when the job it has in progress began, zero for none known
 }
 
@@ -371,6 +372,9 @@ type End struct {
 // Input is what one decision is made from. Demand is confirmed by its source;
 // with Stale it is not recent, and nothing is decided.
 type Input struct {
+	// over has the starts that no longer wait for a job held for an approval
+	// (Decide).
+	over            []int64
 	HandsOffVersion int64
 	Now             time.Time
 	Stale           bool
@@ -530,8 +534,41 @@ type Decision struct {
 	On       int // listed machines on, or not known to be off
 }
 
-// Decide is the whole decision.
+// Decide is the whole decision. An approval can take days, so a released start
+// does not wait for one if that alone keeps its machine on. Whether it does
+// depends on every other start and stop: such a start is over only in a decision
+// that really stops its machine.
 func Decide(in Input) Decision {
+	out := decide(in)
+	if in.Stale || !in.Settings.Stops {
+		return out
+	}
+	for _, o := range in.Open {
+		if o.Stop || o.Failed || !o.Released || out.ended(o.ID) ||
+			!slices.ContainsFunc(in.Demand, func(w Demand) bool { return w.Held && slices.Contains(o.Takes, w.ID) }) {
+			continue
+		}
+		next := in
+		next.over = append(slices.Clone(in.over), o.ID)
+		// One more that is over must not keep the machine of an earlier one on.
+		if try := decide(next); !slices.ContainsFunc(in.Open, func(x Open) bool {
+			return slices.Contains(next.over, x.ID) && !(try.ended(x.ID) && try.stops(x.Machine))
+		}) {
+			in, out = next, try
+		}
+	}
+	return out
+}
+
+func (d Decision) ended(id int64) bool {
+	return slices.ContainsFunc(d.Ended, func(e End) bool { return e.ID == id })
+}
+
+func (d Decision) stops(machine string) bool {
+	return slices.ContainsFunc(d.Actions, func(a Action) bool { return a.Stop && a.Machine == machine })
+}
+
+func decide(in Input) Decision {
 	d := newDecider(in)
 	if in.Stale {
 		d.out.Stale = true
@@ -656,7 +693,8 @@ func (d *decider) settle() {
 		// An old read can still list a job that a listener has by now. And only
 		// the assignments of a released start limit each job to one alternative.
 		unsure := d.in.Stale || slices.ContainsFunc(d.in.Demand, func(w Demand) bool {
-			return (w.StopOnly && !w.Held || o.Released && !d.in.Woken[w.ID]) && slices.Contains(o.Takes, w.ID) && !slices.Contains(covered, w.ID)
+			return (w.StopOnly && !w.Held || o.Released && !d.in.Woken[w.ID]) && slices.Contains(o.Takes, w.ID) && !slices.Contains(covered, w.ID) &&
+				!(w.Held && slices.Contains(d.in.over, o.ID))
 		})
 		// Some of its listeners are back and others are not. Those that are keep
 		// their jobs.
@@ -696,7 +734,9 @@ func (d *decider) settle() {
 				how = EndOn
 			case m.WakeLabels != nil && !o.Confirmed.IsZero() && d.missing(o):
 				how, d.failed[o.Machine] = EndMissing, true
-			case late && !slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.ListAt.Before(o.due()) }):
+			case late && !slices.ContainsFunc(m.Slots, func(s Slot) bool {
+				return s.ListAt.Before(o.due()) && (d.in.Stale || s.AbsentAt.Before(o.due()))
+			}):
 				switch {
 				// One whose jobs were released already keeps none open for a
 				// runner that is gone again: each has its one alternative.
@@ -858,6 +898,15 @@ func (in Input) mayBeTaken(m Machine, o Open) bool {
 func (m Machine) wasBack(o Open) bool {
 	after := cmp.Or(o.Sent, o.At)
 	return slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.Serves[o.Requires] && s.ListAt.After(after) && m.back(s, after) })
+}
+
+// WasBack: a list from after the start o was sent has a listener for its route
+// back, on its machine.
+func (in Input) WasBack(o Open) bool {
+	return slices.ContainsFunc(in.Machines, func(m Machine) bool {
+		m, _ = m.After(in.Known[m.ID])
+		return m.Listed && m.ID == o.Machine && m.Power == On && m.wasBack(o)
+	})
 }
 
 // Back: the listener that start id was made for is or was back, whether or not

@@ -224,7 +224,7 @@ func TestGuardWatched(t *testing.T) {
 		t.Error("not moved is after more than 40 minutes")
 	}
 	// A schedule turned off and on again doesn't hide that it was not renewed.
-	if w := w.bad(guardOff, "", at(41)).good("1400", at(45)); !w.stopped() || w.Wrong != "" {
+	if w := w.bad(guardOff, "", t0, at(41)).good("1400", at(45)); !w.stopped() || w.Wrong != "" {
 		t.Errorf("off and on again: %+v", w)
 	}
 }
@@ -232,11 +232,25 @@ func TestGuardWatched(t *testing.T) {
 // Reads count as failing only while somebody tries.
 func TestGuardWatchedFailing(t *testing.T) {
 	t0 := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
-	w := guardWatched{Asked: t0}.good("1800", t0)
-	for _, c := range []struct{ minute, failing int }{{5, 0}, {10, 5}, {190, 5}, {195, 10}} {
-		w = w.bad(guardUnreadable, "unavailable", t0.Add(time.Duration(c.minute)*time.Minute))
-		if w.Failing != time.Duration(c.failing)*time.Minute || !w.FaultSince.Equal(t0.Add(5*time.Minute)) {
-			t.Errorf("minute %d: failing for %v since %v", c.minute, w.Failing, w.FaultSince)
+	at := func(m int) time.Time { return t0.Add(time.Duration(m) * time.Minute) }
+	type try struct{ minute, began, failing int }
+	for name, c := range map[string]struct {
+		since int
+		tries []try
+	}{
+		"the server was down":            {5, []try{{5, 0, 0}, {10, 0, 5}, {190, 189, 6}, {195, 189, 11}}},
+		"it stood still, then a fault":   {0, []try{{60, 0, 60}, {65, 0, 65}}},
+		"it stood still during a fault":  {5, []try{{5, 0, 0}, {65, 0, 60}, {70, 0, 65}}},
+		"down, then a fault":             {60, []try{{60, 59, 0}, {65, 59, 5}}},
+		"down, then it stood still":      {20, []try{{60, 20, 40}}},
+		"a restart between two failures": {5, []try{{5, 0, 0}, {10, 9, 5}}},
+	} {
+		w := guardWatched{Asked: t0}.good("1800", t0)
+		for _, r := range c.tries {
+			w = w.bad(guardUnreadable, "unavailable", at(r.began), at(r.minute))
+			if w.Failing != time.Duration(r.failing)*time.Minute || !w.FaultSince.Equal(at(c.since)) {
+				t.Errorf("%s, minute %d: failing for %v since %v", name, r.minute, w.Failing, w.FaultSince)
+			}
 		}
 	}
 }
@@ -483,6 +497,26 @@ func TestGuardWatchUnread(t *testing.T) {
 		w.run(17)
 		w.want("no read for 18 minutes", "guard_unread 1 2")
 		w.wantText("no read", "guard_unread", "AgentSmith has not read")
+	})
+	t.Run("set aside, it stands still, then reads fail", func(t *testing.T) {
+		t.Parallel()
+		w, p := ownedWatch(t, 360, 19800)
+		w.run(31)
+		w.aside(p, 0, 1)
+		w.run(5)
+		w.blind = true
+		last := w.e.now()
+		w.run(60)
+		w.want("no read for an hour", "guard_unread! 1 2")
+		w.blind = false
+		w.failing("unavailable")
+		w.run(5)
+		w.want("reads fail", "guard_unread! 1 2")
+		if a := w.found()[0]; a.Since == nil || a.Since.After(last) {
+			t.Errorf("since %v, want no later than %v", a.Since, last)
+		}
+		w.run(20)
+		w.want("they still fail", "guard_unread! 1 2")
 	})
 	t.Run("it never began", func(t *testing.T) {
 		t.Parallel()

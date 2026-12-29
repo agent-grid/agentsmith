@@ -669,6 +669,42 @@ func TestLeftoverFinishedRunsLeaveHalfOfTheHour(t *testing.T) {
 	}
 }
 
+// Nothing was read for almost two hours, in which every run ended. The next full
+// sync reads the jobs of all of them, as they hold stops and drains, but a job
+// that GitHub never closes is read outside the backfill only once.
+func TestAFullSyncReadsEveryEndedRunWithOpenJobs(t *testing.T) {
+	const runs = 3 * backfillRequestsPerCycle
+	for name, closed := range map[string]bool{"their jobs ended": true, "GitHub never closes the jobs": false} {
+		t.Run(name, func(t *testing.T) {
+			e := queueTest(t, "acme/web")
+			var all []*hubRun
+			for i := range runs {
+				all = append(all, e.hub.add("acme/web", int64(i+1), e.t0, "in_progress", selfHosted, "in_progress"))
+			}
+			e.full()
+			at := e.t0.Add(5 * time.Minute)
+			e.hub.edit(func() {
+				for _, hr := range all {
+					hr.run.Status, hr.run.Conclusion, hr.run.Updated = "completed", "success", at
+					if closed {
+						hr.jobs[0].Status, hr.jobs[0].Conclusion, hr.jobs[0].Completed = "completed", "success", &at
+					}
+				}
+			})
+			lists := func(after time.Duration) int {
+				e.now = e.t0.Add(after)
+				e.hub.edit(func() { e.hub.paths = nil })
+				e.full()
+				return e.hub.jobReads()
+			}
+			first, second := lists(110*time.Minute), lists(115*time.Minute)
+			if first != runs || closed && second != 0 || !closed && (second == 0 || second > backfillRequestsPerCycle) {
+				t.Errorf("%d job lists, then %d; want %d, then at most %d", first, second, runs, backfillRequestsPerCycle)
+			}
+		})
+	}
+}
+
 // noToken is an App token that can't be used.
 type noToken struct{ asked atomic.Int64 }
 

@@ -50,8 +50,8 @@ type guardWatched struct {
 	Fault      string    `json:"fault"`  // Azure's code, while reads fail
 	FaultSince time.Time `json:"fault_since"`
 	Tried      time.Time `json:"tried"` // the last read that failed
-	// Failing is for how long reads are known to fail, from try to try: while
-	// the server is down nobody tries.
+	// Failing is for how long no read has worked, as far as this process or an
+	// earlier one was up: while the server is down nobody tries.
 	Failing    time.Duration `json:"failing"`
 	Wrong      string        `json:"wrong"` // guard_off, guard_wrong or guard_no_id, by the last answer
 	WrongSince time.Time     `json:"wrong_since"`
@@ -124,14 +124,21 @@ func (w guardWatched) good(clock string, now time.Time) guardWatched {
 	return w
 }
 
-// bad is w after a read at now that found no time to go by.
-func (w guardWatched) bad(why, detail string, now time.Time) guardWatched {
+// bad is w after a read at now that found no time to go by. began is when this
+// process began to watch.
+func (w guardWatched) bad(why, detail string, began, now time.Time) guardWatched {
 	w = w.notLater(now)
 	if why == guardUnreadable {
-		if gap := now.Sub(w.Tried); w.Fault == "" {
+		if w.Fault == "" {
 			w.FaultSince, w.Failing = now, 0
-		} else if gap <= guardStuck {
+			// A watch that stood still did not read either.
+			if from := maxTime(maxTime(w.Answer, w.Asked), began); now.Sub(from) >= guardStuck {
+				w.FaultSince, w.Failing = from, now.Sub(from)
+			}
+		} else if gap := now.Sub(w.Tried); gap < guardStuck {
 			w.Failing += gap
+		} else { // without the time in which the server was down
+			w.Failing += max(0, now.Sub(maxTime(w.Tried, began)))
 		}
 		w.Fault, w.Tried = detail, now
 		return w
@@ -258,7 +265,7 @@ func (s *Server) watchList(ctx context.Context, set api.ScalerSettings, owner st
 		if !ok {
 			r = guardWatched{Asked: now, Lost: w.lost}
 			if m.AzureID == "" {
-				r = r.bad(guardNoID, "", now)
+				r = r.bad(guardNoID, "", w.began, now)
 			}
 		}
 		r = r.notLater(now)
@@ -379,7 +386,7 @@ func (s *Server) watchRead(vmID, clock, why, detail string, now time.Time) {
 		if why == "" {
 			w.seen[key] = r.good(clock, now)
 		} else {
-			w.seen[key] = r.bad(why, detail, now)
+			w.seen[key] = r.bad(why, detail, w.began, now)
 		}
 	}
 }

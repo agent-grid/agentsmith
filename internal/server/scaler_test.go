@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/http"
@@ -36,6 +37,7 @@ type scalerFixture struct {
 	// second is another runner of build-1, "build-1-b", as GitHub and its agent
 	// have it; nil: there is none.
 	second *store.RunnerState
+	listed int64 // the id under which GitHub lists second: 0 for its own, -1 for not at all
 	// repoRunners: they are registered at acme/web itself, not at acme.
 	repoRunners bool
 	// noAccess: their group allows no watched repository.
@@ -250,8 +252,8 @@ func (f *scalerFixture) groups(at time.Time) {
 			g.Members[id], g.Names[id], g.States[id] = f.labels[i], n, f.runner[i]
 		}
 	}
-	if f.second != nil {
-		g.Members[secondID], g.Names[secondID], g.States[secondID] = f.labels[0], "build-1-b", *f.second
+	if id := cmp.Or(f.listed, secondID); f.second != nil && id > 0 {
+		g.Members[id], g.Names[id], g.States[id] = f.labels[0], "build-1-b", *f.second
 	}
 	if _, err := f.e.st.DB.Exec(`DELETE FROM github_runner_groups`); err != nil {
 		f.t.Fatal(err)

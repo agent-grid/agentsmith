@@ -164,8 +164,9 @@ func (s *Server) followActions(ctx context.Context) {
 // made then that would. The rule is the same, on lists of any age from after the
 // start, and nothing is read for it. A late start that it says nothing of ends
 // too. done: a matching runner is or was back but not one for each job, or an ordinary
-// machine appears on, by its agent or by a list. failed: neither. A start whose
-// VM Azure does not show running (startPowerBlocked) stays open.
+// machine appears on, by its agent or by a list. failed: neither. An enrolled
+// start stays open when its VM was neither running nor deallocated at the last
+// look at Azure, or could not be read (startPowerBlocked).
 func (s *Server) closeStarts(ctx context.Context, open []api.ScalerAction) (over map[int64]bool, err error) {
 	confirmed := slices.DeleteFunc(slices.Clone(open), func(a api.ScalerAction) bool {
 		return a.Kind != api.ScalerAuto || a.Action != "start" || a.EndedAt != nil || a.Stage != store.ScalerConfirmed || startPowerBlocked(a)
@@ -211,7 +212,7 @@ func (s *Server) closeStarts(ctx context.Context, open []api.ScalerAction) (over
 		how := ended[a.ID]
 		if how == "" && slowAction(a, now) {
 			how = scaler.EndFailed
-			if slices.ContainsFunc(in.Machines, func(m scaler.Machine) bool {
+			if in.Returned[a.ID] || slices.ContainsFunc(in.Machines, func(m scaler.Machine) bool {
 				return m.ID == a.MachineID && m.Power == scaler.On && (m.WakeLabels == nil || in.Back(a.ID))
 			}) {
 				how = scaler.EndDone

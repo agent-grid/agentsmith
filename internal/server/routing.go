@@ -63,8 +63,8 @@ type routeRunner struct {
 	unknown string
 	// ghLabels are labels when GitHub gave them, else nil.
 	ghLabels []string
-	// renamed: the scaler's own read of the list has its name under another id
-	// (useList), so it may have registered again and its id says nothing.
+	// renamed: the list has its name, but not surely as this runner: under another
+	// id, as it may have registered again, or for more than one without an id.
 	renamed bool
 	// listed: GitHub's list of its scope has it, online and busy as it was then.
 	listed, ghOnline, ghBusy bool
@@ -214,7 +214,7 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 			r := snap[i]
 			var labels, repos []string
 			var accessAt time.Time
-			var listed, online, busy bool
+			var listed, online, busy, renamed bool
 			scope, name := strings.ToLower(r.Scope), strings.ToLower(r.Name)
 			agents[i] = agentRunner{scope: scope, id: ids[i].id, name: name}
 			if n, byID := ghID[scope][ids[i].id]; byID && sameName(n, name) {
@@ -234,6 +234,7 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 				if known && g.state != nil {
 					listed, online, busy = true, g.state.Online, g.state.Busy
 				}
+				renamed = !listed && reg.groups.hasName(ids[i].owner, ids[i].name)
 				// Access is only ever taken from fresh evidence: stale
 				// membership or repo access leaves the runner possible.
 				if g.fresh {
@@ -256,7 +257,7 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 			}
 			rm.runners = append(rm.runners, routeRunner{snapshotAt: r.SnapshotAt, rootHash: r.RootHash, name: r.Name, scope: r.Scope, reported: reg.reported[i], managed: r.Managed,
 				listener: r.Listener, busy: r.Busy, stopped: r.Stopped, labels: labels, unknown: unknown, repos: repos, accessAt: accessAt, hinted: hinted[i], githubID: ids[i].id, ghLabels: ghLabels,
-				listed: listed, ghOnline: online, ghBusy: busy})
+				listed: listed, renamed: renamed, ghOnline: online, ghBusy: busy})
 		}
 		out = append(out, rm)
 	}
