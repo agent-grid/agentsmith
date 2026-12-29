@@ -297,7 +297,8 @@ func TestBurstOneWayOut(t *testing.T) {
 		"azurepower internal/server/scaler_azure.go": {"Config", "New", "VM", "Error", "Power", "Running", "Starting", "Stopping", "Deallocated", "Stopped", "Unknown",
 			"CodeCredential", "CodeForbidden", "CodeNotFound", "CodeInvalid", "CodeUnavailable", "CodeRateLimited", "CodeLocked",
 			"StopAnswer", "OperationState", "OperationSucceeded", "OperationFailed", "OperationOpen", // what became of one stop
-			"Schedule"}, // the answer of a read: when Azure itself turns a VM off
+			"Schedule",   // the answer of a read: when Azure itself turns a VM off
+			"ValidVMID"}, // the form of an id, without a request
 		// The keeper (SPEC.md §3.12) reads, signs in and moves shutdown times. It can't start or stop a machine.
 		"azurepower internal/keeper/azure.go": {"VM", "Config", "New", "ValidVMID", "Running", "Starting", "Deallocated", "Unknown", "Schedule", "Error", "CodeNotFound",
 			"ManagementURL", "ScheduleURL", "ParseSchedule"}, // it alone moves shutdown times,
