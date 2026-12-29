@@ -15,7 +15,8 @@ import (
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
-// Release jobs that nobody takes, or that a machine refuses (SPEC.md §3.11).
+// Release jobs that nobody takes, or that fail before their first step, as when a
+// machine refuses them (SPEC.md §3.11).
 
 const (
 	// attnReleaseWait is for how long a release job may wait while no runner for it
@@ -27,9 +28,10 @@ const (
 
 // releaseJob is the one rule for what a release job is: "release" is a word in one
 // of its labels or in its workflow's name, or server.json lists the workflow. A
-// supervised trial is none.
-func (s *Server) releaseJob(labels []string, workflow string) bool {
-	if slices.ContainsFunc(labels, func(l string) bool { return strings.HasPrefix(strings.ToLower(l), quarantinePrefix) }) {
+// supervised trial is none, nor is a job of a pull request, whatever its event. The
+// job's own name says nothing: ordinary CI has jobs like "release snapshot".
+func (s *Server) releaseJob(labels []string, workflow, event string) bool {
+	if strings.HasPrefix(event, "pull_request") || slices.ContainsFunc(labels, func(l string) bool { return strings.HasPrefix(strings.ToLower(l), quarantinePrefix) }) {
 		return false
 	}
 	return routing.Reserved(labels) || routing.Reserved(strings.Fields(workflow)) ||
@@ -74,13 +76,15 @@ func (s *Server) watchReleaseWaits(ctx context.Context, p waitPicture) error {
 		return err
 	}
 	for _, j := range p.queued {
-		if j.Unseen || !s.releaseJob(j.Labels, p.queue.workflow[j.ID]) || !provider.AsksSelfHosted(j.Labels, settings.ProviderRules) {
+		if j.Unseen || !s.releaseJob(j.Labels, p.queue.workflow[j.ID], p.queue.event[j.ID]) || !provider.AsksSelfHosted(j.Labels, settings.ProviderRules) {
 			continue
 		}
 		w, known := old.Jobs[j.ID]
 		switch {
 		case w.Raised:
 			w.Unseen = false
+		case at.Sub(j.CreatedAt) > attnQueueWaitCrit:
+			continue // queue_rising tells of it from here on, and nothing tells of a job twice
 		case busy(j):
 			continue
 		case !known || !unbroken:
@@ -130,7 +134,7 @@ func (s *Server) releaseBusy(ctx context.Context, p waitPicture, rules []api.Pro
 }
 
 // attentionRelease adds an item for each release job that waited for too long and
-// for each that a machine refused. read: somebody is meant to read GitHub.
+// for each that failed before its first step. read: somebody is meant to read GitHub.
 func (s *Server) attentionRelease(ctx context.Context, now time.Time, pollIntervalS int, read bool, fresh func(string, *time.Time), add func(mcp.AttentionItem)) error {
 	item := func(kind, severity string, id int64, repo string, labels []string, since time.Time, summary string) mcp.AttentionItem {
 		job := strconv.FormatInt(id, 10)
@@ -169,12 +173,12 @@ func (s *Server) attentionRelease(ctx context.Context, now time.Time, pollInterv
 	}
 	fresh(mcp.KindReleaseJobRefused, status0(ctx, s))
 	for _, f := range failed {
-		if !s.releaseJob(f.Labels, f.Workflow) {
+		if !s.releaseJob(f.Labels, f.Workflow, f.Event) {
 			continue
 		}
-		it := item(mcp.KindReleaseJobRefused, mcp.SeverityCritical, f.ID, f.Repo, f.Labels, f.Ended, "The machine refused a release job before its first step: the step that sets up the runner failed.")
+		it := item(mcp.KindReleaseJobRefused, mcp.SeverityCritical, f.ID, f.Repo, f.Labels, f.Ended, "A release job failed before its first step, in the one that sets up the runner. The machine may have refused it.")
 		if f.Unread {
-			it.Severity, it.Summary = mcp.SeverityWarning, "A release job failed and GitHub doesn't give its steps, so it isn't known whether the machine refused it."
+			it.Severity, it.Summary = mcp.SeverityWarning, "A release job failed and GitHub doesn't give its steps, so it isn't known whether it failed before its first step."
 		}
 		it.Occurrence = strconv.FormatInt(f.ID, 10)
 		add(it)

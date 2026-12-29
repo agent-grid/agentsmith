@@ -487,7 +487,7 @@ func compareSince(a, b *mcp.Time) int {
 // last hour (Store.Waits) above both 120 s and twice the 24 h before it (at least 10 jobs),
 // and one critical item per repo and label set with a job waiting more than
 // 10 minutes: now, or, while GitHub sync is stale, among the jobs last known
-// to wait, which the item says with their time. Release jobs never make it critical.
+// to wait, which the item says with their time. A release job that has an alarm of its own doesn't make it critical.
 func (s *Server) attentionQueue(ctx context.Context, now time.Time, status api.GitHubStatus, watched []string, add func(mcp.AttentionItem)) error {
 	records, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-25 * time.Hour), To: now})
 	if err != nil {
@@ -535,7 +535,11 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, status api.G
 		labels []string
 		repo   string
 		group  string // routing.GroupKey, to find its Overview.waiting group
-		crit   bool   // one waits over attnQueueWaitCrit; release jobs have an item of their own
+		crit   bool   // one waits over attnQueueWaitCrit and has no release_job_waiting
+	}
+	var release releaseWaits
+	if _, err := s.Store.GetState(ctx, releaseWaitsKey, &release); err != nil {
+		return err
 	}
 	waits := map[key]*wait{}
 	for _, q := range queued {
@@ -563,7 +567,7 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, status api.G
 		if since := q.WaitsSince(); since.Before(w.oldest) {
 			w.oldest = since
 		}
-		w.crit = w.crit || at.Sub(q.WaitsSince()) > attnQueueWaitCrit && !s.releaseJob(q.Labels, q.Workflow)
+		w.crit = w.crit || at.Sub(q.WaitsSince()) > attnQueueWaitCrit && !release.Jobs[q.ID].Raised
 	}
 	if len(waits) == 0 {
 		return nil

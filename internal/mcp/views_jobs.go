@@ -557,7 +557,7 @@ const (
 	KindRunnerFailing  = "runner_failing"
 	KindQueueRising    = "queue_rising"
 	// Release jobs (SPEC.md §3.11): one that waits with no busy runner for it, and
-	// one that its runner refused before the first step.
+	// one that failed before its first step, as when its machine refuses it.
 	KindReleaseJobWaiting = "release_job_waiting"
 	KindReleaseJobRefused = "release_job_refused"
 	KindLoadHigh          = "load_high"
