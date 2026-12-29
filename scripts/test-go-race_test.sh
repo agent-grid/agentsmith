@@ -311,7 +311,9 @@ EOF
 done
 raced=
 for lane in first rest third fourth fifth sixth seventh eighth; do
-	timed "$lane" "raced-$lane" || raced="$raced $lane"
+	# Without -count=1, Go lists the tests only once for all lanes.
+	GOFLAGS='' AGENTSMITH_RACE_TIMINGS="$tmp/raced-$lane.json" sh scripts/test-go-race.sh "$lane" \
+		>"raced-$lane-log" 2>&1 || raced="$raced $lane"
 done
 [ "$raced" = " rest eighth" ] || fail "planted data races failed the wrong lanes:$raced"
 [ "$(outcome raced-rest-2.json) $(outcome raced-eighth-1.json)" = "fail fail" ] ||
@@ -349,10 +351,9 @@ done
 echo ./internal/server >>recorded
 (cd "$here/.." && go list -race ./...) >listed-packages
 sort listed-packages >all-packages
-while read -r package; do
-	(cd "$here/.." && go list -race "$package")
-done <recorded >covered-unsorted
-sort covered-unsorted >covered-packages
+# Not through go list, which prints a doubled package only once. The fixture has
+# this repository's module path.
+sed "s|^\./|$(go list -m)/|" recorded | sort >covered-packages
 diff -u all-packages covered-packages || fail "a package is not race-tested exactly once"
 
 # Check every go test call's exact arguments with a stub, so no other flag can
