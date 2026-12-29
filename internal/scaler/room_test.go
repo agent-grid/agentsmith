@@ -157,3 +157,31 @@ func TestRoomGoesOnWithAHold(t *testing.T) {
 		})
 	}
 }
+
+// The last check says what is unknown of the machine, not that work waits.
+func TestRecheckRoomUnknown(t *testing.T) {
+	in := roomInput()
+	in.Machines[0].Power, in.Machines[0].BusyWhy = PowerNotKnown, "list_old"
+	want := Refusal{Machine: "a", Stop: true, Reason: PowerUnknown, Requires: ci, Detail: "list_old"}
+	if r := RecheckRoom(in, "a", ci, MaxOn, []string{"1"}); r != want {
+		t.Errorf("got %+v", r)
+	}
+	in.Machines[0].Power, in.Machines[0].Busy, want.Reason = On, BusyNotKnown, BusyUnknown
+	if r := RecheckRoom(in, "a", ci, MaxOn, []string{"1"}); r != want {
+		t.Errorf("silent, but online: %+v", r)
+	}
+	in.Machines[0].Busy = Working
+	if r := RecheckRoom(in, "a", ci, MaxOn, []string{"1"}); r.Reason != WorkWaits {
+		t.Errorf("it works: %+v", r)
+	}
+}
+
+// What is missing stays known after a start: only what a list showed is over.
+func TestUnknownDetailAfterAStart(t *testing.T) {
+	for power, want := range map[Power]string{PowerNotKnown: "no_runners", On: ""} {
+		m, pending := Machine{Power: power, BusyWhy: "no_runners", AgentAt: t0.Add(-time.Hour)}.After(Known{Started: t0})
+		if !pending || m.Power != PowerNotKnown || m.BusyWhy != want {
+			t.Errorf("%v: %+v", power, m)
+		}
+	}
+}

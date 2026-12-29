@@ -146,6 +146,8 @@ type Machine struct {
 	// AgentAt is the last call of its agent, and OnlineAt the newest list that
 	// has a runner of it online: what speaks for it being on (Input.Known).
 	AgentAt, OnlineAt time.Time
+	// ReportAt is its agent's last call that the server didn't refuse.
+	ReportAt time.Time
 	// AgentIdle is since when its agent alone shows it idle, whatever a list
 	// says; zero when it does not.
 	AgentIdle time.Time
@@ -224,11 +226,11 @@ func (m Machine) After(k Known) (out Machine, pending bool) {
 	}
 	switch {
 	case off && !m.OnlineAt.After(at):
-		m.Power = Off
+		m.Power, m.BusyWhy = Off, ""
 	case m.Power == On:
-		m.Power = PowerNotKnown
+		m.Power, m.BusyWhy = PowerNotKnown, ""
 	}
-	m.Busy, m.BusyWhy, m.IdleFrom, m.AgentIdle = BusyNotKnown, "", time.Time{}, time.Time{}
+	m.Busy, m.IdleFrom, m.AgentIdle = BusyNotKnown, time.Time{}, time.Time{}
 	return m, true
 }
 
