@@ -27,7 +27,7 @@ func (e *queueEnv) attn(kind string) (found []mcp.AttentionItem) {
 // MCP's item for a paused fast read stays when a full sync has just read the
 // queue: stops are still held (#673).
 func TestPausedQueueReadIsSaidAfterAFullSync(t *testing.T) {
-	e := queueTest(t, "acme/web")
+	e := ownQueueTest(t, "acme/web")
 	e.read(10 * time.Second)
 	e.hub.edit(func() { e.hub.remaining = syncNowFloor - 100 })
 	e.read(130 * time.Second)

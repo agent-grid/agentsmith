@@ -126,10 +126,9 @@ func TestUnreadRunsHoldStops(t *testing.T) {
 // left it out.
 func TestRunReadLongBeforeTheQueueHoldsStops(t *testing.T) {
 	const jobs = "/repos/acme/web/actions/runs/1/jobs"
-	// start has run 1 get a queued job at 1 minute that its updated_at does
+	// startIn has run 1 get a queued job at 1 minute that its updated_at does
 	// not show, beside n runs that a full sync read at t0 as well.
-	start := func(t *testing.T, n int) (e *queueEnv, others []*hubRun) {
-		e = newQueueEnv(t, "acme/web")
+	startIn := func(t *testing.T, e *queueEnv, n int) (_ *queueEnv, others []*hubRun) {
 		hidden := e.hub.add("acme/web", 1, e.t0, "in_progress", selfHosted, "in_progress")
 		for i := range n {
 			others = append(others, e.hub.add("acme/web", int64(100+i), e.t0, "in_progress", selfHosted, "queued"))
@@ -145,6 +144,7 @@ func TestRunReadLongBeforeTheQueueHoldsStops(t *testing.T) {
 		})
 		return e, others
 	}
+	start := func(t *testing.T, n int) (*queueEnv, []*hubRun) { return startIn(t, newQueueEnv(t, "acme/web"), n) }
 	asked := func(e *queueEnv) (yes bool) {
 		e.hub.edit(func() {
 			yes = slices.ContainsFunc(e.hub.paths, func(p string) bool { return strings.HasPrefix(p, jobs) })
@@ -204,7 +204,8 @@ func TestRunReadLongBeforeTheQueueHoldsStops(t *testing.T) {
 		read(t, e)
 	})
 	t.Run("a full sync alone", func(t *testing.T) {
-		e, _ := start(t, 0)
+		// With an allowance of its own: a login's full sync pauses with the fast read.
+		e, _ := startIn(t, newOwnQueueEnv(t, "acme/web"), 0)
 		e.hub.edit(func() { e.hub.remaining = 1500 }) // under the fast read's floor
 		e.now = e.t0.Add(2 * time.Minute)
 		e.full()

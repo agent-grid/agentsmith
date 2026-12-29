@@ -40,7 +40,7 @@ func TestFastReadWhenAPauseEnds(t *testing.T) {
 	}
 	allow(4200, 7*time.Minute)
 	step(time.Minute, 2*time.Minute, false)
-	allow(syncNowFloor-100, 7*time.Minute)
+	allow(githubRateReserve-100, 7*time.Minute)
 	e.hub.add("acme/web", 1, e.t0.Add(time.Minute), "queued", selfHosted, "queued")
 	step(3*time.Minute, 2*time.Minute, true) // it learns of the pause; the end is further away than the interval
 	_, _, before := e.hub.counts()

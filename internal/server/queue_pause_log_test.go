@@ -35,7 +35,7 @@ func TestQueuePauseIsSaid(t *testing.T) {
 		begin  func(e *queueEnv, b *githubBudget)
 	}{
 		{api.GitHubPauseReserve, func(e *queueEnv, _ *githubBudget) {
-			e.hub.edit(func() { e.hub.remaining = syncNowFloor - 100 }) // the read learns it from its first answer
+			e.hub.edit(func() { e.hub.remaining = githubRateReserve - 100 }) // the read learns it from its first answer
 		}},
 		{api.GitHubPauseBudget, func(e *queueEnv, b *githubBudget) { b.FastMinutes = map[int64]int{e.t0.Unix(): 400} }},
 		{api.GitHubPauseRetry, func(e *queueEnv, b *githubBudget) { b.RetryAt = e.t0.Add(9 * time.Minute) }},
