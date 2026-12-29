@@ -320,3 +320,95 @@ func TestStartRemembersAReturn(t *testing.T) {
 		})
 	}
 }
+
+// A runner that is on no list any more keeps a late start open only until a full
+// list from after the deadline says so.
+func TestStartWithARunnerOnNoList(t *testing.T) {
+	early, late := t0.Add(StartTimeout-time.Second), t0.Add(StartTimeout)
+	jobs := []Demand{{ID: "1", Since: t0.Add(-time.Hour), Requires: ci}, {ID: "2", Since: t0.Add(-time.Hour), Requires: ci}}
+	unlisted := listener("", ci)
+	for _, c := range []struct {
+		name   string
+		now    time.Time
+		other  Slot
+		absent time.Time
+		change func(*Input)
+		ended  string
+		covers []string
+		starts int
+	}{
+		{name: "one back", now: late, other: listener("free", ci), absent: late, ended: EndOn, covers: []string{"1"}, starts: 1},
+		{name: "none back", now: late, other: listener("missing", ci), absent: late, ended: EndFailed, starts: 1},
+		{name: "none back now", now: late, other: listener("missing", ci), absent: late, change: func(in *Input) { in.Returned = map[int64]bool{7: true} }, ended: EndOn, covers: []string{}, starts: 1},
+		{name: "a list from before the deadline", now: late, other: listener("free", ci), absent: early, starts: 1},
+		{name: "no list", now: late, other: listener("free", ci), starts: 1},
+		{name: "before the deadline", now: early, other: listener("free", ci), absent: early},
+		{name: "old demand", now: late, other: listener("missing", ci), absent: late, change: func(in *Input) { in.Stale = true }},
+	} {
+		for _, kind := range []string{"ordinary", "shared"} {
+			t.Run(kind+"/"+c.name, func(t *testing.T) {
+				in := twoFor(c.now, kind == "shared", false, c.other, unlisted)
+				in.Machines[0].Slots[1].ListAt, in.Machines[0].Slots[1].AbsentAt = time.Time{}, c.absent
+				in.Demand = jobs
+				if c.change != nil {
+					c.change(&in)
+				}
+				d := Decide(in)
+				var want []End
+				if c.ended != "" {
+					want = []End{{7, c.ended}}
+				}
+				if !slices.Equal(d.Ended, want) || !slices.Equal(d.Short[7], c.covers) || (d.Short[7] == nil) != (c.covers == nil) {
+					t.Errorf("ended %+v, covers %q, want %+v, %q", d.Ended, d.Short[7], want, c.covers)
+				}
+				if len(d.Actions) != c.starts {
+					t.Errorf("actions %+v, want %d", d.Actions, c.starts)
+				}
+			})
+		}
+	}
+}
+
+// A released start waits for the alternative of its other job. For an approval,
+// which can take days, it does not keep an idle machine on.
+func TestReleasedStartDoesNotWaitForAnApproval(t *testing.T) {
+	late := t0.Add(StartTimeout)
+	for _, c := range []struct {
+		name   string
+		job    Demand
+		change func(*Input)
+		want   []string // what is over, and the machines stopped
+	}{
+		{"an approval, idle", Demand{StopOnly: true, Held: true}, nil, []string{EndOn, "stop a"}},
+		{"an approval, idle for less", Demand{StopOnly: true, Held: true}, func(in *Input) { in.Machines[0].IdleFrom = t0.Add(time.Second) }, nil},
+		{"an approval, at work", Demand{StopOnly: true, Held: true}, func(in *Input) { in.Machines[0].Busy = Working }, nil},
+		{"an approval, set aside", Demand{StopOnly: true, Held: true}, func(in *Input) { in.Machines[0].HandsOff = true }, nil},
+		{"not read again, idle", Demand{StopOnly: true}, nil, nil},
+		{"waits for a runner, idle", Demand{}, func(in *Input) { in.Machines = in.Machines[:1] }, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			in := twoFor(late, false, false, listener("free", docs, ci), listener("missing", "acme/web: gpu"))
+			in.Machines[0].Busy, in.Machines[0].IdleFrom = Idle, t0
+			in.Settings.Stops = true
+			in.Open[0].Released, in.Replace = true, map[string]string{"2": "a"}
+			c.job.ID, c.job.Requires, c.job.Since = "2", "acme/web: gpu", t0.Add(-time.Hour)
+			in.Demand = []Demand{c.job}
+			if c.change != nil {
+				c.change(&in)
+			}
+			d := Decide(in)
+			var got []string
+			for _, e := range d.Ended {
+				got = append(got, e.How)
+			}
+			for _, a := range d.Actions {
+				if a.Stop {
+					got = append(got, "stop "+a.Machine)
+				}
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("got %q, want %q", got, c.want)
+			}
+		})
+	}
+}

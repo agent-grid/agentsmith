@@ -137,6 +137,13 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 		}
 	}
 	d.Ended, d.Short, d.Misses, d.Returned = ended, short, misses, returned
+	if len(returned) > 0 { // for when the lists are read again below
+		last.Returned = maps.Clone(last.Returned)
+		if last.Returned == nil {
+			last.Returned = map[int64]bool{}
+		}
+		maps.Copy(last.Returned, returned)
+	}
 	if in.Stale { // what it would do, for the record only
 		would := in
 		would.Stale = false

@@ -321,12 +321,12 @@ func (l *liveFixture) github(w http.ResponseWriter, r *http.Request) {
 			}
 			list = append(list, map[string]any{"id": id, "name": n, "status": status, "busy": l.runner[i].Busy || l.gh.busy[id], "labels": labels})
 		}
-		if l.second != nil {
+		if id := cmp.Or(l.listed, secondID); l.second != nil && id > 0 {
 			labels := []map[string]string{}
 			for _, x := range l.labels[0] {
 				labels = append(labels, map[string]string{"name": x})
 			}
-			list = append(list, map[string]any{"id": secondID, "name": "build-1-b", "status": map[bool]string{false: "offline", true: "online"}[l.second.Online], "busy": l.second.Busy, "labels": labels})
+			list = append(list, map[string]any{"id": id, "name": "build-1-b", "status": map[bool]string{false: "offline", true: "online"}[l.second.Online], "busy": l.second.Busy, "labels": labels})
 		}
 		testJSON(l.t, w, map[string]any{"total_count": len(list), "runners": list})
 	case strings.HasPrefix(p, "/repos/acme/web/actions/jobs/"):

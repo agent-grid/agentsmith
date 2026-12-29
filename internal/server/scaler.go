@@ -892,6 +892,9 @@ func (f scalerFacts) machine(rm routeMachine, listed bool) scaler.Machine {
 		default:
 			slot.Gone = absent
 		}
+		if absent && slot.Gone && !r.renamed {
+			slot.AbsentAt = list.at.Truncate(time.Second)
+		}
 		m.Slots = append(m.Slots, slot)
 		if at := list.at.Truncate(time.Second); r.listed && r.ghOnline && at.After(m.OnlineAt) {
 			m.OnlineAt = at

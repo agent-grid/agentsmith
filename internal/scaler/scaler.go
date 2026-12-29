@@ -121,6 +121,7 @@ type Slot struct {
 	Working      bool            // the list at ListAt says so
 	AgentWorking bool            // a worker on this listener in the current agent report
 	ListAt       time.Time       // when the list that says so was read
+	AbsentAt     time.Time       // when a full list was read that no longer has it, zero for none
 	JobAt        time.Time       // when the job it has in progress began, zero for none known
 }
 
@@ -655,8 +656,10 @@ func (d *decider) settle() {
 		}
 		// An old read can still list a job that a listener has by now. And only
 		// the assignments of a released start limit each job to one alternative.
+		// An approval can take days: an idle machine is not kept on for it.
+		idle, _ := CantStop(m, d.in.Settings, d.in.Now)
 		unsure := d.in.Stale || slices.ContainsFunc(d.in.Demand, func(w Demand) bool {
-			return (w.StopOnly && !w.Held || o.Released && !d.in.Woken[w.ID]) && slices.Contains(o.Takes, w.ID) && !slices.Contains(covered, w.ID)
+			return (w.StopOnly && !w.Held || o.Released && !d.in.Woken[w.ID] && !(w.Held && idle)) && slices.Contains(o.Takes, w.ID) && !slices.Contains(covered, w.ID)
 		})
 		// Some of its listeners are back and others are not. Those that are keep
 		// their jobs.
@@ -696,7 +699,9 @@ func (d *decider) settle() {
 				how = EndOn
 			case m.WakeLabels != nil && !o.Confirmed.IsZero() && d.missing(o):
 				how, d.failed[o.Machine] = EndMissing, true
-			case late && !slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.ListAt.Before(o.due()) }):
+			case late && !slices.ContainsFunc(m.Slots, func(s Slot) bool {
+				return s.ListAt.Before(o.due()) && (d.in.Stale || s.AbsentAt.Before(o.due()))
+			}):
 				switch {
 				// One whose jobs were released already keeps none open for a
 				// runner that is gone again: each has its one alternative.
