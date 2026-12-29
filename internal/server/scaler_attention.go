@@ -517,7 +517,8 @@ func (s *Server) attentionScaler(ctx context.Context, now time.Time, fresh func(
 			continue
 		}
 		it := mcp.AttentionItem{ID: strings.TrimSuffix(mcp.KindScaler+":"+a.Code+":"+a.MachineID, ":"), Kind: mcp.KindScaler, Severity: a.Severity, Since: mcp.TimePtr(a.Since),
-			Summary: mcp.Clean(a.Text), Evidence: mcp.Evidence{ScalerCode: a.Code}, Next: mcp.Next{Tool: "fleet_summary", Args: map[string]string{}}}
+			Summary: mcp.Clean(a.Text), Evidence: mcp.Evidence{ScalerCode: a.Code}, Next: mcp.Next{Tool: "fleet_summary", Args: map[string]string{}},
+			Machines: alertMachines(a), DueAt: alertDue(a)}
 		if a.MachineID != "" {
 			it.Subject.Machine = &mcp.MachineRef{ID: a.MachineID, Name: mcp.Clean(a.Machine)}
 		}

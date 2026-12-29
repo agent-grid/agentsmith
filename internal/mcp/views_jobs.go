@@ -3,6 +3,7 @@ package mcp
 import (
 	"math"
 	"strconv"
+	"time"
 )
 
 // View types and schemas for the job, analytics, drift and attention tools.
@@ -502,6 +503,10 @@ type AttentionItem struct {
 	Summary  string   `json:"summary"`
 	Evidence Evidence `json:"evidence"`
 	Next     Next     `json:"next"`
+	// For the alarms (SPEC.md §3.11), not part of the answer: the ids of all
+	// affected machines, and when the alert says that something will happen.
+	Machines []string  `json:"-"`
+	DueAt    time.Time `json:"-"`
 }
 
 // Checked is one kind evaluated, with its data's freshness.

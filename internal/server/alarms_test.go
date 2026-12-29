@@ -167,7 +167,7 @@ func TestAlarmSetup(t *testing.T) {
 	if st.Missing != "" || st.LastSentAt == nil || st.LastFailure != nil {
 		t.Fatalf("after the test: %+v", st)
 	}
-	if len(e.bodies) != 1 || !strings.Contains(e.bodies[0], "sends no alarms yet") || !strings.Contains(e.bodies[0], `"disable_notification":false`) {
+	if len(e.bodies) != 1 || !strings.Contains(e.bodies[0], "This is a test from AgentSmith") || !strings.Contains(e.bodies[0], `"disable_notification":false`) {
 		t.Fatalf("sent %q", e.bodies)
 	}
 
@@ -432,7 +432,7 @@ func TestAlarmGroupPublicOrChannel(t *testing.T) {
 		}
 		e.answers["getUpdates"] = `{"ok":true,"result":[]}`
 	}
-	if st := e.call("GET", "", nil); st.Setup == nil || st.Setup.Problem != "channel" || e.settings() != before {
+	if st := e.call("GET", "", nil); st.Setup == nil || st.Setup.Problem != "channel" || e.settings().Address != before.Address {
 		t.Fatalf("channel: %+v", st)
 	}
 }
@@ -470,7 +470,7 @@ func TestAlarmTokenChange(t *testing.T) {
 		t.Fatal("removed with a wrong password")
 	}
 	st := e.call("DELETE", "/token", api.ClearTokenRequest{Password: testPassword})
-	if _, has, err := e.st.GetSecret(t.Context(), store.SecretTelegram); has || err != nil || st.Missing != "token" || e.settings() != (alarmSettings{}) {
+	if _, has, err := e.st.GetSecret(t.Context(), store.SecretTelegram); has || err != nil || st.Missing != "token" || e.settings().Address != "" {
 		t.Fatalf("after removing: %+v %v %v", st, has, err)
 	}
 }

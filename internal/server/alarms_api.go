@@ -1,11 +1,13 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -30,6 +32,7 @@ func (s *Server) initAlarmsAPI() {
 		})
 	}
 	s.mux.HandleFunc("GET /api/ui/alarms", s.requireSession(s.handleAlarms))
+	s.mux.HandleFunc("PATCH /api/ui/alarms", write(s.patchAlarms))
 	s.mux.HandleFunc("PUT /api/ui/alarms/token", write(s.putAlarmToken))
 	s.mux.HandleFunc("DELETE /api/ui/alarms/token", write(s.deleteAlarmToken))
 	s.mux.HandleFunc("POST /api/ui/alarms/group", write(s.openAlarmSetup))
@@ -47,33 +50,117 @@ func (s *Server) handleAlarms(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) alarmStatus(ctx context.Context) (api.AlarmStatus, error) {
-	s.alarms.mu.Lock()
-	defer s.alarms.mu.Unlock()
-	set, st, token, _, err := s.alarmConfig(ctx)
+	set, st, token, _, err := s.alarmConfig(ctx) // without the lock: a round can hold it for long
 	if err != nil {
 		return api.AlarmStatus{}, err
 	}
-	out := api.AlarmStatus{Available: !s.alarmsOff(), Bot: set.Bot, Group: set.Group, Public: st.Public, LastCheck: st.Check, LastFailure: st.Failure}
-	switch {
-	case token == "":
-		out.Missing = "token"
-	case set.Address == "":
-		out.Missing = "group"
-	case st.Check == nil || st.Check.Problem != "":
-		out.Missing = "check"
-	case st.SentAt.IsZero():
-		out.Missing = "test"
-	}
+	out := api.AlarmStatus{Available: !s.alarmsOff(), Enabled: set.Enabled, Missing: alarmMissing(set, st, token), LastLookAt: s.alarms.lookAt.Load(), Machines: []api.AlarmMachine{}, Bot: set.Bot, Group: set.Group, Public: st.Public, LastCheck: st.Check, LastFailure: st.Failure}
 	if !st.MovedAt.IsZero() {
 		out.MovedAt = &st.MovedAt
 	}
 	if !st.SentAt.IsZero() {
 		out.LastSentAt = &st.SentAt
 	}
-	if x := s.alarms.setup; x != nil && s.Now().Before(x.expires) {
+	if x := s.alarms.setup.Load(); x != nil && s.Now().Before(x.expires) {
 		out.Setup = &api.AlarmSetup{Link: telegram.GroupLink(set.Bot, x.code), ExpiresAt: x.expires, Problem: x.problem}
 	}
+	rows, err := s.Store.Alarms(ctx, s.Now())
+	if err != nil {
+		return out, err
+	}
+	for _, a := range rows {
+		if a.OverAt.IsZero() {
+			out.Open++
+		}
+		if a.Pending != "" {
+			out.Waiting++
+		}
+	}
+	names, err := s.alarmNames(ctx, set)
+	if err != nil {
+		return out, err
+	}
+	for _, m := range names {
+		out.Machines = append(out.Machines, m)
+	}
+	slices.SortFunc(out.Machines, func(a, b api.AlarmMachine) int { return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID)) })
 	return out, nil
+}
+
+func alarmMissing(set alarmSettings, st alarmChannelState, token string) string {
+	switch {
+	case token == "":
+		return "token"
+	case set.Address == "":
+		return "group"
+	case st.Check == nil || st.Check.Problem != "":
+		return "check"
+	case st.SentAt.IsZero():
+		return "test"
+	case !set.Enabled:
+		return "enable"
+	}
+	return ""
+}
+
+// alarmNames are the machines by id with the names that messages use.
+func (s *Server) alarmNames(ctx context.Context, set alarmSettings) (map[string]api.AlarmMachine, error) {
+	machines, err := s.Store.ListMachines(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]api.AlarmMachine{}
+	for _, m := range machines {
+		own := set.Names[m.ID]
+		out[m.ID] = api.AlarmMachine{ID: m.ID, Name: m.DisplayName, Short: cmp.Or(own, alarmName(m.ID, m.DisplayName)), Custom: own != ""}
+	}
+	return out, nil
+}
+
+// patchAlarms switches the alarms on or off and sets short names.
+func (s *Server) patchAlarms(w http.ResponseWriter, r *http.Request) bool {
+	var req api.AlarmPatch
+	if !readObject(w, r, &req, maxJSONBody) {
+		return false
+	}
+	if req.Enabled != nil && !*req.Enabled && !s.checkPassword(w, r, nil, func() string { return req.Password }, "alarms off") {
+		return false
+	}
+	return s.changeAlarms(w, r, func(set *alarmSettings, st *alarmChannelState, token string) error {
+		known, err := s.alarmNames(r.Context(), *set)
+		if err != nil {
+			return err
+		}
+		names := map[string]string{}
+		for id, name := range set.Names {
+			if _, ok := known[id]; ok {
+				names[id] = name
+			}
+		}
+		for id, name := range req.Names {
+			name = strings.TrimSpace(name)
+			if _, ok := known[id]; !ok {
+				return inputErrorf("there is no such machine")
+			}
+			if delete(names, id); name == "" {
+				continue
+			}
+			if !alarmNameRE.MatchString(name) || addressRE.MatchString(name) {
+				return inputErrorf("a name has 1 to %d letters, digits, spaces, - or _, and is no address", alarmNameMax)
+			}
+			names[id] = name
+		}
+		set.Names = names
+		if req.Enabled == nil || *req.Enabled == set.Enabled {
+			return nil
+		}
+		if missing := alarmMissing(*set, *st, token); *req.Enabled && missing != "enable" {
+			return inputErrorf("alarms can't be switched on yet: %s is missing", missing)
+		}
+		set.Enabled, st.Summary = *req.Enabled, *req.Enabled
+		s.Log.Info("alarms switched", "enabled", set.Enabled)
+		return s.Store.ForgetAlarms(r.Context())
+	})
 }
 
 // changeAlarms reads the settings, lets f change them and stores them. It
@@ -129,10 +216,11 @@ func (s *Server) putAlarmToken(w http.ResponseWriter, r *http.Request) bool {
 		if err := s.Store.PutSecret(r.Context(), store.SecretTelegram, token); err != nil {
 			return err
 		}
-		s.alarms.setup = nil
+		s.alarms.setup.Store(nil)
 		s.Log.Info("alarm bot set")
 		if set.BotID != bot.ID {
-			*set, *st = alarmSettings{BotID: bot.ID}, alarmChannelState{}
+			// They stay on: the next group hears all that is open.
+			*set, *st = alarmSettings{BotID: bot.ID, Enabled: set.Enabled, Names: set.Names}, alarmChannelState{}
 		}
 		set.Bot, st.Check = bot.Username, nil // the group counts again once a check passed
 		return nil
@@ -152,9 +240,9 @@ func (s *Server) deleteAlarmToken(w http.ResponseWriter, r *http.Request) bool {
 		if err := s.Store.DeleteSecret(r.Context(), store.SecretTelegram); err != nil {
 			return err
 		}
-		s.alarms.setup = nil
+		s.alarms.setup.Store(nil)
 		s.Log.Info("alarm bot removed")
-		*set, *st = alarmSettings{}, alarmChannelState{}
+		*set, *st = alarmSettings{Names: set.Names}, alarmChannelState{}
 		return nil
 	})
 }
@@ -166,7 +254,7 @@ func (s *Server) openAlarmSetup(w http.ResponseWriter, r *http.Request) bool {
 		if token == "" {
 			return inputErrorf("store the bot's token first")
 		}
-		s.alarms.setup = &alarmSetup{code: rand.Text(), expires: s.Now().UTC().Add(alarmSetupFor)}
+		s.alarms.setup.Store(&alarmSetup{code: rand.Text(), expires: s.Now().UTC().Add(alarmSetupFor)})
 		select {
 		case s.alarms.wake <- struct{}{}:
 		default:
@@ -181,13 +269,14 @@ func (s *Server) findAlarmGroup(ctx context.Context) bool {
 	a := &s.alarms
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	x := a.setup
-	if x == nil {
+	old := a.setup.Load()
+	if old == nil {
 		return false
 	}
+	x := *old
 	set, st, token, _, err := s.alarmConfig(ctx)
 	if err != nil || token == "" || !s.Now().Before(x.expires) {
-		a.setup = nil
+		a.setup.Store(nil)
 		s.logAlarms(ctx, "read the settings", err)
 		return false
 	}
@@ -206,12 +295,13 @@ func (s *Server) findAlarmGroup(ctx context.Context) bool {
 		s.logAlarms(ctx, "store the state", s.Store.PutState(ctx, stateAlarms, st))
 	}
 	if address == "" {
+		a.setup.Store(&x)
 		return true
 	}
-	a.setup = nil // the code is used up
+	a.setup.Store(nil) // the code is used up
 	set.Address, set.Group = address, clipRunes(mcp.Clean(title), 60)
-	st = alarmChannelState{}
-	if err := s.storeAlarms(ctx, set, st); err != nil {
+	st = alarmChannelState{Summary: true}
+	if err := errors.Join(s.Store.ForgetAlarms(ctx), s.storeAlarms(ctx, set, st)); err != nil {
 		s.logAlarms(ctx, "store the group", err)
 		return false
 	}
@@ -248,7 +338,7 @@ func (s *Server) testAlarms(w http.ResponseWriter, r *http.Request) bool {
 	}
 	ch := s.alarmChannel(token, set)
 	// How it ended is in the status: last_sent_at or last_failure.
-	s.sendAlarm(ctx, ch, &set, &st, "TEST\nThis is a test from AgentSmith. It sends no alarms yet. Nothing to do.", false)
+	s.sendAlarm(ctx, ch, &set, &st, "TEST\nThis is a test from AgentSmith. Alarms arrive here. Nothing to do.", false)
 	s.checkAlarms(ctx, ch, &set, &st)
 	return true
 }

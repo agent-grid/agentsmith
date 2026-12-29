@@ -820,4 +820,29 @@ CREATE TABLE scaler_history (
  other_writers TEXT NOT NULL, quiet_until INTEGER NOT NULL, activity_read_at INTEGER NOT NULL
 );
 `,
+	// v46: the alarms that go to a person (§3.11), one open row for each event
+	// and machine. id is the number in the message.
+	`
+CREATE TABLE alarms (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  event      TEXT NOT NULL,
+  machine_id TEXT NOT NULL,              -- '': one for the whole fleet
+  code       TEXT NOT NULL,              -- this and the next three: as last told
+  rank       INTEGER NOT NULL,
+  act        INTEGER NOT NULL,           -- 1: act now, 0: for information
+  machines   TEXT NOT NULL,              -- JSON: ids
+  pending    TEXT NOT NULL DEFAULT '',   -- the message not confirmed yet: alarm, repeat, due or over
+  tries      INTEGER NOT NULL DEFAULT 0, -- of that message
+  first_seen INTEGER NOT NULL,
+  last_sent  INTEGER NOT NULL DEFAULT 0, -- the last message that was confirmed
+  gone       INTEGER NOT NULL DEFAULT 0, -- 1: not raised at the last look
+  changed    INTEGER NOT NULL,           -- since when gone is as it is
+  flapping   INTEGER NOT NULL DEFAULT 0, -- 1: its end waits for an hour of quiet
+  due_at     INTEGER NOT NULL DEFAULT 0,
+  due_told   INTEGER NOT NULL DEFAULT 0, -- the due_at that was announced
+  over_at    INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX alarms_open ON alarms(event, machine_id) WHERE over_at = 0;
+CREATE INDEX alarms_over ON alarms(over_at);
+`,
 }

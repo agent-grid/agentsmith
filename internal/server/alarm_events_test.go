@@ -1,0 +1,732 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io"
+	"net/http"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/mcp"
+	"github.com/agent-grid/agentsmith/internal/store"
+)
+
+// soundEnv is a server with a fake clock, a fake Telegram and alerts that the
+// test makes up. Each round is one minute.
+type soundEnv struct {
+	*testEnv
+	alerts []mcp.AttentionItem
+	fault  error // of reading the alerts
+	blind  bool  // the scaler's alerts could not be worked out
+	down   int   // so many messages fail
+	got    []string
+	other  []string // methods that would change or remove a message
+}
+
+func newSoundEnv(t *testing.T) *soundEnv {
+	e := &soundEnv{testEnv: newTestEnv(t)}
+	e.freeze()
+	e.ok(e.st.PutSecret(t.Context(), store.SecretTelegram, alarmToken))
+	e.ok(e.st.PutSetting(t.Context(), store.SettingAlarms, alarmSettings{Enabled: true, BotID: 5, Bot: "fake_bot", Address: "-100", Group: "CI"}))
+	e.restart()
+	e.advance(alarmLearnStart)
+	return e
+}
+
+func (e *soundEnv) ok(err error) {
+	e.t.Helper()
+	if err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// restart is a new server process on the same database.
+func (e *soundEnv) restart() {
+	e.t.Helper()
+	srv, err := New(e.srv.Cfg, e.st, e.srv.Log)
+	e.ok(err)
+	srv.Now = e.now
+	srv.alarms.rt, srv.alarms.pause, srv.alarms.began = e, func(context.Context) {}, e.now()
+	srv.alarms.read = func(context.Context) (mcp.Attention, error) {
+		c := mcp.Checked{Kind: mcp.KindScaler}
+		if !e.blind {
+			c.DataAt = mcp.TimePtr(new(e.now()))
+		}
+		return mcp.Attention{Items: e.alerts, Checked: []mcp.Checked{c}}, e.fault
+	}
+	e.srv = srv
+	if got := e.round(); len(got) > 0 {
+		e.t.Fatalf("sent before the machines could report: %q", got)
+	}
+	e.advance(alarmQuietStart - alarmLookEvery)
+}
+
+// round is the next look, a minute later, and returns what arrived.
+func (e *soundEnv) round(alerts ...mcp.AttentionItem) []string {
+	e.advance(alarmLookEvery)
+	e.alerts, e.got = alerts, nil
+	e.srv.alarmRound(e.t.Context())
+	return e.got
+}
+
+// rounds are n looks at the same alerts.
+func (e *soundEnv) rounds(n int, alerts ...mcp.AttentionItem) (all []string) {
+	for range n {
+		all = append(all, e.round(alerts...)...)
+	}
+	return all
+}
+
+// want compares what arrived with one "sound|part" or "silent|part" each.
+func (e *soundEnv) want(step string, got []string, want ...string) {
+	e.t.Helper()
+	same := len(got) == len(want)
+	for i := 0; same && i < len(want); i++ {
+		sound, part, _ := strings.Cut(want[i], "|")
+		same = strings.HasPrefix(got[i], sound+"|") && strings.Contains(got[i], part)
+	}
+	if !same {
+		e.t.Fatalf("%s: got %q, want %q", step, got, want)
+	}
+	if len(e.other) > 0 {
+		e.t.Fatalf("%s: asked for %v", step, e.other)
+	}
+}
+
+func (e *soundEnv) RoundTrip(r *http.Request) (*http.Response, error) {
+	give := func(status int, body string) (*http.Response, error) {
+		return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	}
+	switch method := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]; method {
+	case "getMe":
+		return give(200, `{"ok":true,"result":{"id":5,"username":"fake_bot","can_join_groups":true}}`)
+	case "getChatMember":
+		return give(200, `{"ok":true,"result":{"status":"member"}}`)
+	case "getChat":
+		return give(200, `{"ok":true,"result":{"permissions":{"can_send_messages":true}}}`)
+	case "sendMessage":
+		if e.down > 0 {
+			e.down--
+			return give(502, "bad gateway")
+		}
+		var m struct {
+			Text   string `json:"text"`
+			Silent bool   `json:"disable_notification"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&m); err != nil {
+			return nil, err
+		}
+		e.got = append(e.got, map[bool]string{true: "silent|", false: "sound|"}[m.Silent]+m.Text)
+		return give(200, `{"ok":true,"result":{"message_id":1,"chat":{"id":-100}}}`)
+	default:
+		e.other = append(e.other, method)
+		return give(400, `{"ok":false}`)
+	}
+}
+
+func scalerItem(code, severity string, machines ...string) mcp.AttentionItem {
+	return mcp.AttentionItem{Kind: mcp.KindScaler, Severity: severity, Evidence: mcp.Evidence{ScalerCode: code}, Machines: machines,
+		Summary: "outside text with acme/web"}
+}
+
+func machineItem(kind, severity, id string) mcp.AttentionItem {
+	return mcp.AttentionItem{Kind: kind, Severity: severity, Subject: mcp.Subject{Machine: &mcp.MachineRef{ID: id, Name: "outside name"}}, Summary: "outside text"}
+}
+
+func dueItem(due time.Time) mcp.AttentionItem {
+	it := scalerItem("guard_ends", mcp.SeverityCritical, "m_1")
+	it.DueAt = due
+	return it
+}
+
+const (
+	crit, warn = mcp.SeverityCritical, mcp.SeverityWarning
+	guardEnded = "The alarm about shutdown times is no longer raised."
+)
+
+// The end of every alarm to act on goes out in the first round that doesn't
+// show it, with sound and as a message of its own (#860).
+func TestAlarmEndIsPrompt(t *testing.T) {
+	for name, c := range map[string]struct {
+		alert mcp.AttentionItem
+		ended string
+	}{
+		"guard_silent": {scalerItem("guard_silent", crit, "m_1"), guardEnded},
+		"guard_ends":   {scalerItem("guard_ends", crit, "m_1"), guardEnded},
+		"disk_full":    {machineItem(mcp.KindDiskFull, crit, "m_1"), "no longer raised: “A disk is almost full, and jobs there will fail.”"},
+		"job_lost":     {scalerItem("job_lost", crit, "m_1"), "no longer raised: “A job was lost when the machine was stopped.”"},
+	} {
+		alert, ended := c.alert, "sound|"+c.ended
+		raised := func(t *testing.T) *soundEnv {
+			e := newSoundEnv(t)
+			e.want("raised", e.round(alert), "sound|ACT NOW · No. 1\n")
+			return e
+		}
+		t.Run(name+"/next round", func(t *testing.T) {
+			e := raised(t)
+			got := e.round()
+			e.want("gone", got, ended)
+			if !strings.HasPrefix(got[0], "sound|ALARM ENDED (") || !strings.HasSuffix(got[0], c.ended) {
+				t.Errorf("it says more: %q", got[0])
+			}
+			e.want("later", e.rounds(90))
+		})
+		t.Run(name+"/first delivery fails", func(t *testing.T) {
+			e := raised(t)
+			e.down = 1
+			e.want("fails", e.round())
+			e.want("again", e.round(), ended)
+			e.want("once", e.rounds(3))
+		})
+		t.Run(name+"/back again", func(t *testing.T) {
+			e := raised(t)
+			e.want("gone", e.round(), ended)
+			e.want("back", e.round(alert), "sound|ACT NOW · No. 2")
+			e.want("gone again", e.round(), "sound|No. 2\n")
+		})
+		t.Run(name+"/back while the end waits", func(t *testing.T) {
+			e := raised(t)
+			e.down = 1
+			e.want("fails", e.round())
+			e.want("both, in order", e.round(alert), ended, "sound|ACT NOW · No. 2")
+		})
+		t.Run(name+"/restart", func(t *testing.T) {
+			e := raised(t)
+			e.restart()
+			e.want("once", e.rounds(int(alarmLearnStart/alarmLookEvery)), ended)
+			e.restart()
+			e.want("once, also after another", e.rounds(20))
+		})
+		t.Run(name+"/restart while the end waits", func(t *testing.T) {
+			e := raised(t)
+			e.down = 1
+			e.want("fails", e.round())
+			e.restart()
+			e.want("first look", e.round(), ended)
+			e.want("once", e.rounds(3))
+		})
+		t.Run(name+"/an error is not gone", func(t *testing.T) {
+			e := raised(t)
+			e.fault = errors.New("no store")
+			e.want("no alerts", e.rounds(3))
+			e.fault = nil
+			e.want("still there", e.round(alert))
+			e.want("gone", e.round(), ended)
+		})
+		t.Run(name+"/never delivered", func(t *testing.T) {
+			e := newSoundEnv(t)
+			e.down = 1
+			e.want("fails", e.round(alert))
+			e.want("the alarm first", e.round(), "sound|ACT NOW · No. 1")
+			e.want("then its end", e.round(), ended)
+		})
+	}
+	t.Run("the scaler's alerts can't be worked out", func(t *testing.T) {
+		e := newSoundEnv(t)
+		alert := scalerItem("guard_silent", crit, "m_1")
+		e.want("raised", e.round(alert), "sound|ACT NOW")
+		e.blind = true
+		e.want("blind", e.rounds(3))
+		e.blind = false
+		e.want("gone", e.round(), "sound|"+guardEnded)
+	})
+}
+
+// New alarms at once go out as one message, but never the guard's, and every
+// end is one of its own.
+func TestAlarmsBundled(t *testing.T) {
+	e := newSoundEnv(t)
+	guard := scalerItem("guard_ends", crit, "m_1")
+	all := []mcp.AttentionItem{guard}
+	for i := range 5 {
+		all = append(all, machineItem(mcp.KindDiskFull, crit, fmt.Sprint("m_", i)))
+	}
+	e.want("many", e.round(all...), "sound|Shutdown times", "sound|5 messages at once")
+	e.want("ends", e.round(all[1:4]...), "sound|"+guardEnded, "sound|ALARM ENDED", "sound|ALARM ENDED")
+}
+
+// What changes inside the guard's event, and what keeps it open (#860).
+func TestGuardIsOneEvent(t *testing.T) {
+	type items = []mcp.AttentionItem
+	silent, ends, unread := scalerItem("guard_silent", crit, "m_1"), scalerItem("guard_ends", crit, "m_1"), scalerItem("guard_unread", crit, "m_1")
+	unsent, signIn := scalerItem("guard_unread", warn, "m_1"), scalerItem(azureSignIn, crit)
+	for name, steps := range map[string][]struct {
+		alerts items
+		want   []string
+	}{
+		"up, down, gone": {{items{silent}, []string{"sound|ACT NOW · No. 1\nShutdown times aren't being renewed or are missing"}},
+			{items{ends}, []string{"sound|ACT NOW · No. 1\nShutdown times aren't being renewed, or are too close"}},
+			{items{silent}, nil}, {items{ends}, nil}, {nil, []string{"sound|" + guardEnded}}},
+		"unread to ends": {{items{unread}, []string{"sound|can't be checked"}}, {items{ends}, []string{"sound|too close"}}},
+		"a warning keeps it open": {{items{unread}, []string{"sound|can't be checked"}},
+			{items{unsent}, nil}, {items{unread}, nil}, {nil, []string{"sound|" + guardEnded}}},
+		"a warning alone": {{items{unsent}, nil}, {nil, nil}},
+		"a machine is added": {{items{silent}, []string{"sound|Affected: machine-"}},
+			{items{scalerItem("guard_silent", crit, "m_1", "m_2")}, []string{"sound|, machine-"}}},
+		"missing is another event": {{items{silent}, []string{"sound|Shutdown times"}},
+			{items{silent, scalerItem("guard_missing", crit, "m_1")}, []string{"sound|Machines have no working shutdown time in Azure"}},
+			{items{silent, scalerItem("guard_missing", warn, "m_1")}, nil}, {items{silent}, []string{"sound|no longer raised: “Machines have no working"}}},
+		// While the sign-in fails nobody can say that the guard is well.
+		"the sign-in keeps it open": {{items{unread}, []string{"sound|can't be checked"}},
+			{items{signIn}, []string{"sound|sign-in to Azure fails"}}, {nil, []string{"sound|" + guardEnded, "sound|sign-in to Azure fails"}}},
+	} {
+		for _, restart := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/restart %v", name, restart), func(t *testing.T) {
+				e := newSoundEnv(t)
+				for i, s := range steps {
+					if restart && i > 0 {
+						e.restart()
+						e.advance(alarmLearnStart)
+					}
+					e.want(fmt.Sprint("step ", i), e.round(s.alerts...), s.want...)
+				}
+			})
+		}
+	}
+}
+
+// While the sign-in to Azure fails, only the repeats of guard_unread and
+// guard_silent are left out.
+func TestGuardWhileSignInFails(t *testing.T) {
+	signIn := scalerItem(azureSignIn, crit)
+	silent, ends, unread := scalerItem("guard_silent", crit, "m_1"), scalerItem("guard_ends", crit, "m_1"), scalerItem("guard_unread", crit, "m_1")
+	guard := func(got []string) []string {
+		return slices.DeleteFunc(got, func(m string) bool { return strings.Contains(m, "sign-in to Azure fails") })
+	}
+	for name, c := range map[string]struct {
+		alert mcp.AttentionItem
+		want  []string
+	}{
+		"unread: no repeat": {unread, nil}, "silent: no repeat": {silent, nil}, "ends: repeated": {ends, []string{"sound|STILL OPEN", "sound|STILL OPEN"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newSoundEnv(t)
+			e.want("first", guard(e.round(signIn, c.alert)), "sound|ACT NOW")
+			e.want("two hours", guard(e.rounds(125, signIn, c.alert)), c.want...)
+		})
+		t.Run(name+", also unseen", func(t *testing.T) {
+			e := newSoundEnv(t)
+			e.want("first", e.round(c.alert), "sound|ACT NOW")
+			e.want("two hours", guard(e.rounds(125, signIn)), c.want...)
+		})
+	}
+	t.Run("rises", func(t *testing.T) {
+		e := newSoundEnv(t)
+		e.want("unread", guard(e.round(signIn, unread)), "sound|can't be checked")
+		e.want("silent", guard(e.round(signIn, silent)), "sound|are missing")
+		e.want("ends", guard(e.round(signIn, ends)), "sound|too close")
+	})
+	t.Run("a due time", func(t *testing.T) {
+		e := newSoundEnv(t)
+		due := dueItem(e.now().Add(30 * time.Minute))
+		e.want("first", guard(e.round(signIn, due)), "sound|too close")
+		e.want("before it, unseen", guard(e.rounds(40, signIn)), "sound|Azure turns off those that are on")
+	})
+	t.Run("an end that waits", func(t *testing.T) {
+		e := newSoundEnv(t)
+		e.want("raised", e.round(silent), "sound|ACT NOW")
+		e.down = 1
+		e.want("fails", e.round())
+		e.want("goes out", guard(e.round(signIn)), "sound|"+guardEnded)
+	})
+}
+
+// An open alarm is repeated once an hour, also while nobody can look, and an
+// information is told once, silently.
+func TestAlarmRepeats(t *testing.T) {
+	e := newSoundEnv(t)
+	alert, info := scalerItem("job_lost", crit, "m_1"), scalerItem("vm_gone", warn, "m_1")
+	e.want("raised", e.round(alert, info), "sound|ACT NOW · No. 1", "silent|FOR INFORMATION · No. 2")
+	e.want("two hours", e.rounds(121, alert, info), "sound|STILL OPEN since", "sound|STILL OPEN since")
+	e.fault = errors.New("no store")
+	e.want("an hour without a look", e.rounds(60), "sound|STILL OPEN since")
+	e.fault = nil
+	e.want("the information goes without a word", e.rounds(90, alert), "sound|STILL OPEN since", "sound|STILL OPEN since")
+	e.want("and comes back", e.round(alert, info), "silent|No. 3")
+}
+
+// limited is an alarm that has just come for the fourth time in an hour.
+func limited(t *testing.T, alert mcp.AttentionItem) *soundEnv {
+	e := newSoundEnv(t)
+	for i := range alarmPairs {
+		e.want("up", e.round(alert), fmt.Sprintf("sound|No. %d\n", i+1))
+		e.want("down", e.round(), "sound|ALARM ENDED")
+	}
+	e.want("the fourth", e.round(alert), "sound|It keeps coming and going")
+	return e
+}
+
+func TestFlappingAlarm(t *testing.T) {
+	silent, ends := scalerItem("guard_silent", crit, "m_1"), scalerItem("guard_ends", crit, "m_1")
+	for _, restart := range []bool{false, true} {
+		step := func(t *testing.T) (*soundEnv, func()) {
+			e := limited(t, silent)
+			return e, func() {
+				if restart {
+					e.restart()
+				}
+			}
+		}
+		t.Run(fmt.Sprintf("held/restart %v", restart), func(t *testing.T) {
+			e, again := step(t)
+			for range 5 {
+				e.want("down", e.round())
+				again()
+				e.want("up", e.round(silent))
+				again()
+			}
+		})
+		t.Run(fmt.Sprintf("ends over/restart %v", restart), func(t *testing.T) {
+			e, again := step(t)
+			e.want("down", e.rounds(5))
+			e.want("up", e.round(silent))
+			e.want("down", e.round())
+			again()
+			e.want("two hours", e.rounds(120), "sound|It isn't raised right now", "sound|"+guardEnded)
+			e.want("a new hour", e.round(silent), "sound|ACT NOW")
+			e.want("and its end", e.round(), "sound|"+guardEnded)
+		})
+		t.Run(fmt.Sprintf("ends open/restart %v", restart), func(t *testing.T) {
+			e, again := step(t)
+			e.want("down", e.round())
+			again()
+			e.want("up for an hour", e.rounds(60, silent), "sound|It is raised right now")
+			again()
+			e.want("then as any other", e.rounds(60, silent), "sound|STILL OPEN since")
+			e.want("with a prompt end", e.round(), "sound|"+guardEnded)
+		})
+		t.Run(fmt.Sprintf("a rise/restart %v", restart), func(t *testing.T) {
+			e, again := step(t)
+			e.want("rank", e.round(ends), "sound|too close")
+			e.want("down", e.round())
+			again()
+			e.want("no rise", e.round(ends))
+			e.want("machine", e.round(scalerItem("guard_silent", crit, "m_1", "m_2")), "sound|, machine-")
+		})
+	}
+	t.Run("a due time that moved", func(t *testing.T) {
+		at := time.Now().Add(100 * time.Hour)
+		e := limited(t, dueItem(at))
+		e.want("down", e.round())
+		e.want("the same", e.round(dueItem(at)))
+		e.want("down", e.round())
+		e.want("another", e.round(dueItem(at.Add(time.Hour))), "sound|ACT NOW")
+	})
+	t.Run("not another event", func(t *testing.T) {
+		e := limited(t, machineItem(mcp.KindDiskFull, crit, "m_1"))
+		both := []mcp.AttentionItem{machineItem(mcp.KindDiskFull, crit, "m_2"), silent}
+		e.want("first ones", e.round(both...), "sound|"+"Shutdown times", "sound|A disk is almost full")
+		e.want("with prompt ends", e.round(), "sound|ALARM ENDED", "sound|ALARM ENDED")
+	})
+}
+
+// One more message 20 minutes before Azure turns machines off: one for each
+// time, and none that is guessed.
+func TestAlarmBeforeDue(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprint("restart ", restart), func(t *testing.T) {
+			e := newSoundEnv(t)
+			at := e.now().Add(40 * time.Minute)
+			again := func() {
+				if restart {
+					e.restart()
+				}
+			}
+			e.want("raised", e.round(dueItem(at)), "sound|ACT NOW")
+			again()
+			e.want("not yet", e.rounds(int(at.Add(-alarmDueBefore).Sub(e.now())/time.Minute)-1, dueItem(at)))
+			e.want("20 minutes before", e.round(dueItem(at)), "sound|At "+at.UTC().Format("15:04")+" UTC Azure turns off those that are on, with their jobs. Affected: ")
+			again()
+			e.want("once", e.rounds(5, dueItem(at)))
+			at = at.Add(15 * time.Minute)
+			e.want("moved", e.rounds(12, dueItem(at)), "sound|At "+at.UTC().Format("15:04"))
+		})
+	}
+	t.Run("first delivery fails", func(t *testing.T) {
+		e := newSoundEnv(t)
+		at := e.now().Add(22 * time.Minute)
+		e.want("raised", e.round(dueItem(at)), "sound|ACT NOW")
+		e.down = 1
+		e.want("fails", e.round(dueItem(at)))
+		e.want("again", e.rounds(5, dueItem(at)), "sound|Azure turns off")
+	})
+	t.Run("it passed meanwhile", func(t *testing.T) {
+		e := newSoundEnv(t)
+		at := e.now().Add(22 * time.Minute)
+		e.want("raised", e.round(dueItem(at)), "sound|ACT NOW")
+		e.down = 30
+		e.want("fails", e.rounds(30, dueItem(at)))
+		e.down = 0
+		e.want("nothing", e.rounds(10, dueItem(at)))
+	})
+	t.Run("over, and back with the same time", func(t *testing.T) {
+		e := newSoundEnv(t)
+		at := e.now().Add(20 * time.Minute)
+		e.want("raised", e.round(dueItem(at)), "sound|ACT NOW")
+		e.want("near", e.round(dueItem(at)), "sound|Azure turns off")
+		e.want("over", e.round(), "sound|"+guardEnded)
+		e.want("back", e.rounds(5, dueItem(at)), "sound|ACT NOW")
+		e.want("over again", e.rounds(20), "sound|"+guardEnded)
+	})
+	t.Run("no time", func(t *testing.T) {
+		e := newSoundEnv(t)
+		e.want("raised", e.rounds(50, dueItem(time.Time{})), "sound|ACT NOW")
+	})
+}
+
+// An answer that confirms nothing: the same message goes again, with its number.
+func TestAlarmSentUntilConfirmed(t *testing.T) {
+	e := newSoundEnv(t)
+	alert := scalerItem("job_lost", crit, "m_1")
+	e.down = 3
+	e.want("fails", e.rounds(3, alert))
+	rows, err := e.st.Alarms(t.Context(), e.now())
+	if err != nil || len(rows) != 1 || rows[0].Tries != 3 || rows[0].Pending != store.AlarmNew || !rows[0].LastSent.IsZero() {
+		t.Fatalf("%+v %v", rows, err)
+	}
+	e.restart()
+	e.want("again", e.rounds(5, alert), "sound|ACT NOW · No. 1\n")
+}
+
+// A critical alert that the table lacks still sounds.
+func TestUnknownAlertSounds(t *testing.T) {
+	e := newSoundEnv(t)
+	e.want("critical", e.round(scalerItem("made_up", crit), scalerItem("made_up_too", warn)), "sound|Something needs a person now.")
+}
+
+// Every alert in this package has a level in the table. The codes come from the
+// source, so that a new one can't be forgotten.
+func TestEveryAlertHasALevel(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset, consts := token.NewFileSet(), map[string]string{"newExclusion": newExclusion, "lastOnBudget": lastOnBudget}
+	found := map[alarmCode]bool{}
+	note := func(where ast.Node, code, sev ast.Expr) {
+		var name string
+		switch c := code.(type) {
+		case *ast.BasicLit:
+			name, _ = strconv.Unquote(c.Value)
+		case *ast.Ident:
+			name = consts[c.Name]
+		case *ast.SelectorExpr: // mcp.KindDiskFull
+			for _, kind := range mcp.AttentionKinds {
+				if "Kind"+strings.ReplaceAll(kind, "_", "") == "Kind"+strings.ToLower(strings.TrimPrefix(c.Sel.Name, "Kind")) {
+					name = kind
+				}
+			}
+		}
+		if name == "" || name == mcp.KindScaler {
+			return
+		}
+		severity := warn // of a variable: at least this one
+		switch v := sev.(type) {
+		case *ast.SelectorExpr:
+			severity = map[string]string{"SeverityCritical": crit, "SeverityWarning": warn, "SeverityInfo": mcp.SeverityInfo}[v.Sel.Name]
+		case *ast.BasicLit:
+			severity, _ = strconv.Unquote(v.Value)
+		}
+		key := alarmCode{name, severity}
+		found[key] = true
+		if _, ok := alarmRules[key]; !ok && severity != mcp.SeverityInfo {
+			t.Errorf("%s: alert %s as %s has no level in alarmRules", fset.Position(where.Pos()), name, severity)
+		}
+	}
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") || f == "alarm_words.go" {
+			continue
+		}
+		tree, err := parser.ParseFile(fset, f, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(tree, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.CallExpr:
+				if id, ok := n.Fun.(*ast.Ident); ok && id.Name == "add" && len(n.Args) >= 5 {
+					note(n, n.Args[0], n.Args[1])
+				}
+			case *ast.CompositeLit:
+				var code, kind, sev ast.Expr
+				for _, x := range n.Elts {
+					if kv, ok := x.(*ast.KeyValueExpr); ok {
+						switch fmt.Sprint(kv.Key) {
+						case "Code":
+							code = kv.Value
+						case "Kind":
+							kind = kv.Value
+						case "Severity":
+							sev = kv.Value
+						}
+					}
+				}
+				if sev != nil && code != nil {
+					note(n, code, sev)
+				} else if sev != nil && kind != nil {
+					note(n, kind, sev)
+				}
+			}
+			return true
+		})
+	}
+	// That it looks in the right places.
+	for _, key := range []alarmCode{{"job_lost", crit}, {"guard_missing", warn}, {lastOnBudget, warn}, {newExclusion, warn}, {mcp.KindAgentBehind, crit}, {mcp.KindMachineOffline, warn}, {mcp.KindCostLimit, warn}} {
+		if !found[key] {
+			t.Errorf("%v was not found in the source", key)
+		}
+	}
+	for _, kind := range mcp.AttentionKinds {
+		if _, c := alarmRules[alarmCode{kind, crit}]; !c && kind != mcp.KindScaler {
+			if _, w := alarmRules[alarmCode{kind, warn}]; !w {
+				t.Errorf("%s has no level", kind)
+			}
+		}
+	}
+}
+
+// No text can hold what it must not: nothing but the table's words, short names
+// and numbers gets in, whatever a machine is called.
+func TestAlarmWords(t *testing.T) {
+	bad := regexp.MustCompile(`(?i)https?:|www\.|/[a-z]+/|\\|@|\b\d+\.\d+\.\d+\.\d+|_[A-Z]{4}|asa_|ghp_|\x{202e}|[<>*]|acme|outside`)
+	names := map[string]string{}
+	for i, n := range []string{"build-1", "192.0.2.10", "192-0-2-10", "fe80::1", "00:00:5e:00:53:01", "00-00-5e-00-53-01", "/home/runner/work", `C:\runner`, "runner@build-2", "build-3.example.com",
+		"https://example.com/x", "asa_TESTTOKEN", "ghp_" + strings.Repeat("a", 36), "\u202eabc", "<b>x</b>", "", "  ", "12345", strings.Repeat("x", 300), "機械", "a\nACT NOW"} {
+		id := fmt.Sprint("m_", i)
+		if names[id] = alarmName(id, n); len(names[id]) == 0 || len(names[id]) > alarmNameMax || bad.MatchString(names[id]) || strings.ContainsAny(names[id], "\n.:/") {
+			t.Errorf("%q becomes %q", n, names[id])
+		}
+	}
+	for id, want := range map[string]string{"m_0": "build-1", "m_8": "build-2", "m_9": "build-3", "m_18": strings.Repeat("x", alarmNameMax)} {
+		if names[id] != want {
+			t.Errorf("%s is %q, want %q", id, names[id], want)
+		}
+	}
+	for key, r := range alarmRules {
+		if r.level == alarmNotSent {
+			continue
+		}
+		var all []string
+		for i := range 20 {
+			all = append(all, strings.Repeat("x", 18)+fmt.Sprint(10+i))
+		}
+		for _, machines := range [][]string{nil, {"build-1"}, all} {
+			for _, pending := range []string{store.AlarmNew, store.AlarmRepeat, store.AlarmDue, store.AlarmOver} {
+				a := &store.Alarm{ID: 12, Event: key.code, MachineID: "m_1", Act: r.level == alarmAct, Pending: pending, FirstSeen: time.Unix(0, 0), OverAt: time.Unix(60, 0), DueAt: time.Unix(60, 0), Flapping: true}
+				text := alarmText(a, key.code, machines)
+				if bad.MatchString(text) || strings.ContainsAny(text, "{}") || len(text) > 700 || !strings.Contains(text, "No. 12\n") {
+					t.Errorf("%v, %s: %q", key, pending, text)
+				}
+			}
+		}
+	}
+	if long := alarmSummary(slices.Repeat([]string{strings.Repeat("é", 500)}, 30)); len([]rune(long)) > 4000 || !strings.HasSuffix(long, "And 23 more. Open the dashboard.") {
+		t.Errorf("%d characters: …%s", len([]rune(long)), long[len(long)-60:])
+	}
+}
+
+// Off until switched on; then all that is open comes as one message.
+func TestAlarmSwitch(t *testing.T) {
+	e := newAlarmEnv(t, nil)
+	var alerts []mcp.AttentionItem
+	e.srv.alarms.pause = func(context.Context) {}
+	e.srv.alarms.read = func(context.Context) (mcp.Attention, error) { return mcp.Attention{Items: alerts}, nil }
+	on, off := true, false
+	e.login()
+	e.mustStatus(http.StatusBadRequest, "PATCH", "/api/ui/alarms", api.AlarmPatch{Enabled: &on})
+	e.connect()
+	e.mustStatus(http.StatusBadRequest, "PATCH", "/api/ui/alarms", api.AlarmPatch{Enabled: &on})
+	if st := e.call("POST", "/test", nil); st.Missing != "enable" || st.Enabled {
+		t.Fatalf("before: %+v", st)
+	}
+	for i := range 2 {
+		alerts = append(alerts, machineItem(mcp.KindDiskFull, crit, fmt.Sprint("m_", i)))
+	}
+	alerts = append(alerts, scalerItem("vm_gone", warn, "m_1"))
+	e.bodies = nil
+	e.round(time.Hour)
+	if len(e.bodies) > 0 {
+		t.Fatalf("sent while off: %q", e.bodies)
+	}
+	if st := e.call("PATCH", "", api.AlarmPatch{Enabled: &on}); !st.Enabled || st.Missing != "" {
+		t.Fatalf("on: %+v", st)
+	}
+	e.round(time.Minute)
+	if len(e.bodies) != 1 || !strings.Contains(e.bodies[0], "3 messages at once") || !strings.Contains(e.bodies[0], `"disable_notification":false`) {
+		t.Fatalf("switched on: %q", e.bodies)
+	}
+	if st := e.call("GET", "", nil); st.Open != 3 || st.Waiting != 0 || st.LastLookAt == nil {
+		t.Fatalf("status: %+v", st)
+	}
+
+	e.mustStatus(http.StatusUnauthorized, "PATCH", "/api/ui/alarms", api.AlarmPatch{Enabled: &off, Password: "wrong"})
+	if st := e.call("PATCH", "", api.AlarmPatch{Enabled: &off, Password: testPassword}); st.Enabled || st.Open != 0 {
+		t.Fatalf("off: %+v", st)
+	}
+	e.bodies = nil
+	e.round(2 * time.Hour)
+	if len(e.bodies) > 0 {
+		t.Fatalf("sent after switching off: %q", e.bodies)
+	}
+}
+
+// Another group hears all that is open, in one message, without a new switch.
+func TestAlarmsStayOnInAnotherGroup(t *testing.T) {
+	e := newAlarmEnv(t, nil)
+	e.srv.alarms.pause = func(context.Context) {}
+	e.srv.alarms.read = func(context.Context) (mcp.Attention, error) {
+		return mcp.Attention{Items: []mcp.AttentionItem{machineItem(mcp.KindDiskFull, crit, "m_1")}}, nil
+	}
+	e.connect()
+	e.call("POST", "/test", nil)
+	e.call("PATCH", "", api.AlarmPatch{Enabled: new(true)})
+	e.round(time.Hour)
+	e.update("/start "+e.code(), "group")
+	e.srv.findAlarmGroup(t.Context())
+	e.bodies = nil
+	e.round(time.Minute)
+	if len(e.bodies) != 1 || !strings.Contains(e.bodies[0], "ACT NOW") || !e.settings().Enabled {
+		t.Fatalf("sent %q", e.bodies)
+	}
+}
+
+func TestAlarmNames(t *testing.T) {
+	e := newAlarmEnv(t, nil)
+	id := e.mustEnroll().MachineID
+	set := func(want int, name string) []byte {
+		return e.mustStatus(want, "PATCH", "/api/ui/alarms", api.AlarmPatch{Names: map[string]string{id: name}})
+	}
+	e.login()
+	own := e.call("GET", "", nil).Machines[0].Short
+	if m := decode[api.AlarmStatus](t, set(200, " Big one ")).Machines[0]; m.Short != "Big one" || !m.Custom {
+		t.Fatalf("%+v", m)
+	}
+	for _, name := range []string{strings.Repeat("x", 21), "192-0-2-10", "a/b", "a\nb", "https://example.com"} {
+		set(400, name)
+	}
+	if m := decode[api.AlarmStatus](t, set(200, "")).Machines[0]; m.Short != own || m.Custom {
+		t.Fatalf("%+v", m)
+	}
+	e.mustStatus(400, "PATCH", "/api/ui/alarms", api.AlarmPatch{Names: map[string]string{"m_none": "x"}})
+}
+
+func TestAlertMachines(t *testing.T) {
+	if got := alertMachines(api.ScalerAlert{MachineID: "m_1", Text: "m_2"}); !slices.Equal(got, []string{"m_1"}) {
+		t.Error(got)
+	}
+	if got := alertMachines(api.ScalerAlert{Text: "machine build-1 is on"}); got != nil {
+		t.Error(got)
+	}
+}

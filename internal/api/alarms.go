@@ -2,14 +2,15 @@ package api
 
 import "time"
 
-// The channel for alarms (SPEC.md §3.11).
+// The alarms that go to a person (SPEC.md §3.11).
 
 // AlarmStatus is the answer of every /api/ui/alarms request. It never holds the
 // token or the address of the group.
 type AlarmStatus struct {
 	Available bool `json:"available"` // false: a demo or development server, which never sends
+	Enabled   bool `json:"enabled"`
 	// Missing is the one thing to do next: token, group, check (the last check of
-	// the group did not pass, or none was made yet) or test; "" when nothing is.
+	// the group did not pass, or none was made yet), test or enable; "" when nothing is.
 	Missing string `json:"missing"`
 	Bot     string `json:"bot,omitempty"`
 	Group   string `json:"group,omitempty"`
@@ -24,6 +25,11 @@ type AlarmStatus struct {
 	LastCheck   *AlarmResult `json:"last_check,omitempty"`
 	LastSentAt  *time.Time   `json:"last_sent_at,omitempty"`
 	LastFailure *AlarmResult `json:"last_failure,omitempty"`
+	LastLookAt  *time.Time   `json:"last_look_at,omitempty"` // when the alerts were last read
+	Open        int          `json:"open"`
+	Waiting     int          `json:"waiting"` // alarms with a message that is not confirmed yet
+	// Machines are the names that messages use.
+	Machines []AlarmMachine `json:"machines"`
 }
 
 // AlarmSetup is the search for a group. Link holds the one-time code.
@@ -38,4 +44,19 @@ type AlarmSetup struct {
 type AlarmResult struct {
 	At      time.Time `json:"at"`
 	Problem string    `json:"problem"`
+}
+
+type AlarmMachine struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Short  string `json:"short"`
+	Custom bool   `json:"custom"` // short was set by the operator
+}
+
+// AlarmPatch is the body of PATCH /api/ui/alarms. Names is by machine id; ""
+// goes back to the default name. Password is needed to switch the alarms off.
+type AlarmPatch struct {
+	Enabled  *bool             `json:"enabled,omitempty"`
+	Names    map[string]string `json:"names,omitempty"`
+	Password string            `json:"password,omitempty"`
 }
