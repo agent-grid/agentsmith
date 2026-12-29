@@ -471,10 +471,11 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 	case !ok:
 		return no(refusedGitHub, "")
 	case stop && hold.id == 0: // nothing else speaks against the stop
-		if why, detail := s.holdTooLate(ctx, power, vmID, set); why != "" {
+		due, why, detail := s.holdTooLate(ctx, power, vmID, set)
+		if why != "" {
 			return no(why, detail)
 		}
-		s.wantHold(row.MachineID)
+		s.wantHold(row.MachineID, holdWanted{vm: vmID, guarded: set.GuardLeadS != 0, due: due})
 		return no(refusedNoHold, "")
 	}
 	keep := 0
@@ -1080,6 +1081,15 @@ type refusedTry struct {
 }
 
 func (s *Server) setRefused(row api.ScalerAction, why scaler.Refusal) {
+	if row.Action == "stop" && why.Reason != refusedNoHold {
+		c := &s.scaler.holds
+		c.mu.Lock()
+		delete(c.want, row.MachineID) // an older request: this try got further, or found something against it
+		c.mu.Unlock()
+		if why.Reason != "" && !slices.Contains(refusedOnce, why.Reason) {
+			s.stopTried(row.MachineID, holdWhy{why.Reason, why.Detail})
+		}
+	}
 	s.scaler.actMu.Lock()
 	defer s.scaler.actMu.Unlock()
 	key := refusedKey{row.MachineID, row.Action == "stop"}

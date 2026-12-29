@@ -121,8 +121,8 @@ func TestHoldGoesByTheSettingsAfterTheRead(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := newHeldFixtureN(t, 4) // three are due
 			now := h.e.now()
-			for _, id := range h.id[:3] {
-				h.e.srv.scaler.holds.want[id] = now
+			for i, id := range h.id[:3] {
+				h.e.srv.wantHold(id, holdWanted{vm: testVM(i)})
 			}
 			changed := false
 			h.q.edit(func() {
@@ -156,6 +156,128 @@ func TestHoldGoesByTheSettingsAfterTheRead(t *testing.T) {
 				t.Errorf("%d refused", n)
 			}
 		})
+	}
+}
+
+// Several machines that can't be held don't take turns among themselves for ever.
+func TestHoldTurns(t *testing.T) {
+	h := newHeldFixtureN(t, 6) // five are due
+	h.set(func(s *api.ScalerSettings) {
+		h.liveSet(s)
+		s.MinOn = []api.ScalerMinOn{{Labels: customS, On: 4}}
+	})
+	good := slices.Min(h.id[:5]) // the last in order
+	h.hub(func() {
+		for i, id := range h.id[:5] {
+			h.gh.own[int64(101+i)] = id != good
+		}
+	})
+	for n := range 15 {
+		h.renewTestToken()
+		h.turn()
+		got := h.open()
+		if len(got) > 1 || len(got) == 1 && got[0] != good {
+			t.Fatalf("held: %q", got)
+		}
+		if len(got) == 1 {
+			t.Logf("after %d minutes", n+1)
+			return
+		}
+	}
+	t.Fatalf("the one that can be held got no turn: %+v", h.e.srv.scaler.holds.refused)
+}
+
+// A request for a hold counts for what was checked: the VM, its shutdown time and
+// that a decision still wants the stop.
+func TestHoldGoesByWhatWasChecked(t *testing.T) {
+	settings := func(h *heldFixture, f func(s *api.ScalerSettings)) {
+		if err := h.e.st.UpdateScalerSettings(h.t.Context(), "", store.ActorCLI, h.e.now(), func(cur api.ScalerSettings, _ []api.ScalerAction) (api.ScalerSettings, error) {
+			f(&cur)
+			return cur, nil
+		}); err != nil {
+			h.t.Error(err)
+		}
+	}
+	left := func(d time.Duration) func(h *heldFixture) holdWanted {
+		return func(h *heldFixture) holdWanted {
+			return holdWanted{vm: testVM(0), guarded: true, due: h.e.now().Add(d)}
+		}
+	}
+	guard := func(h *heldFixture) { settings(h, func(s *api.ScalerSettings) { s.GuardLeadS = 3600 }) }
+	for name, c := range map[string]struct {
+		want   func(h *heldFixture) holdWanted
+		during func(h *heldFixture)
+		held   bool
+	}{
+		"nothing changed": {left(time.Hour), func(*heldFixture) {}, true},
+		"the guard is set, and the time was not read": {func(*heldFixture) holdWanted { return holdWanted{vm: testVM(0)} }, guard, false},
+		"it was, and there is an hour":                {left(time.Hour), guard, true},
+		"and there is less":                           {left(time.Hour - time.Second), guard, false},
+		"the read took too long":                      {left(time.Hour + 30*time.Second), func(h *heldFixture) { guard(h); h.e.advance(31 * time.Second) }, false},
+		"Azure never turns it off":                    {func(*heldFixture) holdWanted { return holdWanted{vm: testVM(0), guarded: true} }, guard, true},
+		"another VM": {left(9 * time.Hour), func(h *heldFixture) {
+			settings(h, func(s *api.ScalerSettings) {
+				s.Machines = slices.Clone(s.Machines) // changed in place, nothing would be written
+				s.Machines[0].AzureID = testVM(7)
+			})
+		}, false},
+		"not listed any more": {left(9 * time.Hour), func(h *heldFixture) {
+			settings(h, func(s *api.ScalerSettings) { s.Machines = s.Machines[1:] })
+		}, false},
+		"a newer decision wants another": {left(9 * time.Hour), func(h *heldFixture) {
+			if err := h.e.srv.dropHolds(h.t.Context(), h.e.now().Add(time.Second), scaler.Decision{Actions: []scaler.Action{{Stop: true, Machine: h.id[1]}}}); err != nil {
+				h.t.Error(err)
+			}
+		}, false},
+		"a newer decision wants it too": {left(9 * time.Hour), func(h *heldFixture) {
+			if err := h.e.srv.dropHolds(h.t.Context(), h.e.now().Add(time.Second), scaler.Decision{Actions: []scaler.Action{{Stop: true, Machine: h.id[0]}}}); err != nil {
+				h.t.Error(err)
+			}
+		}, true},
+		"a newer try found something against it": {left(9 * time.Hour), func(h *heldFixture) {
+			h.e.srv.setRefused(api.ScalerAction{MachineID: h.id[0], Action: "stop"}, scaler.Refusal{Reason: guardShort})
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHeldFixture(t)
+			h.e.srv.wantHold(h.id[0], c.want(h))
+			read := false
+			h.q.edit(func() {
+				h.q.fail = func(string) bool {
+					if !read {
+						read = true
+						c.during(h)
+					}
+					return false
+				}
+			})
+			h.follow()
+			if got := h.open(); !read || (len(got) == 1) != c.held {
+				t.Errorf("read %v, held %q, want %v", read, got, c.held)
+			}
+			if _, ok := h.e.srv.scaler.holds.want[h.id[0]]; ok {
+				t.Error("it is still asked for")
+			}
+		})
+	}
+}
+
+// With the early margin of the first check: 62 minutes and 15 seconds.
+func TestHoldTooLate(t *testing.T) {
+	h := newHeldFixture(t)
+	h.renew(120)
+	set := api.ScalerSettings{GuardLeadS: 2700}
+	due, why, _ := h.e.srv.holdTooLate(t.Context(), h.az, testVM(0), set)
+	if why != "" || due.Sub(h.e.now()) > 2*time.Hour || due.Sub(h.e.now()) < 119*time.Minute {
+		t.Fatalf("due %v, %q", due, why)
+	}
+	at := h.e.now()
+	h.e.srv.Now = func() time.Time { return at }
+	for left, want := range map[time.Duration]string{62*time.Minute + 15*time.Second: "", 62*time.Minute + 14*time.Second: guardShort} {
+		at = due.Add(-left)
+		if _, got, _ := h.e.srv.holdTooLate(t.Context(), h.az, testVM(0), set); got != want {
+			t.Errorf("%v left: %q, want %q", left, got, want)
+		}
 	}
 }
 

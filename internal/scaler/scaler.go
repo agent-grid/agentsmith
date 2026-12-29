@@ -152,6 +152,11 @@ type Machine struct {
 	// HoldOpen: a hold before a stop is not closed, also when it is over and the
 	// labels are on their way back.
 	HoldOpen bool
+	// Asked: a hold for a stop is being asked for. Tried is when a stop of it last
+	// failed for a reason of its own, zero for not lately. Both only say whose turn
+	// it is (stopTurns).
+	Asked    bool
+	Tried    time.Time
 	Hold     string // what holds it, "" for nothing
 	Reserved bool
 	// CantStart and CantStop: why the last try was refused, until it is tried
@@ -1396,7 +1401,7 @@ func (m Machine) stopDetail(reason string) string {
 }
 
 func (d *decider) stop() {
-	for _, m := range stopOrder(d.in.Machines) {
+	for _, m := range stopTurns(d.in.Machines) {
 		if !m.Listed || d.stopped[m.ID] || d.started[m.ID].Machine != "" {
 			continue
 		}
@@ -1427,8 +1432,33 @@ func (d *decider) stop() {
 	}
 }
 
-// stopOrder is the machines in the order they are stopped: the cheapest last,
-// those without a price first.
+// stopTurns is the machines in the order in which a stop is tried. One whose hold
+// is under way or asked for goes on: another choice would end that, and none would
+// get through its wait. Then those that did not fail lately, and at last the
+// others, the one that waited longest first: several that can't be stopped must not
+// take turns among themselves for ever.
+func stopTurns(machines []Machine) []Machine {
+	order := stopOrder(machines)
+	rank := func(m Machine) int {
+		switch {
+		case m.Leaving || m.Asked:
+			return 0
+		case m.Tried.IsZero():
+			return 1
+		}
+		return 2
+	}
+	slices.SortStableFunc(order, func(a, b Machine) int {
+		if c := cmp.Compare(rank(a), rank(b)); c != 0 || rank(a) != 2 {
+			return c
+		}
+		return a.Tried.Compare(b.Tried)
+	})
+	return order
+}
+
+// stopOrder is the machines by what a stop saves: the cheapest last, those without
+// a price first.
 func stopOrder(machines []Machine) []Machine {
 	order := slices.Clone(machines)
 	slices.SortStableFunc(order, func(a, b Machine) int {
@@ -1454,7 +1484,7 @@ func (d *decider) hold() {
 		work    int // index into d.in.Demand, -1 for none
 	}
 	var places []place
-	order := stopOrder(d.in.Machines)
+	order := stopTurns(d.in.Machines)
 	slices.Reverse(order)
 	rank := func(m Machine) int {
 		if m.Leaving {

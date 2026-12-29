@@ -93,3 +93,69 @@ func TestLeavingStartsNothing(t *testing.T) {
 		t.Errorf("let go again: %q, before %q", got, before)
 	}
 }
+
+// Three that can't be stopped, tried again after a while each, leave their turn to
+// the fourth: for a minimum, to make room, and when a waiting job keeps one on.
+func TestStopTurns(t *testing.T) {
+	four := func(change func(*Machine)) (out []Machine) {
+		for i, id := range []string{"a", "b", "c", "d"} {
+			m := idle(id, float64(9-i), time.Hour)
+			if change != nil {
+				change(&m)
+			}
+			out = append(out, m)
+		}
+		return out
+	}
+	for name, in := range map[string]Input{
+		"minimum": func() Input {
+			in := Input{Settings: rules(), Machines: four(nil)}
+			in.Settings.MinOn = map[string]int{ci: 3}
+			return in
+		}(),
+		"room": func() Input {
+			in := roomInput()
+			in.Machines = append(four(func(m *Machine) { m.Slots[0].Serves, m.Covers = map[string]bool{docs: true}, nil }), in.Machines[1])
+			in.Settings.MaxOn = 4
+			return in
+		}(),
+		"a job waits": func() Input {
+			in := Input{Settings: rules(), Machines: four(nil), Demand: []Demand{waits("1", 90*time.Second)}}
+			in.Settings.MinOn = map[string]int{ci: 3}
+			return in
+		}(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			in.Now, in.Settings.Starts, in.Settings.Stops = t0, true, true
+			var got []string
+			for n := range 8 {
+				now := time.Duration(n) * time.Minute
+				for i := range in.Machines {
+					m := &in.Machines[i]
+					if m.CantStop = ""; !m.Tried.IsZero() && t0.Add(now).Sub(m.Tried) < 2*time.Minute {
+						m.CantStop = "no_hold"
+					}
+				}
+				for _, a := range Decide(in).Actions {
+					if !a.Stop {
+						continue
+					}
+					if got = append(got, a.Machine); a.Machine == "d" {
+						return
+					}
+					i := slices.IndexFunc(in.Machines, func(m Machine) bool { return m.ID == a.Machine })
+					in.Machines[i].Tried = t0.Add(now)
+				}
+			}
+			t.Errorf("tried: %q", got)
+		})
+	}
+
+	// One that is asked for keeps its turn, also when it failed before.
+	in := Input{Now: t0, Settings: rules(), Machines: four(nil)}
+	in.Settings.Starts, in.Settings.Stops, in.Settings.MinOn = true, true, map[string]int{ci: 3}
+	in.Machines[2].Asked, in.Machines[2].Tried = true, t0.Add(-time.Minute)
+	if d := Decide(in); len(d.Actions) != 1 || d.Actions[0].Machine != "c" {
+		t.Errorf("%+v", d.Actions)
+	}
+}

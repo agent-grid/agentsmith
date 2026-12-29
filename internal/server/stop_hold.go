@@ -29,6 +29,7 @@ const (
 	holdLead     = time.Hour        // the least that is left until Azure's own shutdown when a hold is asked for
 	holdSetLate  = 2 * time.Minute  // so long after it was asked for the labels should be off
 	holdPause    = 15 * time.Minute // so long after a hold the machine is left alone
+	turnsKept    = 4 * time.Hour    // so long a failed stop counts for whose turn it is: over 200 machines, one a minute
 	holdShown    = 5 * time.Minute  // so long the dashboard says why a machine can't be held; it is tried again sooner
 	holdBackLate = 10 * time.Minute // so long after a hold somebody has to look where the labels are
 
@@ -52,9 +53,26 @@ type holdState struct {
 	began   time.Time                    // of the last read for all
 	runs    map[string]map[int64]holdRun // by repository, as last read whole
 	watch   map[int64]*holdWatch         // by hold
-	want    map[string]time.Time         // when a decision last wanted to stop a machine without one
+	want    map[string]holdWanted        // the machines without one that the last decision wants to stop
+	tried   map[string]time.Time         // when a stop of a machine last failed for a reason of its own
 	refused map[string]holdRefused       // the machines that could not be held
 	look    *holdLook
+}
+
+// holdWanted is a request for a hold, with what was checked for it. What changes
+// before the hold is written down ends it.
+type holdWanted struct {
+	at      time.Time
+	vm      string    // Azure's id of it
+	guarded bool      // Azure said when it turns the VM off
+	due     time.Time // that time, zero for never
+}
+
+// outdated: the settings, or the time that is left, are not those that were checked.
+func (w holdWanted) outdated(set api.ScalerSettings, machine string, now time.Time) bool {
+	i := slices.IndexFunc(set.Machines, func(m api.ScalerMachine) bool { return m.MachineID == machine })
+	return i < 0 || !strings.EqualFold(set.Machines[i].AzureID, w.vm) ||
+		set.GuardLeadS != 0 && (!w.guarded || !w.due.IsZero() && w.due.Sub(now) < holdLead)
 }
 
 type holdRefused struct {
@@ -162,6 +180,7 @@ func (s *Server) endHold(ctx context.Context, h *store.ScalerHold, why holdWhy) 
 	}
 	if err == nil {
 		h.Phase, h.PhaseAt, h.Reason = store.HoldRelease, now, reason
+		s.stopTried(h.MachineID, why)
 		s.Log.Info("scaler hold ended", "hold", h.ID, "machine_id", h.MachineID, "why", why.Why, "detail", why.Detail)
 	}
 	return err
@@ -251,12 +270,40 @@ func (s *Server) holdsPaused(ctx context.Context, now time.Time, held, open map[
 	return out, nil
 }
 
-// wantHold is that the machine is due for a stop and has no hold.
-func (s *Server) wantHold(machine string) {
+// stopTried notes that a stop of the machine came to nothing, unless that was not
+// about the machine.
+func (s *Server) stopTried(machine string, why holdWhy) {
+	if slices.Contains([]string{holdStopped, holdNotWanted, holdSwitchedOff, holdQueueSlow, holdEnough}, why.Why) {
+		return
+	}
 	c := &s.scaler.holds
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.want[machine] = s.Now()
+	c.tried[machine] = s.Now()
+}
+
+// holdTurns says for which machines a hold is asked for, and when a stop of each
+// last failed.
+func (s *Server) holdTurns(now time.Time) (asked map[string]bool, tried map[string]time.Time) {
+	c := &s.scaler.holds
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	asked = map[string]bool{}
+	for id, w := range c.want {
+		age := now.Sub(w.at)
+		asked[id] = age >= 0 && age <= holdWantFor
+	}
+	maps.DeleteFunc(c.tried, func(_ string, at time.Time) bool { return at.After(now) || now.Sub(at) >= turnsKept })
+	return asked, maps.Clone(c.tried)
+}
+
+// wantHold is that the machine is due for a stop and has no hold.
+func (s *Server) wantHold(machine string, w holdWanted) {
+	c := &s.scaler.holds
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	w.at = s.Now()
+	c.want[machine] = w
 }
 
 // holdOver: the wait of h is over, which began at off, and the machine's agent
@@ -445,8 +492,8 @@ func (s *Server) heldMachines(ctx context.Context) (machines []heldMachine, sett
 		}
 		delete(c.want, h.MachineID)
 	}
-	for id, at := range c.want {
-		if age := now.Sub(at); age < 0 || age > holdWantFor {
+	for id, w := range c.want {
+		if age := now.Sub(w.at); age < 0 || age > holdWantFor {
 			delete(c.want, id)
 			continue
 		}
@@ -580,8 +627,15 @@ func openHolds(machines []heldMachine) (n int) {
 }
 
 // dropHolds lets go the machines that d, a decision which had read all it needs,
-// does not want to stop any more.
+// does not want to stop any more. First those for which a hold is only asked for:
+// askHold looks at them again when it writes one down.
 func (s *Server) dropHolds(ctx context.Context, now time.Time, d scaler.Decision) error {
+	c := &s.scaler.holds
+	c.mu.Lock()
+	maps.DeleteFunc(c.want, func(id string, w holdWanted) bool {
+		return w.at.Before(now) && !slices.ContainsFunc(d.Actions, func(a scaler.Action) bool { return a.Stop && a.Machine == id })
+	})
+	c.mu.Unlock()
 	holds, err := s.Store.ScalerHolds(ctx)
 	for _, h := range holds {
 		if h.Phase != store.HoldWanted || !h.Since.Before(now) || slices.ContainsFunc(d.Actions, func(a scaler.Action) bool { return a.Stop && a.Machine == h.MachineID }) {
@@ -612,6 +666,7 @@ func stopsReally(set api.ScalerSettings, machine string) bool {
 
 // cantHold remembers why the machine is not held. It is asked for again later.
 func (s *Server) cantHold(machine string, why holdWhy) {
+	s.stopTried(machine, why)
 	c := &s.scaler.holds
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -667,8 +722,12 @@ func (s *Server) readForHolds(ctx context.Context, machines []heldMachine, watch
 	return errors.Join(errs...)
 }
 
-// errCantHold: the settings don't allow the hold any more.
-var errCantHold = errors.New("the machine can't be held now")
+var (
+	// errCantHold: the settings don't allow the hold any more.
+	errCantHold = errors.New("the machine can't be held now")
+	// errHoldOutdated: nobody wants it any more, or it has to be checked anew.
+	errHoldOutdated = errors.New("the request for the hold is outdated")
+)
 
 // askHold asks for the hold of a machine that is due for a stop, with the labels
 // that r shows, unless something speaks against the stop already. The settings
@@ -687,12 +746,18 @@ func (s *Server) askHold(ctx context.Context, m heldMachine, r *holdRead, watche
 		s.cantHold(m.MachineID, why)
 		return nil
 	}
+	c := &s.scaler.holds
 	h, err := s.Store.AskHold(ctx, m.MachineID, m.Roster, s.Now(), func(set api.ScalerSettings, open int) error {
+		c.mu.Lock()
+		w, wanted := c.want[m.MachineID]
+		c.mu.Unlock()
 		switch {
 		case !stopsReally(set, m.MachineID):
 			why = holdWhy{holdSwitchedOff, ""}
 		case open >= set.MaxHeld:
 			why = holdWhy{holdEnough, ""}
+		case !wanted || w.outdated(set, m.MachineID, s.Now()):
+			return errHoldOutdated
 		default:
 			return nil
 		}
@@ -702,11 +767,10 @@ func (s *Server) askHold(ctx context.Context, m heldMachine, r *holdRead, watche
 		s.cantHold(m.MachineID, why)
 		return nil
 	}
-	c := &s.scaler.holds
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.want, m.MachineID)
-	if errors.Is(err, store.ErrHoldOpen) || errors.Is(err, store.ErrHandsOff) {
+	if errors.Is(err, errHoldOutdated) || errors.Is(err, store.ErrHoldOpen) || errors.Is(err, store.ErrHandsOff) {
 		return nil // the next decision knows
 	}
 	if err != nil {

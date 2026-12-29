@@ -75,7 +75,8 @@ func (s *Server) initScaler() {
 	s.scaler.jobReads = make(chan struct{}, 4)
 	s.scaler.listMax, s.scaler.every, s.scaler.readTime = scalerSendAge, scalerEvery, scalerReadTime
 	s.scaler.said, s.scaler.wake = map[int64]jobSaid{}, make(chan struct{}, 1)
-	s.scaler.holds.watch, s.scaler.holds.want, s.scaler.holds.refused = map[int64]*holdWatch{}, map[string]time.Time{}, map[string]holdRefused{}
+	s.scaler.holds.watch, s.scaler.holds.want, s.scaler.holds.refused = map[int64]*holdWatch{}, map[string]holdWanted{}, map[string]holdRefused{}
+	s.scaler.holds.tried = map[string]time.Time{}
 	s.mux.HandleFunc("GET /api/ui/scaler", s.requireSession(s.handleScaler))
 }
 
@@ -434,6 +435,7 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 	if err != nil {
 		return in, err
 	}
+	holdAsked, holdTried := s.holdTurns(now)
 	needs := map[string]need{}
 	ambiguous := map[string]bool{}
 	add := func(n need) string {
@@ -570,7 +572,7 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 	for _, rm := range p.machines {
 		m, pending := f.machine(rm, listed[rm.row.ID]).After(in.Known[rm.row.ID])
 		m.WakeLabels, m.Leaving = wake[m.ID], held[m.ID]
-		m.HoldOpen = open[m.ID]
+		m.HoldOpen, m.Asked, m.Tried = open[m.ID], holdAsked[m.ID], holdTried[m.ID]
 		if in.Settings.Stops && paused[m.ID] {
 			m.CantStop = refusedNoHold // so that another one is chosen
 		}

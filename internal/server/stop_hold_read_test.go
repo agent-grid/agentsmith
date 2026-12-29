@@ -352,12 +352,12 @@ func TestHoldIsWantedForAWhile(t *testing.T) {
 	s, id := h.e.srv, h.id[0]
 	h.q.add(holdWeb, 50, h.e.now(), "queued", nil).jobs = []github.Job{}
 	for age, want := range map[time.Duration]int{0: 1, holdWantFor: 1, holdWantFor + time.Second: 0, -time.Second: 0} {
-		s.scaler.holds.want[id] = h.e.now().Add(-age)
+		s.scaler.holds.want[id] = holdWanted{at: h.e.now().Add(-age)}
 		if machines, _, _, err := s.heldMachines(t.Context()); err != nil || len(machines) != want {
 			t.Errorf("wanted %v ago: %d machines, %v", age, len(machines), err)
 		}
 	}
-	s.wantHold(id)
+	s.wantHold(id, holdWanted{vm: testVM(0)})
 	h.follow()
 	if got := s.scaler.holds.refused[id].why; got != (holdWhy{holdRunNoJobs, holdWeb}) {
 		t.Fatalf("refused for %+v", got)

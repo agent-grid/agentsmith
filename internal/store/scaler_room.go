@@ -53,9 +53,12 @@ func (c ScalerCheck) beforeStop(ctx context.Context, tx queryer, a *api.ScalerAc
 	if version != c.Room {
 		return ErrScalerWork
 	}
+	// A hold whose stop is over, and that only waits for its labels, is no
+	// competing stop.
 	var blocked bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM scaler_actions WHERE kind='auto' AND action='stop' AND ended_at=0)
-		OR EXISTS(SELECT 1 FROM scaler_holds WHERE phase<>'closed' AND id<>?)
+		OR EXISTS(SELECT 1 FROM scaler_holds h WHERE h.id<>? AND h.phase<>'closed' AND (h.phase='hold'
+			OR EXISTS(SELECT 1 FROM scaler_stops r WHERE r.hold_id=h.id AND r.state='possibly_sent')))
 		OR NOT EXISTS(SELECT 1 FROM jobs WHERE id=? AND status='queued' AND COALESCE(runner_id,0)=0
 			AND runner_name='' AND COALESCE(machine_id,'')='')`, c.Hold, a.Demand[0]).Scan(&blocked); err != nil {
 		return err
