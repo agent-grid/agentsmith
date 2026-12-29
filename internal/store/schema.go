@@ -846,4 +846,9 @@ CREATE TABLE alarms (
 CREATE UNIQUE INDEX alarms_open ON alarms(event, machine_id, occurrence) WHERE over_at = 0;
 CREATE INDEX alarms_over ON alarms(over_at);
 `,
+	// v47: which machine a dropped runner was on, '' when not known: from
+	// before this version, or two machines had the same one (§3.10, lost jobs).
+	`
+ALTER TABLE dropped_runners ADD COLUMN machine_id TEXT NOT NULL DEFAULT '';
+`,
 }
