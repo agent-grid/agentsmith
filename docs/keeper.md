@@ -30,7 +30,7 @@ The keeper only helps beside a dashboard that has the MCP tool `scaler_holds` an
 **Two rules while you change something.** They count in every step below, also while you wait for the check to fit.
 
 - **No shutdown time runs out.** Azure doesn't wait, and a machine that is off now can be started a minute before its time and get a job. So look at the clock for every machine you are working on, on or off. When one has less than 30 minutes left, set its time in Azure by hand to about `lead_s` from now (in UTC), and look a minute later which time is there. You can do that at any moment, also while the keeper runs: if the two of you write at once, either time can stand, and both are far away.
-- **Only the log proves that the keeper moves a time:** the line `shutdown time moved` with the `machine_id`, from after the last time that you or another program set it. The check and the outside alarm say that a time was read and is far enough away, and the dashboard says that it changed; neither knows who did it. The line comes when the time is over 5 minutes nearer than `lead_s`, so normally within 20 minutes.
+- **Only the log proves that the keeper moves a time:** the line `shutdown time moved` with the `machine_id`, from after the last time that you or another program set it. The check only says that Azure has a usable time, not how far away it is. The outside alarm says that a time was read and is far enough away, and the dashboard says that it changed. None of them knows who did it. The line comes when the time is over 5 minutes nearer than `lead_s`, so normally within 20 minutes.
 
 ## 1. The account
 
@@ -147,6 +147,8 @@ Leave the machine's schedule in Azure on as long as the dashboard has the machin
 
 ### Putting it back
 
+**Not for now either,** for the same reason as section 5: the keeper would have to move the time, and Azure refuses that.
+
 First the keeper takes over its shutdown time, then the dashboard gets it back. The two rules of "Before you begin" count in each step.
 
 1. Stop whatever moved its shutdown time on meanwhile. Then set that time in Azure to half an hour less than `lead_s` from now, or a little earlier, but never to less than an hour from now. The keeper leaves a later one alone, and you could not see whether it works.
@@ -176,7 +178,7 @@ One line when something begins, one when it is over.
 | `cloud_not_read` | the same, but Azure can't be read | look at the Azure sign-in |
 | `held_enough`, `hold_old` | a hold waits for its turn, or came too late | nothing. If `held_enough` comes again and again, set the same `max_held` here and in the dashboard's scaler settings |
 | `shutdown_unfit` | a VM has no daily shutdown in UTC, or it is off, or something else in its schedule doesn't fit: its target, its task, its time or a second recurrence | see what Azure has now; a save that is still under way settles by itself. Otherwise set it right there, in one edit: daily, UTC, on, at a time some hours ahead. The next try comes within minutes. The keeper may go on running, because it never writes one that doesn't fit |
-| `shutdown_failed`, `write_failed` | a change was not confirmed; it is tried again | look when it stays. If the log says `shutdown time not confirmed` with `Azure answered HTTP 403`, Azure refuses the write: see "What it may do" |
+| `shutdown_failed`, `write_failed` | a change was not confirmed; it is tried again | look when it stays. If the log says `shutdown time not confirmed` with `Azure answered HTTP 403`, Azure refused the write or the look right after it. See in Azure which time is there. If it is still the old one, it was the write: see "What it may do" |
 | `list_refused` | the list can't be used, nothing is changed | `agentsmith keeper check` says why |
 | `restart_needed` | the switch, the organization, a sign-in or an address changed | install the service again |
 | `alarm_failed` | the outside alarm did not take the request; over when it took one | look at its address |
