@@ -29,7 +29,7 @@ console.log("not read: " + tile(costTile(null)));
 const there = structuredClone(c);
 Object.assign(there, { day_starts: "00:00 CET (UTC+1)", month_start: "2026-05-01T00:00:00+01:00", since: "2026-05-04T00:00:00+01:00" });
 const said = text(costTile(there));
-console.log("zone: " + ["Days start at 00:00 CET (UTC+1), the server's time.", "counts from 4 May", "starts again with the day", "UTC."].map(x => said.includes(x)));
+console.log("zone: " + ["Today began at 00:00 CET (UTC+1), the server's time.", "counts from 4 May", "starts again with the day", "UTC."].map(x => said.includes(x)));
 const none = costs({ vm_prices: [], vm_limit: { usd_per_day: 100 }, scaler: { machines: [] } }, fleet, now);
 console.log("no prices: " + costTile(none) + " " + costPanels(none).length);
 for (const p of costPanels(c)) {

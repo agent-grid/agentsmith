@@ -13,7 +13,7 @@ export const usd = v => `${v < 0 ? '-' : ''}$${fmtNum(Math.abs(v), Math.abs(v) >
 // An hourly price keeps its third digit.
 const rate = v => `$${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 3 })}`;
 const money = v => (isNum(v) ? mono(usd(v)) : kit.dash());
-const estimate = c => `An estimate at the prices in Settings, not a bill. Days start at ${c.day_starts}, the server's time.`;
+const estimate = c => `An estimate at the prices in Settings, not a bill. Today began at ${c.day_starts}, the server's time.`;
 const PRICES_HREF = '#/settings?costs=1';
 const sum = (list, f) => list.reduce((a, x) => a + (f(x) || 0), 0);
 

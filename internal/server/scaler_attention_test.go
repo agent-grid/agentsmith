@@ -11,7 +11,6 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/mcp"
-	"github.com/agent-grid/agentsmith/internal/vmcost"
 )
 
 // alerts is what needs a person, as "code 1" with the machine's number. The
@@ -110,13 +109,14 @@ func TestScalerAlerts(t *testing.T) {
 
 func TestScalerLastOnBudget(t *testing.T) {
 	l := newLiveFixture(t)
+	l.e.srv.Zone = halfPast
 	// Leave 30 seconds before midnight after twelve passes of 61 seconds each.
 	// The jump there is always over a day: the App token of the start is then
 	// due, whatever the time of day. After a jump of under 55 minutes it was not
 	// yet, and expired during the passes, which no token loop runs beside here.
 	now := l.e.now().UTC()
 	until := 12*61*time.Second + 30*time.Second
-	midnight := now.Add(until).Truncate(24 * time.Hour).Add(48 * time.Hour)
+	midnight := dayAfter(now)
 	l.e.advance(midnight.Sub(now) - until)
 	l.e.srv.renewAppToken(t.Context())
 	l.hub(func() { l.labels[1] = []string{"self-hosted", "linux", "size-m", "keep-off"} })
@@ -139,7 +139,7 @@ func TestScalerLastOnBudget(t *testing.T) {
 		if a.Severity != mcp.SeverityWarning || a.Machine != "build-1" || a.Requires != requires || a.USDPerHour == nil || *a.USDPerHour != 0.125 {
 			t.Errorf("alert %+v", a)
 		}
-		for _, part := range []string{requires, "0.125 USD per hour", "daily limit", "another machine", "00:00 UTC"} {
+		for _, part := range []string{requires, "0.125 USD per hour", "daily limit", "another machine", "reset at 00:30 UTC+5:30"} {
 			if !strings.Contains(a.Text, part) {
 				t.Errorf("missing %q in %q", part, a.Text)
 			}
@@ -355,13 +355,16 @@ func TestScalerStartAfterMidnight(t *testing.T) {
 			t.Parallel()
 			l := newLiveFixture(t)
 			if name == "another time zone" {
-				l.e.srv.Zone = time.FixedZone("", 5*3600+1800)
+				l.e.srv.Zone = halfPast
 			}
 			// Leave 30 seconds before midnight after six passes of 61 seconds each.
 			// The jump is over a day, as in TestScalerLastOnBudget.
 			now := l.e.now().UTC()
 			until := 6*61*time.Second + 30*time.Second
-			midnight := vmcost.NextDay(now.Add(until+24*time.Hour), l.e.srv.Zone)
+			midnight := now.Truncate(24 * time.Hour).Add(72 * time.Hour)
+			if name == "another time zone" {
+				midnight = dayAfter(now)
+			}
 			l.e.advance(midnight.Sub(now) - until)
 			l.e.srv.renewAppToken(t.Context())
 			l.live(false, false)
@@ -390,12 +393,23 @@ func TestScalerStartAfterMidnight(t *testing.T) {
 	}
 }
 
-// beforeMidnight is a fixture whose clock is d before 00:00 UTC. The jump is
+// halfPast is a server's zone in which no day starts with the UTC day, nor at
+// midnight: at 19:00 UTC, 00:30 there.
+var halfPast = time.FixedZone("", 5*3600+1800)
+
+// dayAfter is the start of a day in halfPast, two or three days after now.
+func dayAfter(now time.Time) time.Time {
+	return now.Truncate(24 * time.Hour).Add((48 + 19) * time.Hour)
+}
+
+// beforeMidnight is a fixture whose clock is d before the next day in halfPast,
+// the server's zone. The jump is
 // over a day, as in TestScalerLastOnBudget.
 func beforeMidnight(t *testing.T, d time.Duration) (l *liveFixture, midnight time.Time) {
 	l = newLiveFixture(t)
 	now := l.e.now().UTC()
-	midnight = now.Add(d).Truncate(24 * time.Hour).Add(48 * time.Hour)
+	l.e.srv.Zone = halfPast
+	midnight = dayAfter(now)
 	l.e.advance(midnight.Sub(now) - d)
 	l.e.srv.renewAppToken(t.Context())
 	return l, midnight

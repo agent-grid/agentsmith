@@ -75,7 +75,16 @@ func TestStartChargeDay(t *testing.T) {
 	e.exec("INSERT INTO machine_power VALUES (?, ?, 'on'), (?, ?, 'off')", id, midnight-1800, id, midnight+900)
 	e.roll()
 	e.charge(midnight+3600, 0)
-	later := midnight + 3*86400
+	// A day after 25 hours still finds the one before it, whole.
+	next := midnight + 49*3600
+	e.closedStart(id, next, next+600)
+	e.exec("INSERT INTO machine_power VALUES (?, ?, 'on'), (?, ?, 'off')", id, next, id, next+600)
+	e.roll()
+	var kept vmcost.Spans
+	if _, err := e.GetState(t.Context(), "scaler_start_spans/"+id, &kept); err != nil || len(kept) != 2 || kept[0].End != midnight+900 {
+		t.Fatalf("the day before is gone: %v, %v", kept, err)
+	}
+	later := midnight + 5*86400
 	e.closedStart(id, later, later+900)
 	e.exec("INSERT INTO machine_power VALUES (?, ?, 'on'), (?, ?, 'off')", id, later, id, later+900)
 	e.roll()
