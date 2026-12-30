@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"slices"
@@ -22,6 +23,7 @@ const enrolledStart = `kind='auto' AND stage<>'' AND refused='' AND action='star
 // and proof of deallocation on that same start. This also covers a VM
 // confirmed running that went off before its first guest report. Ordinary
 // successful starts have no off_at here. Open requests keep their own bound.
+// Time a disconnected machine may have been on, in no record, counts with them.
 func closedStartSeconds(ctx context.Context, tx *sql.Tx, on []MachineOn, ids []string, from, now int64) (map[string]int64, error) {
 	// A clock correction can move ended_at back for the failure pause.
 	// Only the dated power observation bounds the charge.
@@ -35,9 +37,17 @@ func closedStartSeconds(ctx context.Context, tx *sql.Tx, on []MachineOn, ids []s
 	// The unrolled tail has exact dates. Exclude it before combining
 	// intervals, so it cannot be charged again.
 	until := make(map[string]int64)
+	type span struct {
+		id string
+		vmcost.Span
+	}
+	var possible []span
 	for _, m := range on {
 		if slices.Contains(ids, m.ID) {
 			until[m.ID] = now - m.tailS
+			if m.lost.End > max(m.lost.Start, from) {
+				possible = append(possible, span{m.ID, m.lost})
+			}
 		}
 	}
 	byHour := make(map[string]map[int64]startHour)
@@ -45,11 +55,23 @@ func closedStartSeconds(ctx context.Context, tx *sql.Tx, on []MachineOn, ids []s
 	var through int64
 	var counted vmcost.Spans
 	for rows.Next() {
-		var id string
-		var a, b int64
-		if err := rows.Scan(&id, &a, &b); err != nil {
+		var p span
+		if err := rows.Scan(&p.id, &p.Start, &p.End); err != nil {
 			return nil, err
 		}
+		possible = append(possible, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	slices.SortFunc(possible, func(a, b span) int {
+		return cmp.Or(cmp.Compare(a.id, b.id), cmp.Compare(a.Start, b.Start))
+	})
+	for _, p := range possible {
+		id, a, b := p.id, p.Start, p.End
 		if id != previous {
 			previous, through = id, from
 			counted = nil
@@ -84,12 +106,6 @@ func closedStartSeconds(ctx context.Context, tx *sql.Tx, on []MachineOn, ids []s
 			byHour[id][h] = part
 			a = end
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
 	}
 	out := make(map[string]int64)
 	for id, hours := range byHour {

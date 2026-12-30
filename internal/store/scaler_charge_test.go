@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"testing"
 	"time"
@@ -121,11 +122,71 @@ func TestStartChargeGone(t *testing.T) {
 		}
 		return got
 	}
-	if got := read("m_build-1", "m_none"); got.USD != 1.75 || got.NoPrice != nil {
+	if got := read("m_build-1", "m_none"); got.USD != 1.5 || got.GoneUSD != 0.25 || got.NoPrice != nil {
 		t.Errorf("half an hour, a start of 15 minutes and the other machine's hour: %+v", got)
 	}
-	if got := read("m_mac-1"); got.USD != 1 || !slices.Equal(got.NoPrice, []string{"m_mac-1"}) {
+	if got := read("m_mac-1"); got.USD != 1 || got.GoneUSD != 0 || !slices.Equal(got.NoPrice, []string{"m_mac-1"}) {
 		t.Errorf("a start without a price: %+v", got)
+	}
+}
+
+// Time that was in no record yet when a machine was disconnected counts until
+// then, by the rules for a connected one, and never as measured.
+func TestStartChargeGoneUnrecorded(t *testing.T) {
+	const id = "m_build-1"
+	price := 1.0
+	for name, tc := range map[string]struct {
+		set  func(e hoursEnv)
+		want int64
+	}{
+		"started, never reported": {func(e hoursEnv) {
+			e.exec("INSERT INTO machine_power VALUES (?, ?, 'on')", id, costH0+1800)
+		}, 5400},
+		"with a closed start in the same time": {func(e hoursEnv) {
+			e.exec("INSERT INTO machine_power VALUES (?, ?, 'on')", id, costH0+1800)
+			e.closedStart(id, costH0+900, costH0+2700)
+		}, 6300},
+		"started, then stopped": {func(e hoursEnv) {
+			e.exec("INSERT INTO machine_power VALUES (?, ?, 'on'), (?, ?, 'off')", id, costH0+1800, id, costH0+2700)
+		}, 0},
+		"started by us, silent": {func(e hoursEnv) {
+			e.exec("INSERT INTO machine_power VALUES (?, ?, 'on')", id, costH0)
+			e.exec("INSERT INTO machine_hours VALUES (?, ?, 1800, 0)", id, costH0)
+			e.exec("INSERT INTO machine_tracks VALUES (?, ?, ?)", id, costH0+1800, vmcost.Idle)
+		}, 5400},
+		"silent, then started again": {func(e hoursEnv) {
+			e.exec("INSERT INTO machine_hours VALUES (?, ?, 1800, 0)", id, costH0)
+			e.exec("INSERT INTO machine_tracks VALUES (?, ?, ?)", id, costH0+1800, vmcost.On)
+			e.exec("INSERT INTO machine_power VALUES (?, ?, 'on')", id, costH0+3600)
+		}, 5400},
+		"stopped": {func(e hoursEnv) {
+			e.exec("INSERT INTO machine_tracks VALUES (?, ?, ?)", id, costH0+1800, vmcost.Off)
+		}, 0},
+		"reporting": {func(e hoursEnv) {
+			e.exec("INSERT INTO machine_tracks VALUES (?, ?, ?)", id, costH0+7140, vmcost.On)
+		}, 60},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newHoursEnv(t, "build-1")
+			if err := e.PutSetting(t.Context(), SettingVMPrices, []api.VMPrice{{Names: []string{"build-*"}, ComputeUSDPerHour: &price}}); err != nil {
+				t.Fatal(err)
+			}
+			tc.set(e)
+			if err := e.RevokeMachine(t.Context(), id, Time(costH0+7200)); err != nil {
+				t.Fatal(err)
+			}
+			for _, later := range []int64{7200, 9000, 10800} { // it does not grow
+				now := Time(costH0 + later)
+				got, err := e.VMComputeToday(t.Context(), vmcost.DayStart(now, time.UTC), now, nil, []string{id})
+				if err != nil || got.NotRecorded != nil || len(got.StartSeconds) != 0 || math.Abs(got.GoneUSD*3600-float64(tc.want)) > 1e-6 {
+					t.Errorf("after %d s: %+v (%v), want %d s", later, got, err, tc.want)
+				}
+			}
+			next := vmcost.DayStart(Time(costH0), time.UTC).Add(24 * time.Hour)
+			if got, err := e.VMComputeToday(t.Context(), next, next.Add(time.Hour), nil, []string{id}); err != nil || got.USD != 0 || got.GoneUSD != 0 {
+				t.Errorf("the next day: %+v (%v)", got, err)
+			}
+		})
 	}
 }
 

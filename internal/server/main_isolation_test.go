@@ -9,7 +9,6 @@ import (
 	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
-// No test reads or writes the agent state of the machine it runs on (#127).
 // testZone is UTC, but not time.UTC, to tell a server that uses the computer's
 // zone from one that uses UTC.
 var testZone = time.FixedZone("UTC", 0)
@@ -20,6 +19,7 @@ func TestServerUsesTheComputersZone(t *testing.T) {
 	}
 }
 
+// No test reads or writes the agent state of the machine it runs on (#127).
 // Costs count in the server's time zone: UTC here, wherever the tests run.
 func TestMain(m *testing.M) {
 	time.Local = testZone

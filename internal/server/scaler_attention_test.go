@@ -432,6 +432,35 @@ func TestScalerLimitAfterDisconnect(t *testing.T) {
 	l.wantSent("start 2")
 }
 
+// The same for a machine whose start never reached the record: its agent did
+// not come up. The bound stays out of what the card calls spent.
+func TestScalerLimitAfterDisconnectUnreported(t *testing.T) {
+	l, midnight := beforeMidnight(t, 10*time.Minute)
+	l.live(false, false)
+	l.off(0)
+	l.off(1)
+	l.minute()
+	l.prices(0.1, 0.11)
+	l.limit(1.05)
+	l.live(true, true)
+	if err := l.e.st.RecordMachinePower(t.Context(), l.id[0], true, midnight.Add(-10*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	l.job("queued", "", time.Hour)
+	if err := l.e.st.RevokeMachine(t.Context(), l.id[0], l.e.now()); err != nil {
+		t.Fatal(err)
+	}
+	l.minute()
+	l.wantSent()
+	l.wantAlerts("limit_reached")
+	if got := l.read().USDToday; got != 0 {
+		t.Errorf("measured %v", got)
+	}
+	l.quiet(midnight.Sub(l.e.now()))
+	l.minute()
+	l.wantSent("start 2")
+}
+
 // halfPast is a server's zone in which no day starts with the UTC day, nor at
 // midnight: at 19:00 UTC, 00:30 there.
 var halfPast = time.FixedZone("", 5*3600+1800)
