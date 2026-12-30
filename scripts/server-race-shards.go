@@ -26,12 +26,14 @@ const laneProcesses = 2
 
 // What each lane's job does besides its server tests, in milliseconds, from
 // CI runs. All start with a setup of about 30 s. The first also has the Go
-// checks. The second has the release snapshot (about 45 s more), but few runs
-// need it, so it doesn't count. The fourth has the race tests of the packages that no other
-// job runs (about 110 s more; Go takes some of them from its cache), the sixth
-// the Windows build and vet (about 60 s more), and the eighth the race tests of
-// internal/store and internal/burst side by side (about 60 s more).
-var allowancesMS = []int{70_000, 30_000, 30_000, 140_000, 30_000, 90_000, 30_000, 90_000}
+// checks. The second checks out the full history (up to 30 s more). It also has
+// the release snapshot (30 to 93 s), but few runs need it, so it doesn't count:
+// the job must stay under 300 s with it. The fourth has the race tests of the
+// packages that no other job runs (about 110 s more; Go takes some of them from
+// its cache), the sixth the Windows build and vet (about 60 s more), and the
+// eighth the race tests of internal/store and internal/burst side by side
+// (about 60 s more).
+var allowancesMS = []int{70_000, 60_000, 30_000, 140_000, 30_000, 90_000, 30_000, 90_000}
 
 // What a test without a weight counts for. About 92% of the measured tests take
 // no longer.
