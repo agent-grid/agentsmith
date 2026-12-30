@@ -92,7 +92,11 @@ The first compares the list with GitHub, Azure and the dashboard, and names what
 - the preview ran for half an hour and reports nothing that stays, and what it would write is what you expect,
 - `lead_s` fits `guard_lead_s`, as said above.
 
+Neither command tries a write, so both look fine even though Azure refuses it.
+
 ## 5. Switch it on
+
+**Stop here for now.** With the rights of this page Azure refuses to move the shutdown times (see "What it may do"), so whatever moves them today must go on running. The steps below are for the day when there is another way.
 
 Automatic stops are still off at the dashboard, and the check says `Held now: none. Holds open for: none.` There must be only one program that moves the shutdown times, and only one that sets labels. The times reach hours ahead, so there is time for the change:
 
@@ -172,7 +176,7 @@ One line when something begins, one when it is over.
 | `cloud_not_read` | the same, but Azure can't be read | look at the Azure sign-in |
 | `held_enough`, `hold_old` | a hold waits for its turn, or came too late | nothing. If `held_enough` comes again and again, set the same `max_held` here and in the dashboard's scaler settings |
 | `shutdown_unfit` | a VM has no daily shutdown in UTC, or it is off, or something else in its schedule doesn't fit: its target, its task, its time or a second recurrence | see what Azure has now; a save that is still under way settles by itself. Otherwise set it right there, in one edit: daily, UTC, on, at a time some hours ahead. The next try comes within minutes. The keeper may go on running, because it never writes one that doesn't fit |
-| `shutdown_failed`, `write_failed` | a change was not confirmed; it is tried again | look when it stays. `shutdown_failed` stays when Azure refuses the write: see "What it may do" |
+| `shutdown_failed`, `write_failed` | a change was not confirmed; it is tried again | look when it stays. If the log says `shutdown time not confirmed` with `Azure answered HTTP 403`, Azure refuses the write: see "What it may do" |
 | `list_refused` | the list can't be used, nothing is changed | `agentsmith keeper check` says why |
 | `restart_needed` | the switch, the organization, a sign-in or an address changed | install the service again |
 | `alarm_failed` | the outside alarm did not take the request; over when it took one | look at its address |
