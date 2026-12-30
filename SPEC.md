@@ -3070,7 +3070,8 @@ Azure turns each listed machine off at a time of day (UTC). That is the guard fo
 - Pauses and ages count by the wall clock or the monotonic one, whichever went further: a host that slept looks at every machine that got due meanwhile.
 - A failure is reported until a later try went well, also while the server is silent.
 - Right before the write the list is read again and must be the same, and the server's answer and decision must still be recent. The write goes out once, with the token of the read before it.
-- **Rights:** `Microsoft.DevTestLab/schedules/read` and `write`, and `Microsoft.Compute/virtualMachines/read` and `instanceView/read`; no start, no deallocate. Microsoft does not say whether writing a schedule also needs a right on its VM. Test that with the new identity before `act`; if it does, decide anew instead of giving more.
+- **Rights:** `Microsoft.DevTestLab/schedules/read` and `write`, and `Microsoft.Compute/virtualMachines/read` and `instanceView/read`; no start, no deallocate. **They are not enough to write.** Azure also asks for `Microsoft.Compute/virtualMachines/write` on the schedule's VM and otherwise refuses with 403 (`LinkedAuthorizationFailed`), which is reported as `shutdown_failed`. The keeper does not get that right, because it could then change the VM itself. So `act` stays off until there is another way.
+- **Why the whole schedule is written:** a `PATCH` with only the time (API version 2016-05-15) was answered with 200 and changed nothing, even with full rights. An answer to a write therefore proves nothing; only the time read back counts.
 
 #### The outside alarm
 

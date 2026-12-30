@@ -4,7 +4,9 @@ When the dashboard stops an Azure VM that nobody needs, GitHub could give one of
 
 It is a program apart from the dashboard, with its own account and its own rights, so that nobody who gets into the dashboard can change runners. It decides nothing by itself: the dashboard says which machine is to be held. The exact rules are in SPEC.md §3.12.
 
-**It is off until you switch it on.** Every name and id on this page is a placeholder.
+**It is off until you switch it on, and today it can't move shutdown times with the rights below:** Azure refuses the write (see "What it may do"). So don't set `act` yet, and leave on whatever moves these times today.
+
+Every name and id on this page is a placeholder.
 
 ## What it may do
 
@@ -17,7 +19,7 @@ It is a program apart from the dashboard, with its own account and its own right
 
 Never give these rights to an identity that can start or stop machines, and never use one that something else uses.
 
-Azure's documentation doesn't say whether writing a shutdown schedule also needs a right on the VM. Try it on one test VM with only the rights above. If Azure refuses, stop there: don't give the keeper the right to write VMs.
+**These rights are not enough to move a shutdown time.** Azure also asks for `Microsoft.Compute/virtualMachines/write` on the VM that the schedule belongs to, and without it refuses the write with 403 (`LinkedAuthorizationFailed`). The log then says `shutdown_failed`, the time stays as it is and the outside alarm gets no request. Don't give the keeper that right: with it, it could change the VM itself. There is no way around it yet. A smaller write (`PATCH`) doesn't help: in our trial Azure answered 200 and the time stayed the same, even with full rights. So after any write, also one by hand, only the time you read back counts.
 
 ## Before you begin
 
@@ -170,7 +172,7 @@ One line when something begins, one when it is over.
 | `cloud_not_read` | the same, but Azure can't be read | look at the Azure sign-in |
 | `held_enough`, `hold_old` | a hold waits for its turn, or came too late | nothing. If `held_enough` comes again and again, set the same `max_held` here and in the dashboard's scaler settings |
 | `shutdown_unfit` | a VM has no daily shutdown in UTC, or it is off, or something else in its schedule doesn't fit: its target, its task, its time or a second recurrence | see what Azure has now; a save that is still under way settles by itself. Otherwise set it right there, in one edit: daily, UTC, on, at a time some hours ahead. The next try comes within minutes. The keeper may go on running, because it never writes one that doesn't fit |
-| `shutdown_failed`, `write_failed` | a change was not confirmed; it is tried again | look when it stays |
+| `shutdown_failed`, `write_failed` | a change was not confirmed; it is tried again | look when it stays. `shutdown_failed` stays when Azure refuses the write: see "What it may do" |
 | `list_refused` | the list can't be used, nothing is changed | `agentsmith keeper check` says why |
 | `restart_needed` | the switch, the organization, a sign-in or an address changed | install the service again |
 | `alarm_failed` | the outside alarm did not take the request; over when it took one | look at its address |
