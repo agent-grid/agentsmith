@@ -25,6 +25,11 @@ console.log("a run: " + text(costTile(c)).includes("$0.30 a CI run today"));
 const w = costWarning(c);
 console.log("warning: " + [w.what, w.meta, w.sig, costWarning(null), costWarning({})].join(" | "));
 console.log("not read: " + tile(costTile(null)));
+// The server's day, in its own words, whatever the browser's zone is.
+const there = structuredClone(c);
+Object.assign(there, { day_starts: "00:00 CET (UTC+1)", month_start: "2026-05-01T00:00:00+01:00", since: "2026-05-04T00:00:00+01:00" });
+const said = text(costTile(there));
+console.log("zone: " + ["Days start at 00:00 CET (UTC+1), the server's time.", "counts from 4 May", "starts again with the day", "UTC."].map(x => said.includes(x)));
 const none = costs({ vm_prices: [], vm_limit: { usd_per_day: 100 }, scaler: { machines: [] } }, fleet, now);
 console.log("no prices: " + costTile(none) + " " + costPanels(none).length);
 for (const p of costPanels(c)) {
@@ -45,6 +50,7 @@ reached: true
 a run: true
 warning: Daily cost limit reached | $25.00 of $25.00 today | limit:2026-05-10T00:00:00.000Z |  | 
 not read: – not available | Could not be read
+zone: true,true,true,false
 no prices: null 0
 panel:Cost by machine
   Machine | State | Per hour on | Hours on today | Idle today | Today | Month

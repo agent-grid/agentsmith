@@ -53,9 +53,10 @@ func saveStartSpans(ctx context.Context, tx *sql.Tx, id string, added vmcost.Spa
 	if err != nil {
 		return err
 	}
-	// Keep the preceding UTC day as well. The guest clock can be ahead
+	// Keep the preceding day as well, in any time zone and when the clocks
+	// change: a day has at most 25 hours. The guest clock can be ahead
 	// of the server and a decision may still be reading yesterday.
-	from := Unix(vmcost.DayStart(Time(end)).Add(-24 * time.Hour))
+	from := end - int64(2*25*time.Hour/time.Second)
 	var keep vmcost.Spans
 	for _, p := range spans {
 		keep.Add(max(p.Start, from), p.End)

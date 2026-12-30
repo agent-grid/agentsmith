@@ -147,7 +147,7 @@ func TestStartChargeRecheck(t *testing.T) {
 	l.e.advance(2 * time.Hour)
 	l.sync()
 	wantChargeLimit(t, l, l.e.srv, 0)
-	midnight := vmcost.DayStart(l.e.now()).Add(24 * time.Hour)
+	midnight := vmcost.DayStart(l.e.now(), time.UTC).Add(24 * time.Hour)
 	l.e.advance(midnight.Sub(l.e.now()))
 	l.sync()
 	after := chargeInput(t, l, l.e.srv)
@@ -175,7 +175,7 @@ func TestStartChargeDispatch(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			l := allocatedStart(t, false)
 			if tc.midnight {
-				next := vmcost.DayStart(l.e.now()).Add(24 * time.Hour)
+				next := vmcost.DayStart(l.e.now(), time.UTC).Add(24 * time.Hour)
 				l.e.advance(next.Sub(l.e.now()))
 				l.sync()
 			}

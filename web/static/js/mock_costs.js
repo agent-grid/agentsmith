@@ -27,7 +27,7 @@ export function costs({ vm_prices: prices = [], vm_limit: limit, scaler }, machi
       disk_usd: hours / 730 * disk(p), address_usd: hours / 730 * (p.address_usd_per_month || 0), owned_usd: hours / 730 * owned(p), unpriced: !known && onH > 0 ? 1 : 0 };
     return { ...t, total_usd: t.compute_usd + t.disk_usd + t.address_usd + t.owned_usd };
   };
-  const out = { as_of: new Date(now).toISOString(), since: new Date(since).toISOString(), day_start: new Date(day).toISOString(), month_start: new Date(month).toISOString(),
+  const out = { as_of: new Date(now).toISOString(), since: new Date(since).toISOString(), day_start: new Date(day).toISOString(), month_start: new Date(month).toISOString(), day_starts: '00:00 UTC',
     now: { compute_usd_per_hour: 0, fixed_usd_per_hour: 0, on: 0, off: 0, no_price: 0 }, today: { ...NONE }, month: { ...NONE }, machines: [], unattached: [], no_agent: [], runs_today: 0 };
   const add = (a, b) => { for (const k of Object.keys(NONE)) a[k] += b[k]; };
   const count = (p, today, all) => { add(out.today, today); add(out.month, all); out.now.fixed_usd_per_hour += (disk(p) + (p.address_usd_per_month || 0) + owned(p)) / 730; };

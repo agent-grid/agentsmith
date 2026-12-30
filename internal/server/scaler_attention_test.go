@@ -11,6 +11,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/mcp"
+	"github.com/agent-grid/agentsmith/internal/vmcost"
 )
 
 // alerts is what needs a person, as "code 1" with the machine's number. The
@@ -321,7 +322,8 @@ func TestScalerAlertsOfAStop(t *testing.T) {
 	l.wantAlerts()
 }
 
-// The daily limit counts from 00:00 UTC: a start that it refuses up to midnight
+// The daily limit counts from midnight in the server's time zone, with 30 minutes
+// in its offset from the first full UTC hour: a start that it refuses up to then
 // is made by the first decision after it, for what yesterday cost is not today's.
 func TestScalerStartAfterMidnight(t *testing.T) {
 	for name, c := range map[string]struct {
@@ -342,15 +344,24 @@ func TestScalerStartAfterMidnight(t *testing.T) {
 			l.az.power(1, vmRunning)
 			l.hub(func() { l.agent[1], l.runner[1].Busy = true, true })
 		}},
+		"another time zone": {1.05, func(l *liveFixture, midnight time.Time) {
+			for h := 1; h <= 10; h++ {
+				l.exec(`INSERT INTO machine_hours (machine_id, hour, on_s, idle_s) VALUES (?, ?, 3600, 0)`,
+					l.id[0], midnight.Add(-time.Duration(h)*time.Hour).Unix())
+			}
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			l := newLiveFixture(t)
+			if name == "another time zone" {
+				l.e.srv.Zone = time.FixedZone("", 5*3600+1800)
+			}
 			// Leave 30 seconds before midnight after six passes of 61 seconds each.
 			// The jump is over a day, as in TestScalerLastOnBudget.
 			now := l.e.now().UTC()
 			until := 6*61*time.Second + 30*time.Second
-			midnight := now.Add(until).Truncate(24 * time.Hour).Add(48 * time.Hour)
+			midnight := vmcost.NextDay(now.Add(until+24*time.Hour), l.e.srv.Zone)
 			l.e.advance(midnight.Sub(now) - until)
 			l.e.srv.renewAppToken(t.Context())
 			l.live(false, false)

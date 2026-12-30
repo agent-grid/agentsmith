@@ -66,6 +66,9 @@ type Server struct {
 	proof labelProof
 	Log   *slog.Logger
 	Now   func() time.Time // injectable clock for tests
+	// Zone is where days and months of costs begin and the daily limit starts
+	// again: the time zone of the computer this runs on (SPEC.md §3.9).
+	Zone *time.Location
 
 	mux *routeMux
 
@@ -101,7 +104,7 @@ func New(cfg Config, st *store.Store, log *slog.Logger) (*Server, error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	s := &Server{Cfg: cfg, Store: st, Log: log, Now: time.Now, mux: newRouteMux(), started: time.Now(), joinLimit: newJoinLimiter(), tokens: newTokenSource(cfg)}
+	s := &Server{Cfg: cfg, Store: st, Log: log, Now: time.Now, Zone: time.Local, mux: newRouteMux(), started: time.Now(), joinLimit: newJoinLimiter(), tokens: newTokenSource(cfg)}
 	if st != nil {
 		st.Clock = func() time.Time { return s.Now() }
 		st.GitHubUsable = s.githubUsable

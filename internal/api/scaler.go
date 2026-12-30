@@ -79,7 +79,7 @@ type ScalerStatus struct {
 	QueueAgeS   *int64     `json:"queue_age_s,omitempty"`
 	On          int        `json:"on"` // machines on, or not known to be off, and those being started
 	MaxOn       int        `json:"max_on"`
-	// USDToday is the compute of the machines since 00:00 UTC, an estimate, and
+	// USDToday is the compute of the machines since the server's day began, an estimate, and
 	// USDLimit the limit for it; 0: not set. NoPrice were on today without a
 	// price and are not in it. Of NotRecorded hours are missing: it may be too low.
 	USDToday float64 `json:"usd_today"`
@@ -122,7 +122,7 @@ type ScalerAlert struct {
 	Repo       string     `json:"repo,omitempty"`         // job_not_taken
 	Requires   string     `json:"requires,omitempty"`     // last_on_budget or hands_off_wait: repo and labels
 	USDPerHour *float64   `json:"usd_per_hour,omitempty"` // last_on_budget: the machine kept on
-	DayStart   *time.Time `json:"day_start,omitempty"`    // last_on_budget: start of the UTC budget day
+	DayStart   *time.Time `json:"day_start,omitempty"`    // last_on_budget: where the budget day began
 	// The guard_ alerts: every machine that one names, also a single one. In
 	// guard_ends those that are on come first.
 	Machines []ScalerAlertMachine `json:"machines,omitempty"`

@@ -4,7 +4,6 @@ package vmcost
 
 import (
 	"strings"
-	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
 )
@@ -100,20 +99,11 @@ func glob(pattern, s string) bool {
 
 // Spend is what a set of machines cost in compute today.
 type Spend struct {
-	USD float64 // since 00:00 UTC, the running hour included
+	USD float64 // since the day began, the running hour included
 	// NoPrice are the ids of machines that were on today and have no compute
 	// price: they are not in USD.
 	NoPrice []string
 	// NotRecorded are ids that don't exist, or whose hours are missing or not
 	// up to date: USD may be too low.
 	NotRecorded []string
-}
-
-// DayStart is 00:00 UTC of now's day.
-func DayStart(now time.Time) time.Time { return now.UTC().Truncate(24 * time.Hour) }
-
-// MonthStart is 00:00 UTC on the first of now's month.
-func MonthStart(now time.Time) time.Time {
-	y, m, _ := now.UTC().Date()
-	return time.Date(y, m, 1, 0, 0, 0, 0, time.UTC)
 }

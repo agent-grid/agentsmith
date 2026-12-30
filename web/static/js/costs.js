@@ -13,14 +13,16 @@ export const usd = v => `${v < 0 ? '-' : ''}$${fmtNum(Math.abs(v), Math.abs(v) >
 // An hourly price keeps its third digit.
 const rate = v => `$${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 3 })}`;
 const money = v => (isNum(v) ? mono(usd(v)) : kit.dash());
-const ESTIMATE = 'An estimate at the prices in Settings, not a bill. Days are UTC.';
+const estimate = c => `An estimate at the prices in Settings, not a bill. Days start at ${c.day_starts}, the server's time.`;
 const PRICES_HREF = '#/settings?costs=1';
 const sum = (list, f) => list.reduce((a, x) => a + (f(x) || 0), 0);
 
 // Whether any price applies: without one there is nothing to show.
 export const priced = c => !!c && (c.machines.some(m => m.price) || c.unattached.length > 0);
+// The server writes since in its own time zone, so its first ten characters are
+// the day there.
 const sinceWords = c => (c.since && Date.parse(c.since) > Date.parse(c.month_start)
-  ? `This month counts from ${new Date(c.since).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' })}, when the hours start.` : null);
+  ? `This month counts from ${new Date(`${c.since.slice(0, 10)}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' })}, when the hours start.` : null);
 
 // The Overview's card, or null. c: VMCosts, or null when it could not be read.
 // tag: says that the figures are fleet-wide.
@@ -36,14 +38,14 @@ export function costTile(c, { tag = null } = {}) {
       l ? line(mono(usd(l.usd)), ' of ', mono(usd(l.usd_per_day)), ' limit') : null,
       c.runs_today ? line(mono(usd(c.today.total_usd / c.runs_today)), ' a CI run today') : null,
       c.today.unpriced ? h('div', { class: 'stat-line warn' }, icon('warn'), h('span', null, mono(fmtNum(c.today.unpriced)), ' without a price')) : null],
-    info: [ESTIMATE, facts([
+    info: [estimate(c), facts([
       row('compute', `Machines on (${fmtNum(n.on)})`, mono(`${usd(n.compute_usd_per_hour)}/h`)),
       row('fixed', 'Disks, addresses, owned hardware', mono(`${usd(n.fixed_usd_per_hour)}/h`)),
       c.runs_today ? row('runs', 'CI runs today', mono(fmtNum(c.runs_today))) : null,
       l ? row('limit', 'Machines under the limit', mono(fmtNum(l.machines))) : null,
       l && l.no_price ? row('limit-price', 'of them, without a price', l.no_price.join(', ')) : null,
       l && l.not_recorded ? row('limit-hours', 'of them, hours not up to date', l.not_recorded.join(', ')) : null,
-    ]), 'Idle: on, with no job running. The limit counts compute only.', sinceWords(c)].filter(Boolean),
+    ]), 'Idle: on, with no job running.', l ? 'The limit counts compute only, and starts again with the day. It holds back only what AgentSmith itself would start.' : null, sinceWords(c)].filter(Boolean),
   });
 }
 
@@ -57,7 +59,7 @@ function machinesPanel(c, tag) {
   const total = { name: 'All', all: true, today: c.today, month: c.month };
   const rows = [total, ...[...c.machines].sort((a, b) => b.month.total_usd - a.month.total_usd)];
   const of = (m, k) => (!m.all && !m.price ? kit.dash() : money(m[k].total_usd));
-  return panel('Cost by machine', [ESTIMATE,
+  return panel('Cost by machine', [estimate(c),
     'Machine: compute while it is on. Total adds its disks, address and purchase price, on or off. All also has the disks attached to nothing.',
     'Off means its agent is silent. A machine shut down but not released at its cloud still bills.', sinceWords(c),
     c.no_agent.length ? `Not counted, no agent: ${c.no_agent.map(x => x.name).join(', ')}.` : null],
@@ -97,7 +99,7 @@ function storagePanel(c, tag) {
 }
 
 // The Overview's warning when the daily limit is reached, or null. A dismissal
-// ends with the UTC day.
+// ends with the server's day.
 export function costWarning(c) {
   const l = c && c.limit;
   if (!l || !l.reached) return null;
@@ -235,6 +237,6 @@ export function costCard(ctx, store, bill) {
   return h('section', { class: 'panel', id: 'costs' }, h('div', { class: 'panel-head' }, h('h2', null, 'Machine costs'), kit.infoTip([
     'Used for every cost on Overview and Capacity. Take the prices from your cloud\'s price list.',
     'Machines: names as shown on Machines, separated by commas. * is any text. An exact name beats a pattern.',
-    'The limit counts today\'s compute of the machines listed for automatic start and stop. It stops nothing.',
+    'The limit counts today\'s compute, in the server\'s time zone, of the machines listed for automatic start and stop. It stops nothing.',
   ], { label: 'About machine costs', key: 'settings:costs' })), body);
 }

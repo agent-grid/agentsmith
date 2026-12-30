@@ -810,7 +810,7 @@ var AttentionSchema = Obj(map[string]Schema{
 			"burst_blocked": Arr(Str(""), "burst_unreachable and burst_blind: codes as in burst_status's blocked."),
 			"burst_trouble": Enum("burst_cleanup: what fails. sweep: the look for leftover disks and network parts; part_delete: one of those.", "vm_delete", "vm_list", "runner_delete", "runner_list", "sweep", "part_delete"),
 			"scaler_code":   Enum("scaler: what is wrong.", "job_lost", "job_not_taken", "no_effect", "listeners_short", "vm_gone", "start_slow", "stop_slow", "stop_late", "stop_check_slow", "stop_unproven", "labels_not_back", "hold_not_set", "limit_reached", "last_on_budget", "azure_sign_in", "certificate", "cant_read", "power_unknown", "jobs_stale", "queue_not_read", "runners_stale", "starts_held", "hands_off", "hands_off_new", "hands_off_wait", "start_unresolved", "guard_ends", "guard_silent", "guard_unread", "guard_missing"),
-			"cost_usd":      Num("cost_limit: estimated compute cost today (UTC) of the machines under the limit, in US$."),
+			"cost_usd":      Num("cost_limit: estimated compute cost of the machines under the limit since the server's day began, in US$."),
 			"limit_usd":     Num("cost_limit: the daily limit in US$."),
 			"list_age_s":    Int("burst_unreachable: how old the list of the cloud is that counted the VMs."),
 			"cause":         Enum("Waiting item: why its jobs wait. labels_unknown: the jobs name no labels; runner_labels_unknown: no runner is known to match and the labels of some are not known.", WaitCauses...),

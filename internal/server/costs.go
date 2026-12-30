@@ -42,6 +42,11 @@ func (s *Server) rollMachineHours(ctx context.Context) {
 	}
 }
 
+// limitResets is when the daily limit starts again after t, for a text.
+func (s *Server) limitResets(t time.Time) string {
+	return vmcost.Clock(vmcost.NextDay(t, s.Zone), s.Zone)
+}
+
 // handleCosts: GET /api/ui/costs (SPEC.md §3.9).
 func (s *Server) handleCosts(w http.ResponseWriter, r *http.Request) {
 	out, err := s.costs(r.Context(), s.Now().UTC().Truncate(time.Second))
@@ -69,7 +74,7 @@ func (s *Server) costs(ctx context.Context, now time.Time) (*api.VMCosts, error)
 	if err != nil {
 		return nil, err
 	}
-	day, month := vmcost.DayStart(now), vmcost.MonthStart(now)
+	day, month := vmcost.DayStart(now, s.Zone), vmcost.MonthStart(now, s.Zone)
 	today, err := s.Store.MachinesOn(ctx, day, now)
 	if err != nil {
 		return nil, err
@@ -78,11 +83,11 @@ func (s *Server) costs(ctx context.Context, now time.Time) (*api.VMCosts, error)
 	if err != nil {
 		return nil, err
 	}
-	out := &api.VMCosts{AsOf: now, DayStart: day, MonthStart: month, Machines: []api.VMCostMachine{}, Unattached: []api.VMCostRow{}, NoAgent: []api.VMCostRow{}}
+	out := &api.VMCosts{AsOf: now, DayStart: day.In(s.Zone), MonthStart: month.In(s.Zone), DayStarts: vmcost.Clock(day, s.Zone), Machines: []api.VMCostMachine{}, Unattached: []api.VMCostRow{}, NoAgent: []api.VMCostRow{}}
 	if since.IsZero() {
 		since = now
 	} else {
-		at := since.UTC()
+		at := since.In(s.Zone)
 		out.Since = &at
 	}
 	byID := map[string]store.MachineOn{}
@@ -194,7 +199,7 @@ func (s *Server) attentionCost(ctx context.Context, now time.Time, add func(mcp.
 	if err != nil {
 		return nil, err
 	}
-	day := vmcost.DayStart(now)
+	day := vmcost.DayStart(now, s.Zone)
 	today, err := s.Store.MachinesOn(ctx, day, now)
 	if err != nil {
 		return nil, err
@@ -202,7 +207,7 @@ func (s *Server) attentionCost(ctx context.Context, now time.Time, add func(mcp.
 	used, spend := limitUsed(limit, covered.Machines, today, prices)
 	if used != nil && used.Reached {
 		add(mcp.AttentionItem{ID: mcp.KindCostLimit, Kind: mcp.KindCostLimit, Severity: mcp.SeverityWarning,
-			Summary:  fmt.Sprintf("The machines under the daily cost limit cost an estimated $%.2f in compute today (UTC); the limit is $%.2f. Nothing is stopped by it.", used.USD, used.USDPerDay),
+			Summary:  fmt.Sprintf("The machines under the daily cost limit cost an estimated $%.2f in compute since %s; the limit is $%.2f. Nothing is stopped by it.", used.USD, vmcost.Clock(day, s.Zone), used.USDPerDay),
 			Evidence: mcp.Evidence{CostUSD: &used.USD, LimitUSD: &used.USDPerDay, RunnersAffected: used.Machines},
 			Next:     mcp.Next{Tool: "list_machines", Args: map[string]string{}}})
 	}

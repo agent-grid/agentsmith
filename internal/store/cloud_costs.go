@@ -104,7 +104,7 @@ func (s *Store) MachineDays(ctx context.Context, from, to time.Time) ([]MachineD
 	rows, err := s.DB.QueryContext(ctx, `WITH RECURSIVE days(at) AS (SELECT ?1 WHERE ?1 < ?2 UNION ALL SELECT at + 86400 FROM days WHERE at + 86400 < ?2)
 		SELECT d.at, m.id, m.display_name, m.created_at, COALESCE(m.revoked_at, 0), COALESCE(SUM(h.on_s), 0), COALESCE(SUM(h.idle_s), 0)
 		FROM days d CROSS JOIN machines m LEFT JOIN machine_hours h ON h.machine_id = m.id AND h.hour >= d.at AND h.hour < d.at + 86400
-		GROUP BY d.at, m.id ORDER BY d.at, m.id`, Unix(vmcost.DayStart(from)), Unix(to))
+		GROUP BY d.at, m.id ORDER BY d.at, m.id`, Unix(vmcost.DayStart(from, time.UTC)), Unix(to))
 	if err != nil {
 		return nil, err
 	}
