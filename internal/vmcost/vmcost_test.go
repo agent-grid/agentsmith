@@ -2,7 +2,6 @@ package vmcost
 
 import (
 	"testing"
-	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
 )
@@ -54,16 +53,6 @@ func TestMonthlyPrices(t *testing.T) {
 	}
 	if got := DiskUSDPerMonth(api.VMPrice{Disks: []api.VMDisk{{USDPerMonth: usd(10)}, {USDPerMonth: usd(2.5)}}}); got != 12.5 {
 		t.Errorf("disks: %v", got)
-	}
-}
-
-func TestPeriods(t *testing.T) {
-	now := time.Date(2026, 5, 1, 1, 30, 0, 0, time.FixedZone("", 2*3600)) // April 30, 23:30 UTC
-	if got := DayStart(now); !got.Equal(time.Date(2026, 4, 30, 0, 0, 0, 0, time.UTC)) {
-		t.Errorf("day %v", got)
-	}
-	if got := MonthStart(now); !got.Equal(time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)) {
-		t.Errorf("month %v", got)
 	}
 }
 

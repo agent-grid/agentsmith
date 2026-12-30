@@ -223,7 +223,7 @@ func TestDecide(t *testing.T) {
 		{name: "over the limit stops nothing", spend: Spend{USD: 500}, demand: []Demand{old}, machines: []Machine{off("b1", 1), busy("b2", 1), idle("b3", 1, long)}, want: []string{"no start max_usd"}},
 		{name: "not recorded, but the bound fits", spend: Spend{USD: 80, NotRecorded: []string{"b2"}}, demand: []Demand{old}, machines: []Machine{off("b1", 1), busy("b2", 1)}, want: []string{"start b1"}},
 		{name: "not recorded counts as on since midnight", spend: Spend{USD: 87, NotRecorded: []string{"b2"}}, demand: []Demand{old}, machines: []Machine{off("b1", 1), busy("b2", 1)}, want: []string{"no start max_usd"}},
-		{name: "the same right after midnight UTC", now: time.Date(2026, 3, 10, 23, 5, 0, 0, time.FixedZone("", -3600)), spend: Spend{USD: 87, NotRecorded: []string{"b2"}},
+		{name: "the same right after midnight", now: time.Date(2026, 3, 10, 23, 5, 0, 0, time.FixedZone("", -3600)), spend: Spend{USD: 87, NotRecorded: []string{"b2"}},
 			demand: []Demand{old}, machines: []Machine{off("b1", 1), busy("b2", 1)}, want: []string{"start b1"}},
 		{name: "no price and on today", spend: Spend{NoPrice: []string{"b3", "b2"}}, demand: []Demand{old}, machines: []Machine{off("b1", 1)}, want: []string{"no start spend_unknown b2, b3"}},
 		{name: "not recorded and no price", spend: Spend{NotRecorded: []string{"b2"}}, demand: []Demand{old}, machines: []Machine{off("b1", 1), with(off("b2", 1), func(m *Machine) { m.USDPerHour = nil })}, want: []string{"no start spend_unknown b2"}},
@@ -294,6 +294,9 @@ func TestDecide(t *testing.T) {
 			}
 			if !c.now.IsZero() {
 				in.Now = c.now
+			}
+			if in.Spend.Since.IsZero() {
+				in.Spend.Since = in.Now.UTC().Truncate(24 * time.Hour)
 			}
 			d := Decide(in)
 			got, ended := did(d), ""

@@ -36,17 +36,21 @@ type VMLimit struct {
 }
 
 // VMCosts is GET /api/ui/costs: estimates at the prices in Settings, not a
-// bill. Days and months are UTC.
+// bill. Days and months are those of the server's time zone, in which Since,
+// DayStart and MonthStart are written.
 type VMCosts struct {
 	AsOf time.Time `json:"as_of"`
 	// Since is where the recorded hours begin; absent before the first.
-	Since      *time.Time      `json:"since,omitempty"`
-	DayStart   time.Time       `json:"day_start"`
-	MonthStart time.Time       `json:"month_start"`
-	Now        VMCostNow       `json:"now"`
-	Today      VMCostTotals    `json:"today"`
-	Month      VMCostTotals    `json:"month"`
-	Machines   []VMCostMachine `json:"machines"` // by name
+	Since      *time.Time `json:"since,omitempty"`
+	DayStart   time.Time  `json:"day_start"`
+	MonthStart time.Time  `json:"month_start"`
+	// DayStarts is DayStart on the server's clock, with its zone, to be shown:
+	// "00:00 CET (UTC+1)".
+	DayStarts string          `json:"day_starts"`
+	Now       VMCostNow       `json:"now"`
+	Today     VMCostTotals    `json:"today"`
+	Month     VMCostTotals    `json:"month"`
+	Machines  []VMCostMachine `json:"machines"` // by name
 	// Unattached is the storage attached to nothing. It is in every total.
 	Unattached []VMCostRow `json:"unattached"`
 	// NoAgent are the exact names in the price list that no machine has. Their

@@ -102,7 +102,7 @@ export function scalerStatus(set, name, limit, now = Date.now(), fail = null) {
       refusals: rows.map(([machine_id, , requires]) => ({ machine_id, requires, action: 'stop', reason: 'last_on', detail: 'max_usd' })),
       alerts: rows.map(([machine_id, machine, requires, usd_per_hour]) => ({
         code: 'last_on_budget', severity: 'warning', machine_id, machine, requires, usd_per_hour, day_start,
-        text: `Last machine for ${requires.replace(/: $/, ' (labels unknown)')} at ${usd_per_hour} USD per hour. Use another machine or raise the daily limit for a restart (00:00 UTC reset).`,
+        text: `Last machine for ${requires.replace(/: $/, ' (labels unknown)')} at ${usd_per_hour} USD per hour. Use another machine or raise the daily limit for a restart (reset at 00:00 UTC).`,
       })) };
   }
   return { ...none,

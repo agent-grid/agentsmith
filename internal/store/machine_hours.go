@@ -380,9 +380,10 @@ type DayCompute struct {
 	StartSeconds map[string]int64 // additional upper bound per machine
 }
 
-// VMComputeToday reads recorded hours and closed starts in one snapshot.
+// VMComputeToday reads recorded hours and closed starts since from, where the
+// day began (a full UTC hour), in one snapshot.
 // A concurrent roll must not reduce the bound before its hours reach USD.
-func (s *Store) VMComputeToday(ctx context.Context, now time.Time, machineIDs []string) (DayCompute, error) {
+func (s *Store) VMComputeToday(ctx context.Context, from, now time.Time, machineIDs []string) (DayCompute, error) {
 	var out DayCompute
 	prices, err := s.VMPrices(ctx)
 	if err != nil {
@@ -393,7 +394,6 @@ func (s *Store) VMComputeToday(ctx context.Context, now time.Time, machineIDs []
 		return out, err
 	}
 	defer tx.Rollback()
-	from := vmcost.DayStart(now)
 	on, err := machinesOn(ctx, tx, from, now)
 	if err != nil {
 		return out, err

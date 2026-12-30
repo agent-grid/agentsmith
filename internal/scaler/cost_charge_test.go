@@ -24,7 +24,7 @@ func TestStartChargeUnknown(t *testing.T) {
 
 func TestStartChargeOpen(t *testing.T) {
 	in := Input{Now: t0, Settings: rules(), Machines: []Machine{off("a", 1), off("b", 1)},
-		Spend: Spend{NotRecorded: []string{"a"}, StartSeconds: map[string]int64{"a": 2700}}}
+		Spend: Spend{Since: t0.Truncate(24 * time.Hour), NotRecorded: []string{"a"}, StartSeconds: map[string]int64{"a": 2700}}}
 	// The full-day bound at noon includes a prior closed request.
 	in.Settings.MaxUSDPerDay = 13
 	if got := Recheck(in, "b", false, ci); got.Reason != "" {
@@ -32,6 +32,25 @@ func TestStartChargeOpen(t *testing.T) {
 	}
 	in.Settings.MaxUSDPerDay = 12.99
 	if got := Recheck(in, "b", false, ci); got.Reason != MaxUSD {
+		t.Fatal(got)
+	}
+}
+
+// The bound of a machine without hours counts from where the day began,
+// wherever that is. Without that there is no bound.
+func TestStartChargeDayBegan(t *testing.T) {
+	in := Input{Now: t0, Settings: rules(), Machines: []Machine{off("a", 1), off("b", 1)},
+		Spend: Spend{Since: t0.Add(-25 * time.Hour), NotRecorded: []string{"a"}}}
+	in.Settings.MaxUSDPerDay = 26
+	if got := Recheck(in, "b", false, ci); got.Reason != "" {
+		t.Fatal(got)
+	}
+	in.Settings.MaxUSDPerDay = 25.99
+	if got := Recheck(in, "b", false, ci); got.Reason != MaxUSD {
+		t.Fatal(got)
+	}
+	in.Settings.MaxUSDPerDay, in.Spend.Since = 1e6, time.Time{}
+	if got := Recheck(in, "b", false, ci); got.Reason != SpendUnknown || got.Detail != "a" {
 		t.Fatal(got)
 	}
 }

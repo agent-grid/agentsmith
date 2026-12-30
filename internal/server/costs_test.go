@@ -140,7 +140,7 @@ func TestCosts(t *testing.T) {
 		t.Errorf("below the limit: %v", l)
 	}
 	hour("build-1", 2*time.Hour, 3600, 0)
-	if l := limitItems(); len(l) != 1 || l[0]["severity"] != "warning" || !strings.Contains(l[0]["summary"].(string), "$1.00 in compute today (UTC); the limit is $1.00") || l[0]["evidence"].(map[string]any)["cost_usd"] != 1.0 {
+	if l := limitItems(); len(l) != 1 || l[0]["severity"] != "warning" || !strings.Contains(l[0]["summary"].(string), "$1.00 in compute since 00:00 UTC; the limit is $1.00") || l[0]["evidence"].(map[string]any)["cost_usd"] != 1.0 {
 		t.Errorf("limit reached: %v", l)
 	}
 

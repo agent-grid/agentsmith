@@ -101,7 +101,8 @@ func (s *Server) cloudCosts(ctx context.Context, now time.Time) (*api.CloudCosts
 	}
 	// Whole days only: today is not over, and a day before the first recorded
 	// hour would look cheap.
-	today, end := vmcost.DayStart(now), first.AddDate(0, 1, 0)
+	// The cloud bills UTC days.
+	today, end := vmcost.DayStart(now, time.UTC), first.AddDate(0, 1, 0)
 	if today.Before(end) {
 		end = today
 	}

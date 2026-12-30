@@ -696,7 +696,7 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 	}
 	// For a start, read the whole local picture in send order. Replacing
 	// just the open rows can release a reservation while spend still
-	// describes the previous request or the previous UTC day.
+	// describes the previous request or the previous day.
 	start := row.Action == "start"
 	if start {
 		lock()
@@ -1161,8 +1161,8 @@ func (s *Server) setRefused(row api.ScalerAction, why scaler.Refusal) {
 }
 
 // refusedTries keeps the machines whose last try was refused out of in for a
-// while, so that others get their turn. The daily limit counts from 00:00 UTC:
-// what it refused the day before is forgotten. It returns the refusals that stand.
+// while, so that others get their turn. The daily limit counts anew
+// each day: what it refused the day before is forgotten. It returns the refusals that stand.
 func (s *Server) refusedTries(in *scaler.Input, now time.Time) map[refusedKey]refusedTry {
 	s.scaler.actMu.Lock()
 	defer s.scaler.actMu.Unlock()
@@ -1176,7 +1176,7 @@ func (s *Server) refusedTries(in *scaler.Input, now time.Time) map[refusedKey]re
 			continue
 		}
 		// As the detail it is why the last machine on can't be stopped.
-		if (r.why.Reason == scaler.MaxUSD || r.why.Detail == scaler.MaxUSD) && vmcost.DayStart(r.at) != vmcost.DayStart(now) {
+		if (r.why.Reason == scaler.MaxUSD || r.why.Detail == scaler.MaxUSD) && !vmcost.DayStart(r.at, s.Zone).Equal(vmcost.DayStart(now, s.Zone)) {
 			delete(s.scaler.refused, key)
 			continue
 		}

@@ -736,7 +736,8 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 		}
 	}
 
-	spend, err := s.Store.VMComputeToday(ctx, now, ids)
+	day := vmcost.DayStart(now, s.Zone)
+	spend, err := s.Store.VMComputeToday(ctx, day, now, ids)
 	if err != nil {
 		if ctx.Err() != nil {
 			return in, err
@@ -756,13 +757,13 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 			spend.NotRecorded = append(spend.NotRecorded, id)
 		}
 	}
-	in.Spend = scaler.Spend{USD: spend.USD, NoPrice: spend.NoPrice, NotRecorded: spend.NotRecorded,
+	in.Spend = scaler.Spend{Since: day, USD: spend.USD, NoPrice: spend.NoPrice, NotRecorded: spend.NotRecorded,
 		StartSeconds: spend.StartSeconds, Failed: err != nil}
 	for i := range in.Machines {
 		slices.Sort(in.Machines[i].Covers) // the first one missing is the one named
 	}
 	if !set.StartEnabled { // for real, only what is really paid counts
-		if in.DryRunUSD, err = s.Store.ScalerDryRunUSD(ctx, vmcost.DayStart(now), now); err != nil {
+		if in.DryRunUSD, err = s.Store.ScalerDryRunUSD(ctx, day, now); err != nil {
 			return in, err
 		}
 	}

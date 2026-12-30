@@ -5,8 +5,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/vmcost"
 )
 
 const costH0 = int64(1_800_000_000) // a full UTC hour, 08:00
@@ -202,12 +204,12 @@ func TestVMComputeToday(t *testing.T) {
 		e.beat(m, 100, 1, -50)
 	}
 	e.roll()
-	got, err := e.VMComputeToday(t.Context(), Time(costH0+100), []string{"m_build-1", "m_build-1", "m_off-1", "m_mac-1", "m_none"})
+	got, err := e.VMComputeToday(t.Context(), vmcost.DayStart(Time(costH0+100), time.UTC), Time(costH0+100), []string{"m_build-1", "m_build-1", "m_off-1", "m_mac-1", "m_none"})
 	if err != nil || got.USD < 0.0999 || got.USD > 0.1001 || !slices.Equal(got.NoPrice, []string{"m_mac-1"}) || !slices.Equal(got.NotRecorded, []string{"m_none"}) {
 		t.Errorf("%+v (%v)", got, err)
 	}
 	// The next UTC day starts at nothing.
-	got, err = e.VMComputeToday(t.Context(), Time(costH0+20*3600), []string{"m_build-1"})
+	got, err = e.VMComputeToday(t.Context(), vmcost.DayStart(Time(costH0+20*3600), time.UTC), Time(costH0+20*3600), []string{"m_build-1"})
 	if err != nil || got.USD != 0 || got.NoPrice != nil || got.NotRecorded != nil {
 		t.Errorf("next day: %+v (%v)", got, err)
 	}

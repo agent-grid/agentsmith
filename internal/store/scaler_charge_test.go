@@ -18,7 +18,7 @@ func (e hoursEnv) closedStart(id string, sent, off int64) {
 
 func (e hoursEnv) charge(at int64, want int64) {
 	e.t.Helper()
-	got, err := e.VMComputeToday(e.t.Context(), Time(at), []string{"m_build-1"})
+	got, err := e.VMComputeToday(e.t.Context(), vmcost.DayStart(Time(at), time.UTC), Time(at), []string{"m_build-1"})
 	if err != nil || got.StartSeconds["m_build-1"] != want || got.StartSeconds["m_build-2"] != 0 {
 		e.t.Fatalf("at %v want %d seconds on build-1 only, got %+v, err=%v", Time(at), want, got, err)
 	}
@@ -45,7 +45,7 @@ func TestStartChargeIntervals(t *testing.T) {
 		e.exec("INSERT INTO machine_hours VALUES (?, ?, ?, 0)", id, costH0+int64(i-1)*3600, s)
 	}
 	for range 2 {
-		got, err := e.VMComputeToday(t.Context(), Time(costH0+5400), []string{id, id})
+		got, err := e.VMComputeToday(t.Context(), vmcost.DayStart(Time(costH0+5400), time.UTC), Time(costH0+5400), []string{id, id})
 		if err != nil || got.USD != 1.25 || got.StartSeconds[id] != 1800 {
 			t.Fatal(got, err)
 		}
@@ -58,7 +58,7 @@ func TestStartChargeIntervals(t *testing.T) {
 
 func TestStartChargeDay(t *testing.T) {
 	e := newHoursEnv(t, "build-1")
-	midnight := vmcost.DayStart(Time(costH0)).Unix()
+	midnight := vmcost.DayStart(Time(costH0), time.UTC).Unix()
 	e.closedStart("m_build-1", midnight-3600, midnight-2700)
 	e.closedStart("m_build-1", midnight-1800, midnight+900)
 	e.charge(midnight, 0)
@@ -75,7 +75,16 @@ func TestStartChargeDay(t *testing.T) {
 	e.exec("INSERT INTO machine_power VALUES (?, ?, 'on'), (?, ?, 'off')", id, midnight-1800, id, midnight+900)
 	e.roll()
 	e.charge(midnight+3600, 0)
-	later := midnight + 2*86400
+	// A day after 25 hours still finds the one before it, whole.
+	next := midnight + 49*3600
+	e.closedStart(id, next, next+600)
+	e.exec("INSERT INTO machine_power VALUES (?, ?, 'on'), (?, ?, 'off')", id, next, id, next+600)
+	e.roll()
+	var kept vmcost.Spans
+	if _, err := e.GetState(t.Context(), "scaler_start_spans/"+id, &kept); err != nil || len(kept) != 2 || kept[0].End != midnight+900 {
+		t.Fatalf("the day before is gone: %v, %v", kept, err)
+	}
+	later := midnight + 5*86400
 	e.closedStart(id, later, later+900)
 	e.exec("INSERT INTO machine_power VALUES (?, ?, 'on'), (?, ?, 'off')", id, later, id, later+900)
 	e.roll()
@@ -103,7 +112,7 @@ func TestStartChargeExcluded(t *testing.T) {
 func TestStartChargeReadError(t *testing.T) {
 	e := newHoursEnv(t, "build-1")
 	e.exec("DROP TABLE scaler_actions")
-	if _, err := e.VMComputeToday(t.Context(), Time(costH0), []string{"m_build-1"}); err == nil {
+	if _, err := e.VMComputeToday(t.Context(), vmcost.DayStart(Time(costH0), time.UTC), Time(costH0), []string{"m_build-1"}); err == nil {
 		t.Fatal("unreadable evidence treated as no exposure")
 	}
 }

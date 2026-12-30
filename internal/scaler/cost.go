@@ -8,9 +8,10 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 )
 
-// Spend is the compute of the listed machines since 00:00 UTC, as it was
-// recorded.
+// Spend is the compute of the listed machines since the day began, as it
+// was recorded.
 type Spend struct {
+	Since        time.Time        // where the day began
 	USD          float64          // the running hour included
 	NoPrice      []string         // on today without a price: not in USD
 	NotRecorded  []string         // hours are missing: USD may be too low
@@ -19,7 +20,7 @@ type Spend struct {
 }
 
 // spend is the upper bound of what the day cost so far, dry run included, or why there is none.
-// A machine with hours missing counts as on since 00:00. It only ever keeps
+// A machine with hours missing counts as on since the day began. It only ever keeps
 // machines from being started, never stops one.
 func (d *decider) spend() {
 	in := d.in
@@ -29,10 +30,9 @@ func (d *decider) spend() {
 	}
 	d.spent = in.Spend.USD + in.DryRunUSD
 	unknown := slices.Clone(in.Spend.NoPrice)
-	now := in.Now.UTC()
-	hours := now.Sub(now.Truncate(24 * time.Hour)).Hours()
+	hours := in.Now.Sub(in.Spend.Since).Hours()
 	for _, id := range in.Spend.NotRecorded {
-		if m, _ := d.machine(id); m.USDPerHour != nil {
+		if m, _ := d.machine(id); m.USDPerHour != nil && !in.Spend.Since.IsZero() {
 			d.spent += *m.USDPerHour * hours
 		} else {
 			unknown = append(unknown, id)

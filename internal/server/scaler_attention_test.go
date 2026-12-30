@@ -109,13 +109,14 @@ func TestScalerAlerts(t *testing.T) {
 
 func TestScalerLastOnBudget(t *testing.T) {
 	l := newLiveFixture(t)
+	l.e.srv.Zone = halfPast
 	// Leave 30 seconds before midnight after twelve passes of 61 seconds each.
 	// The jump there is always over a day: the App token of the start is then
 	// due, whatever the time of day. After a jump of under 55 minutes it was not
 	// yet, and expired during the passes, which no token loop runs beside here.
 	now := l.e.now().UTC()
 	until := 12*61*time.Second + 30*time.Second
-	midnight := now.Add(until).Truncate(24 * time.Hour).Add(48 * time.Hour)
+	midnight := dayAfter(now)
 	l.e.advance(midnight.Sub(now) - until)
 	l.e.srv.renewAppToken(t.Context())
 	l.hub(func() { l.labels[1] = []string{"self-hosted", "linux", "size-m", "keep-off"} })
@@ -138,7 +139,7 @@ func TestScalerLastOnBudget(t *testing.T) {
 		if a.Severity != mcp.SeverityWarning || a.Machine != "build-1" || a.Requires != requires || a.USDPerHour == nil || *a.USDPerHour != 0.125 {
 			t.Errorf("alert %+v", a)
 		}
-		for _, part := range []string{requires, "0.125 USD per hour", "daily limit", "another machine", "00:00 UTC"} {
+		for _, part := range []string{requires, "0.125 USD per hour", "daily limit", "another machine", "reset at 00:30 UTC+5:30"} {
 			if !strings.Contains(a.Text, part) {
 				t.Errorf("missing %q in %q", part, a.Text)
 			}
@@ -321,7 +322,8 @@ func TestScalerAlertsOfAStop(t *testing.T) {
 	l.wantAlerts()
 }
 
-// The daily limit counts from 00:00 UTC: a start that it refuses up to midnight
+// The daily limit counts from midnight in the server's time zone, with 30 minutes
+// in its offset from the first full UTC hour: a start that it refuses up to then
 // is made by the first decision after it, for what yesterday cost is not today's.
 func TestScalerStartAfterMidnight(t *testing.T) {
 	for name, c := range map[string]struct {
@@ -342,15 +344,27 @@ func TestScalerStartAfterMidnight(t *testing.T) {
 			l.az.power(1, vmRunning)
 			l.hub(func() { l.agent[1], l.runner[1].Busy = true, true })
 		}},
+		"another time zone": {1.05, func(l *liveFixture, midnight time.Time) {
+			for h := 1; h <= 10; h++ {
+				l.exec(`INSERT INTO machine_hours (machine_id, hour, on_s, idle_s) VALUES (?, ?, 3600, 0)`,
+					l.id[0], midnight.Add(-time.Duration(h)*time.Hour).Unix())
+			}
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			l := newLiveFixture(t)
+			if name == "another time zone" {
+				l.e.srv.Zone = halfPast
+			}
 			// Leave 30 seconds before midnight after six passes of 61 seconds each.
 			// The jump is over a day, as in TestScalerLastOnBudget.
 			now := l.e.now().UTC()
 			until := 6*61*time.Second + 30*time.Second
-			midnight := now.Add(until).Truncate(24 * time.Hour).Add(48 * time.Hour)
+			midnight := now.Truncate(24 * time.Hour).Add(72 * time.Hour)
+			if name == "another time zone" {
+				midnight = dayAfter(now)
+			}
 			l.e.advance(midnight.Sub(now) - until)
 			l.e.srv.renewAppToken(t.Context())
 			l.live(false, false)
@@ -379,12 +393,23 @@ func TestScalerStartAfterMidnight(t *testing.T) {
 	}
 }
 
-// beforeMidnight is a fixture whose clock is d before 00:00 UTC. The jump is
+// halfPast is a server's zone in which no day starts with the UTC day, nor at
+// midnight: at 19:00 UTC, 00:30 there.
+var halfPast = time.FixedZone("", 5*3600+1800)
+
+// dayAfter is the start of a day in halfPast, two or three days after now.
+func dayAfter(now time.Time) time.Time {
+	return now.Truncate(24 * time.Hour).Add((48 + 19) * time.Hour)
+}
+
+// beforeMidnight is a fixture whose clock is d before the next day in halfPast,
+// the server's zone. The jump is
 // over a day, as in TestScalerLastOnBudget.
 func beforeMidnight(t *testing.T, d time.Duration) (l *liveFixture, midnight time.Time) {
 	l = newLiveFixture(t)
 	now := l.e.now().UTC()
-	midnight = now.Add(d).Truncate(24 * time.Hour).Add(48 * time.Hour)
+	l.e.srv.Zone = halfPast
+	midnight = dayAfter(now)
 	l.e.advance(midnight.Sub(now) - d)
 	l.e.srv.renewAppToken(t.Context())
 	return l, midnight

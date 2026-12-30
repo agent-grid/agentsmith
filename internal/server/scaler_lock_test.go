@@ -42,7 +42,7 @@ func contended(t *testing.T, n int) (l *liveFixture, rows []api.ScalerAction) {
 	l.stopJobs(map[string]any{"id": 1000, "status": "queued", "labels": []string{"other"}})
 	now := l.e.now()
 	for m, id := range l.id {
-		for h := vmcost.DayStart(now); h.Before(now.Add(-3 * time.Hour)); h = h.Add(time.Hour) {
+		for h := vmcost.DayStart(now, time.UTC); h.Before(now.Add(-3 * time.Hour)); h = h.Add(time.Hour) {
 			l.exec(`INSERT OR REPLACE INTO machine_hours (machine_id, hour, on_s, idle_s) VALUES (?, ?, 1200, 600)`, id, h.Unix())
 			for i := range 3 {
 				if m == n {

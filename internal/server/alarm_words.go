@@ -109,7 +109,7 @@ var alarmRules = func() map[alarmCode]alarmRule {
 		{azureSignIn, crit}: {level: alarmAct, rank: 2, text: "The sign-in to Azure fails. Nothing can be read or done there: no start, no stop, no check of shutdown times. Check the certificate and the app in Azure."},
 		// azure_sign_in takes its place once Azure refuses it: worse, not over.
 		{"certificate", crit}:   {level: alarmAct, event: azureSignIn, rank: 1, text: "The certificate for Azure has ended. Without a new one nothing can be read or done there. Install a new one."},
-		{"limit_reached", warn}: act("Jobs wait, and no machine is started because the daily cost limit is reached. Raise it, or wait for 00:00 UTC."),
+		{"limit_reached", warn}: act("Jobs wait, and no machine is started because the daily cost limit is reached. Raise it, or wait for the next day in the server's time zone."),
 		{"hands_off_wait", warn}: many("Jobs wait for this machine, which was set aside, and no other fits. Give it back, or add another machine.",
 			"{n} kinds of jobs wait for this machine, which was set aside, and no other fits. Give it back, or add another machine."),
 		{"start_unresolved", warn}: act("It isn't known how its start ended. It may cost money without taking jobs. Look at it in Azure."),

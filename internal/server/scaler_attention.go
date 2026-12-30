@@ -378,7 +378,7 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 			limitAt = *q.ReadAt
 		}
 	}
-	limitToday := vmcost.DayStart(limitAt) == vmcost.DayStart(now)
+	limitToday := vmcost.DayStart(limitAt, s.Zone).Equal(vmcost.DayStart(now, s.Zone))
 	money, waits, unread, unasked := false, map[string]bool{}, map[string]bool{}, map[string]bool{}
 	var kept []api.ScalerRefusal
 	for _, r := range last.Refusals {
@@ -395,13 +395,13 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 		signIn = signIn || (r.Reason == refusedAzure || r.Reason == guardUnreadable) && r.Detail == azureCredential
 		if r.Reason == scaler.MaxUSD && !money && !roomReserve[r.Requires] && set.StartEnabled && limitToday {
 			money = true
-			add("limit_reached", mcp.SeverityWarning, "", nil, "Jobs wait and no machine is started: the daily limit is reached. Raise it, or wait for 00:00 UTC.")
+			add("limit_reached", mcp.SeverityWarning, "", nil, "Jobs wait and no machine is started: the daily limit is reached. Raise it, or wait for %s.", s.limitResets(now))
 		}
 	}
 	// A stale decision carries old refusals forward. Neither those nor
 	// yesterday's limit say what keeps an idle machine on now.
 	if len(kept) > 0 && set.StopEnabled && set.StartEnabled && !last.Stale && recent(now, last.At) &&
-		vmcost.DayStart(last.At) == vmcost.DayStart(now) && (waitPicture{read: q}).stopsHeld(now) == "" {
+		vmcost.DayStart(last.At, s.Zone).Equal(vmcost.DayStart(now, s.Zone)) && (waitPicture{read: q}).stopsHeld(now) == "" {
 		alerts, err := s.lastOnAlerts(ctx, set, last, names, kept)
 		if err != nil {
 			return nil, err
@@ -580,7 +580,7 @@ func (s *Server) lastOnAlerts(ctx context.Context, set api.ScalerSettings, last 
 	if active != len(byID) {
 		return nil, nil
 	}
-	day := vmcost.DayStart(last.At)
+	day := vmcost.DayStart(last.At, s.Zone)
 	var out []api.ScalerAlert
 	for _, r := range kept {
 		id := r.MachineID
@@ -592,7 +592,7 @@ func (s *Server) lastOnAlerts(ctx context.Context, set api.ScalerSettings, last 
 			out = append(out, api.ScalerAlert{
 				Code: lastOnBudget, Severity: mcp.SeverityWarning, MachineID: id, Machine: names[id],
 				Requires: r.Requires, USDPerHour: usd, DayStart: &day,
-				Text: fmt.Sprintf("Last machine for %s at %v USD per hour. Use another machine or raise the daily limit for a restart (00:00 UTC reset).", need, *usd),
+				Text: fmt.Sprintf("Last machine for %s at %v USD per hour. Use another machine or raise the daily limit for a restart (reset at %s).", need, *usd, s.limitResets(last.At)),
 			})
 		}
 	}
@@ -659,7 +659,7 @@ func (s *Server) attentionScaler(ctx context.Context, now time.Time, fresh func(
 			// Names from GitHub belong in the subject, never the summary (§5.5).
 			repo, labels, _ := strings.Cut(a.Requires, ": ")
 			it.Subject.Repo, it.Subject.Labels = mcp.Clean(repo), cleanLabels(strings.Split(labels, ", "))
-			it.Summary = fmt.Sprintf("The last machine stays on at %v USD per hour. A restart would exceed the daily limit. Reset at 00:00 UTC.", *a.USDPerHour)
+			it.Summary = fmt.Sprintf("The last machine stays on at %v USD per hour. A restart would exceed the daily limit. Reset at %s.", *a.USDPerHour, s.limitResets(now))
 		}
 		if a.Code == "stop_unproven" { // its text names a runner or a repository, and is too long
 			it.Summary = "A machine that should be off stays on and costs money: its runners can't be proven free of jobs. The scaler card shows why."
