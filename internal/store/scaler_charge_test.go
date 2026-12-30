@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -18,7 +19,7 @@ func (e hoursEnv) closedStart(id string, sent, off int64) {
 
 func (e hoursEnv) charge(at int64, want int64) {
 	e.t.Helper()
-	got, err := e.VMComputeToday(e.t.Context(), vmcost.DayStart(Time(at), time.UTC), Time(at), []string{"m_build-1"})
+	got, err := e.VMComputeToday(e.t.Context(), vmcost.DayStart(Time(at), time.UTC), Time(at), []string{"m_build-1"}, nil)
 	if err != nil || got.StartSeconds["m_build-1"] != want || got.StartSeconds["m_build-2"] != 0 {
 		e.t.Fatalf("at %v want %d seconds on build-1 only, got %+v, err=%v", Time(at), want, got, err)
 	}
@@ -45,7 +46,7 @@ func TestStartChargeIntervals(t *testing.T) {
 		e.exec("INSERT INTO machine_hours VALUES (?, ?, ?, 0)", id, costH0+int64(i-1)*3600, s)
 	}
 	for range 2 {
-		got, err := e.VMComputeToday(t.Context(), vmcost.DayStart(Time(costH0+5400), time.UTC), Time(costH0+5400), []string{id, id})
+		got, err := e.VMComputeToday(t.Context(), vmcost.DayStart(Time(costH0+5400), time.UTC), Time(costH0+5400), []string{id, id}, nil)
 		if err != nil || got.USD != 1.25 || got.StartSeconds[id] != 1800 {
 			t.Fatal(got, err)
 		}
@@ -95,6 +96,39 @@ func TestStartChargeDay(t *testing.T) {
 	}
 }
 
+// What a machine cost before it was disconnected stays spent, its closed starts
+// at their upper bound. An id that never was a machine counts nothing.
+func TestStartChargeGone(t *testing.T) {
+	e := newHoursEnv(t, "build-1", "build-2", "mac-1")
+	price := 1.0
+	if err := e.PutSetting(t.Context(), SettingVMPrices, []api.VMPrice{{Names: []string{"build-*"}, ComputeUSDPerHour: &price}}); err != nil {
+		t.Fatal(err)
+	}
+	e.exec("INSERT INTO machine_hours VALUES ('m_build-1', ?, 1800, 0), ('m_build-2', ?, 3600, 0)", costH0, costH0)
+	e.closedStart("m_build-1", costH0+3600, costH0+4500)
+	e.closedStart("m_mac-1", costH0+3600, costH0+4500)
+	now := Time(costH0 + 7200)
+	for _, id := range []string{"m_build-1", "m_mac-1"} {
+		if err := e.RevokeMachine(t.Context(), id, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(gone ...string) DayCompute {
+		t.Helper()
+		got, err := e.VMComputeToday(t.Context(), vmcost.DayStart(now, time.UTC), now, []string{"m_build-2"}, gone)
+		if err != nil || len(got.StartSeconds) != 0 || got.NotRecorded != nil {
+			t.Fatalf("%+v (%v)", got, err)
+		}
+		return got
+	}
+	if got := read("m_build-1", "m_none"); got.USD != 1.75 || got.NoPrice != nil {
+		t.Errorf("half an hour, a start of 15 minutes and the other machine's hour: %+v", got)
+	}
+	if got := read("m_mac-1"); got.USD != 1 || !slices.Equal(got.NoPrice, []string{"m_mac-1"}) {
+		t.Errorf("a start without a price: %+v", got)
+	}
+}
+
 func TestStartChargeExcluded(t *testing.T) {
 	e := newHoursEnv(t, "build-1")
 	// Even plausible timestamps cannot turn a decision into a dispatch.
@@ -112,7 +146,7 @@ func TestStartChargeExcluded(t *testing.T) {
 func TestStartChargeReadError(t *testing.T) {
 	e := newHoursEnv(t, "build-1")
 	e.exec("DROP TABLE scaler_actions")
-	if _, err := e.VMComputeToday(t.Context(), vmcost.DayStart(Time(costH0), time.UTC), Time(costH0), []string{"m_build-1"}); err == nil {
+	if _, err := e.VMComputeToday(t.Context(), vmcost.DayStart(Time(costH0), time.UTC), Time(costH0), []string{"m_build-1"}, nil); err == nil {
 		t.Fatal("unreadable evidence treated as no exposure")
 	}
 }

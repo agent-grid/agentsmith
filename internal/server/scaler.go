@@ -737,7 +737,13 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 	}
 
 	day := vmcost.DayStart(now, s.Zone)
-	spend, err := s.Store.VMComputeToday(ctx, day, now, ids)
+	var gone []string // disconnected, still in the list: what they cost today counts
+	for id := range listed {
+		if !slices.Contains(ids, id) {
+			gone = append(gone, id)
+		}
+	}
+	spend, err := s.Store.VMComputeToday(ctx, day, now, ids, gone)
 	if err != nil {
 		if ctx.Err() != nil {
 			return in, err

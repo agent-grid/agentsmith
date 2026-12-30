@@ -75,7 +75,7 @@ func TestCostsCountInTheServersZone(t *testing.T) {
 			if got.Limit == nil || !sameUSD(got.Limit.USD, want) || got.Limit.Reached != (day > 0) {
 				t.Errorf("%s at %s: limit %+v, want %d", name, now, got.Limit, day)
 			}
-			spend, err := e.st.VMComputeToday(t.Context(), vmcost.DayStart(now, zone), now, []string{"m_build-1"})
+			spend, err := e.st.VMComputeToday(t.Context(), vmcost.DayStart(now, zone), now, []string{"m_build-1"}, nil)
 			if err != nil || !sameUSD(spend.USD, want) {
 				t.Errorf("%s at %s: the scaler counts %v, %v; want %d", name, now, spend.USD, err, day)
 			}

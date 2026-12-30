@@ -381,9 +381,12 @@ type DayCompute struct {
 }
 
 // VMComputeToday reads recorded hours and closed starts since from, where the
-// day began (a full UTC hour), in one snapshot.
+// day began (a full UTC hour), in one snapshot. gone are ids of listed machines
+// that are not connected: what they cost before that stays spent. All of it is
+// then in USD, starts at their upper bound, and an id that never was a machine
+// counts nothing.
 // A concurrent roll must not reduce the bound before its hours reach USD.
-func (s *Store) VMComputeToday(ctx context.Context, from, now time.Time, machineIDs []string) (DayCompute, error) {
+func (s *Store) VMComputeToday(ctx context.Context, from, now time.Time, machineIDs, gone []string) (DayCompute, error) {
 	var out DayCompute
 	prices, err := s.VMPrices(ctx)
 	if err != nil {
@@ -398,9 +401,30 @@ func (s *Store) VMComputeToday(ctx context.Context, from, now time.Time, machine
 	if err != nil {
 		return out, err
 	}
-	out.Spend = SpendOf(on, prices, machineIDs)
-	out.StartSeconds, err = closedStartSeconds(ctx, tx, on, machineIDs, Unix(from), Unix(now))
-	return out, err
+	names := map[string]string{} // of those gone, by id
+	ids := slices.Clone(machineIDs)
+	for _, m := range on {
+		if slices.Contains(gone, m.ID) && !slices.Contains(machineIDs, m.ID) {
+			ids, names[m.ID] = append(ids, m.ID), m.Name
+		}
+	}
+	out.Spend = SpendOf(on, prices, ids)
+	if out.StartSeconds, err = closedStartSeconds(ctx, tx, on, ids, Unix(from), Unix(now)); err != nil {
+		return out, err
+	}
+	for id, name := range names {
+		seconds := out.StartSeconds[id]
+		delete(out.StartSeconds, id)
+		if seconds == 0 {
+			continue
+		}
+		if usd, ok := prices.ComputeUSDPerHour(name); ok {
+			out.USD += float64(seconds) / 3600 * usd
+		} else if !slices.Contains(out.NoPrice, id) {
+			out.NoPrice = append(out.NoPrice, id)
+		}
+	}
+	return out, nil
 }
 
 // SpendOf is the compute cost of the machines in ids.
