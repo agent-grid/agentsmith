@@ -153,7 +153,7 @@ func unprovenWords(why, detail string) string {
 	case holdTooBig, holdTooSlow:
 		return sizeWords(why, detail)
 	case refusedTooMuch:
-		return "Its last check needs many requests to GitHub in one go, and the other reads left too few. AgentSmith keeps trying; a quieter hour helps."
+		return "Its last check needs many requests to GitHub in one go, and too few were left for it. AgentSmith keeps trying; a quieter hour or fewer repositories in its runner group would help."
 	case holdApproval:
 		return "A job" + where + " that it could run waits for approval. Approve or reject it."
 
