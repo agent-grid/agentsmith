@@ -16,6 +16,7 @@ type Spend struct {
 	NoPrice      []string         // on today without a price: not in USD
 	NotRecorded  []string         // hours are missing: USD may be too low
 	StartSeconds map[string]int64 // possible allocation beyond USD for closed starts
+	GoneUSD      float64          // the same of listed machines that are disconnected
 	Failed       bool             // it could not be read
 }
 
@@ -28,7 +29,7 @@ func (d *decider) spend() {
 		d.noStart.Reason = NoLimitSet
 		return
 	}
-	d.spent = in.Spend.USD + in.DryRunUSD
+	d.spent = in.Spend.USD + in.Spend.GoneUSD + in.DryRunUSD
 	unknown := slices.Clone(in.Spend.NoPrice)
 	hours := in.Now.Sub(in.Spend.Since).Hours()
 	for _, id := range in.Spend.NotRecorded {

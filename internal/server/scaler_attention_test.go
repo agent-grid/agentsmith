@@ -152,7 +152,8 @@ func TestScalerLastOnBudget(t *testing.T) {
 	if !slices.ContainsFunc(att.Items, func(it mcp.AttentionItem) bool {
 		return it.Kind == mcp.KindScaler && it.Evidence.ScalerCode == "last_on_budget" &&
 			it.Subject.Repo == "acme/web" && slices.Equal(it.Subject.Labels, []string{"linux", "self-hosted", "size-s"}) &&
-			!strings.Contains(it.Summary, "acme") && !strings.Contains(it.Summary, "size-s") && strings.Contains(it.Summary, "0.125 USD")
+			!strings.Contains(it.Summary, "acme") && !strings.Contains(it.Summary, "size-s") && strings.Contains(it.Summary, "0.125 USD") &&
+			strings.HasSuffix(it.Summary, "Reset at 00:30 UTC+5:30.")
 	}) {
 		t.Error("missing budget item with the requirement in the MCP subject")
 	}
@@ -391,6 +392,73 @@ func TestScalerStartAfterMidnight(t *testing.T) {
 			l.wantSent("start 1") // once
 		})
 	}
+}
+
+// Disconnecting a machine that is still in the list gives nothing back: what it
+// cost today counts until the day is over.
+func TestScalerLimitAfterDisconnect(t *testing.T) {
+	l, midnight := beforeMidnight(t, 10*time.Minute)
+	l.live(false, false)
+	l.off(0)
+	l.off(1)
+	for h := 1; h <= 10; h++ { // 1 USD
+		l.exec(`INSERT INTO machine_hours (machine_id, hour, on_s, idle_s) VALUES (?, ?, 3600, 0)`,
+			l.id[0], midnight.Add(-time.Duration(h)*time.Hour).Unix())
+	}
+	l.minute()
+	l.prices(0.1, 0.11)
+	l.limit(1.05)
+	l.live(true, true)
+	l.job("queued", "", time.Hour)
+	if err := l.e.st.RevokeMachine(t.Context(), l.id[0], l.e.now()); err != nil {
+		t.Fatal(err)
+	}
+	l.minute()
+	l.wantSent()
+	l.wantAlerts("limit_reached")
+	text := ""
+	for _, a := range l.warnings() {
+		text += a.Text
+	}
+	if !strings.Contains(text, "wait for 00:30 UTC+5:30.") {
+		t.Errorf("the reset is not named: %q", text)
+	}
+	costs, err := l.e.srv.costs(t.Context(), l.e.now())
+	if got := l.read().USDToday; err != nil || costs.Limit == nil || !sameUSD(got, 1) || !sameUSD(costs.Limit.USD, got) {
+		t.Errorf("the scaler counts %v, the card %+v (%v)", got, costs.Limit, err)
+	}
+	l.quiet(midnight.Sub(l.e.now()))
+	l.minute()
+	l.wantSent("start 2")
+}
+
+// The same for a machine whose start never reached the record: its agent did
+// not come up. The bound stays out of what the card calls spent.
+func TestScalerLimitAfterDisconnectUnreported(t *testing.T) {
+	l, midnight := beforeMidnight(t, 10*time.Minute)
+	l.live(false, false)
+	l.off(0)
+	l.off(1)
+	l.minute()
+	l.prices(0.1, 0.11)
+	l.limit(1.05)
+	l.live(true, true)
+	if err := l.e.st.RecordMachinePower(t.Context(), l.id[0], true, midnight.Add(-10*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	l.job("queued", "", time.Hour)
+	if err := l.e.st.RevokeMachine(t.Context(), l.id[0], l.e.now()); err != nil {
+		t.Fatal(err)
+	}
+	l.minute()
+	l.wantSent()
+	l.wantAlerts("limit_reached")
+	if got := l.read().USDToday; got != 0 {
+		t.Errorf("measured %v", got)
+	}
+	l.quiet(midnight.Sub(l.e.now()))
+	l.minute()
+	l.wantSent("start 2")
 }
 
 // halfPast is a server's zone in which no day starts with the UTC day, nor at

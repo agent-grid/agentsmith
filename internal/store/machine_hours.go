@@ -185,6 +185,9 @@ type MachineOn struct {
 	tailS                int64 // part of OnS through now, not in machine_hours
 	// Missing: it is on, but its hours are not up to date.
 	Missing bool
+	// lost is when a disconnected machine may have been on, in no record:
+	// from its last sample or start until it was disconnected.
+	lost vmcost.Span
 }
 
 // MachinesOn is every machine's MachineOn since from, a full UTC hour.
@@ -233,6 +236,15 @@ func machinesOn(ctx context.Context, tx *sql.Tx, from, now time.Time) ([]Machine
 // live adds the time after the last recorded sample.
 func (m *MachineOn) live(k *vmcost.Track, seen, from, now int64) {
 	if m.RevokedAt != 0 {
+		// The same rules as of then. What they add is no measured time.
+		was := MachineOn{CreatedAt: m.CreatedAt}
+		was.live(k, seen, 0, min(now, m.RevokedAt))
+		if was.OnNow || was.Missing {
+			m.lost = vmcost.Span{Start: max(k.Through, m.CreatedAt), End: min(now, m.RevokedAt)}
+			if on := k.PendingOn(); on > 0 && (!k.Started || k.State == vmcost.Off) {
+				m.lost.Start = on
+			}
+		}
 		return
 	}
 	add := func(since int64, idle bool) {
@@ -378,12 +390,15 @@ func (s *Store) VMLimit(ctx context.Context) (api.VMLimit, error) {
 type DayCompute struct {
 	vmcost.Spend
 	StartSeconds map[string]int64 // additional upper bound per machine
+	GoneUSD      float64          // the same of the machines disconnected, in USD
 }
 
 // VMComputeToday reads recorded hours and closed starts since from, where the
-// day began (a full UTC hour), in one snapshot.
+// day began (a full UTC hour), in one snapshot. gone are ids of listed machines
+// that are not connected: what they cost before that stays spent, recorded or
+// not. An id that never was a machine counts nothing.
 // A concurrent roll must not reduce the bound before its hours reach USD.
-func (s *Store) VMComputeToday(ctx context.Context, from, now time.Time, machineIDs []string) (DayCompute, error) {
+func (s *Store) VMComputeToday(ctx context.Context, from, now time.Time, machineIDs, gone []string) (DayCompute, error) {
 	var out DayCompute
 	prices, err := s.VMPrices(ctx)
 	if err != nil {
@@ -398,9 +413,31 @@ func (s *Store) VMComputeToday(ctx context.Context, from, now time.Time, machine
 	if err != nil {
 		return out, err
 	}
-	out.Spend = SpendOf(on, prices, machineIDs)
-	out.StartSeconds, err = closedStartSeconds(ctx, tx, on, machineIDs, Unix(from), Unix(now))
-	return out, err
+	names := map[string]string{} // of those gone, by id
+	ids := slices.Clone(machineIDs)
+	for _, m := range on {
+		if slices.Contains(gone, m.ID) && !slices.Contains(machineIDs, m.ID) {
+			ids, names[m.ID] = append(ids, m.ID), m.Name
+		}
+	}
+	out.Spend = SpendOf(on, prices, ids)
+	if out.StartSeconds, err = closedStartSeconds(ctx, tx, on, ids, Unix(from), Unix(now)); err != nil {
+		return out, err
+	}
+	for id, name := range names {
+		seconds := out.StartSeconds[id]
+		delete(out.StartSeconds, id)
+		if seconds == 0 {
+			continue
+		}
+		if usd, ok := prices.ComputeUSDPerHour(name); ok {
+			out.GoneUSD += float64(seconds) / 3600 * usd
+		} else if !slices.Contains(out.NoPrice, id) {
+			out.NoPrice = append(out.NoPrice, id)
+		}
+	}
+	slices.Sort(out.NoPrice)
+	return out, nil
 }
 
 // SpendOf is the compute cost of the machines in ids.
