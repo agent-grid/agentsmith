@@ -679,7 +679,7 @@ function waitingWords(ws, unit) {
     ws.noDataS > 0 ? [sep(), h('span', null, 'no waiting samples for ', h('span', { class: 'mono' }, fmtDur(ws.noDataS)))] : null);
 }
 
-const REBUILT_HELP = 'Pale with a dashed edge: from before counts were kept, worked out from job records. Busy counts only jobs known to have run on this fleet, so it can read low. Jobs held back by a concurrency limit can count as waiting. How many runners were online is not known.';
+const REBUILT_HELP = 'Pale with a dashed edge: from before counts were kept, worked out from job records. These hours can read lower than recorded ones: only jobs known to have run on this fleet count, and a machine that was on for part of an hour counts for that part only. Jobs held back by a concurrency limit can count as waiting. How many runners were online is not known.';
 
 function runnersChart(ctx, d, win, fw, ls) {
   const r = d.range;

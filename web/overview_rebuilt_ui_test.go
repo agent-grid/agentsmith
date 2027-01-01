@@ -45,7 +45,7 @@ const [long, text, table] = await view('14d');
 const old = long.filter(p => p.from_jobs);
 assert.ok(old.length > 24 && old.every(p => p.busy_runners === null && p.online_runners === null && p.waiting_jobs === null));
 assert.ok(old.some(p => p.from_jobs.busy_runners > 0));
-for (const want of [/from job records for/, /From job records/, /were online is not known/]) assert.match(text, want);
+for (const want of [/from job records for/, /From job records/, /were online is not known/, /These hours can read lower than recorded ones/]) assert.match(text, want);
 assert.match(table, /From job records.*≈ /);
 const [day, now] = await view('24h');
 assert.ok(day.every(p => !p.from_jobs));
