@@ -12,7 +12,9 @@ name: Release
 #
 # Each job runs on a new VM made for that one job and deleted after it
 # (scripts/release-vm). The runner group admits only this file on main. The
-# test job can only read; only the release job can write.
+# test job can only read. The release job writes the draft. The sign job adds the
+# signature, and alone can read the release key: it runs nothing but main's own
+# scripts.
 #
 # Two trees. This file, release-ref.sh, ci-tool.sh, release-proof.py and
 # release-draft.py come from main: they run, or are set aside, before "switch to
@@ -120,6 +122,8 @@ jobs:
     timeout-minutes: 20 # JOB_LIMIT in scripts/release-vm/release_vm.py
     permissions:
       contents: write
+    outputs:
+      checksums: ${{ steps.proven.outputs.checksums }}
     steps:
       - *checkout
       - *verify_ref
@@ -148,6 +152,11 @@ jobs:
       - name: compare the draft with the proven files
         env: *github
         run: python3 -I "$RUNNER_TEMP/bin/release-draft.py" check "$RUNNER_TEMP/files"
+      - name: say what to sign
+        id: proven
+        run: |
+          sum=$(sha256sum "$RUNNER_TEMP/files/checksums.txt")
+          echo "checksums=${sum%% *}" >> "$GITHUB_OUTPUT"
       - name: delete the draft of a failed release
         if: (failure() || cancelled()) && steps.upload.outcome != 'skipped'
         env: *github
@@ -155,3 +164,38 @@ jobs:
       - name: clean the workspace
         if: always()
         run: rm -rf dist
+
+  # No step here runs code of the release commit: the key signs for every
+  # server that updates itself. The environment gives it to main only, and has
+  # to exist with that rule: GitHub would make a missing one without any.
+  sign:
+    if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish }}
+    needs: release
+    runs-on:
+      group: agentsmith-release
+      labels: [agentsmith-release-sign]
+    timeout-minutes: 10 # JOB_LIMIT in scripts/release-vm/release_vm.py
+    environment: release-signing
+    permissions:
+      contents: write
+    steps:
+      - *checkout
+      - *verify_ref
+      - *setup_go
+      - name: build the signing tool
+        run: go build -o "$RUNNER_TEMP/release-sign" ./scripts/release-sign
+      - name: sign
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_COMMIT: ${{ inputs.release_commit }}
+          CHECKSUMS: ${{ needs.release.outputs.checksums }}
+        run: '"$RUNNER_TEMP/release-sign" sign "$RELEASE_TAG" "$RELEASE_COMMIT" "$CHECKSUMS" > "$RUNNER_TEMP/checksums.txt.sig"'
+      # A draft without a signature stays one: `publish` refuses it.
+      - name: add the signature to the draft
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_COMMIT: ${{ inputs.release_commit }}
+          CHECKSUMS: ${{ needs.release.outputs.checksums }}
+        run: python3 -I scripts/release-draft.py attach "$CHECKSUMS" "$RUNNER_TEMP/checksums.txt.sig"

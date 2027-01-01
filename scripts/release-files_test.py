@@ -186,7 +186,9 @@ class DraftTest(unittest.TestCase):
         self.asset = self.file("a", b"a")
         sums = f"{self.asset['digest'][7:]}  a\n".encode()
         self.sums = self.file("checksums.txt", sums)
-        self.publish = ("publish", self.files, self.sums["digest"][7:])
+        # Most tests are about the files: one that is not signed is enough.
+        self.signed = ("publish", self.files, self.sums["digest"][7:])
+        self.publish = (*self.signed, "--unsigned")
         self.releases = [{"id": 1, "tag_name": "v0.1.2", "draft": False, "assets": []}]
         self.calls = []
         self.tag = {"type": "tag", "sha": "1" * 40}
@@ -201,8 +203,8 @@ class DraftTest(unittest.TestCase):
     def draft(self, **more):
         return dict({"id": 2, "tag_name": "v0.1.3", "draft": True, "assets": [self.asset, self.sums]}, **more)
 
-    def call(self, method, path, body=None):
-        self.calls.append((method, path.split("?")[0], body))
+    def call(self, method, path, body=None, data=None):
+        self.calls.append((method, path.split("?")[0] if data is None else path, body if data is None else data))
         if method != "GET":
             return None
         if "/git/ref/tags/" in path:
@@ -304,7 +306,7 @@ class DraftTest(unittest.TestCase):
     def test_publish_only_what_the_job_proved(self):
         """The draft and its download agree, but are not what the log names."""
         self.releases.append(self.draft())
-        self.assertEqual(self.run_draft("publish", self.files, "0" * 64), (False, []))
+        self.assertEqual(self.run_draft("publish", self.files, "0" * 64, "--unsigned"), (False, []))
         self.releases[-1] = self.draft(assets=[self.file("a", b"changed"), self.sums])
         self.assertEqual(self.run_draft(*self.publish), (False, []))
         self.releases[-1] = self.draft(assets=[self.file("a", b"a"), self.sums, self.file("b", b"b")])
@@ -315,7 +317,71 @@ class DraftTest(unittest.TestCase):
         lines = f"{self.asset['digest'][7:]}  a\n{package['digest'][7:]}  {package['name']}\n"
         self.sums = self.file("checksums.txt", lines.encode())
         self.releases.append(self.draft(assets=[self.asset, self.sums, dict(package, name="p_0.1.3.rc.1.deb")]))
-        self.assertTrue(self.run_draft("publish", self.files, self.sums["digest"][7:])[0])
+        self.assertTrue(self.run_draft("publish", self.files, self.sums["digest"][7:], "--unsigned")[0])
+
+    def signature(self, tag="v0.1.3", commit=COMMIT, sums=None, end="A" * 86 + "==\n"):
+        sums = sums or self.sums["digest"][7:]
+        return f"agentsmith release signature v1\nversion {tag}\ncommit {commit}\nchecksums {sums}\nsignature {end}".encode()
+
+    def wrong_signatures(self):
+        return {
+            "another version": self.signature(tag="v0.1.2"),
+            "another commit": self.signature(commit="c" * 40),
+            "other files": self.signature(sums="0" * 64),
+            "cut off": self.signature(end="AAAA\n"),
+            "more": self.signature() + b"\n",
+            "a dot is no wildcard": self.signature(tag="v0x1.3"),
+            "empty": b"",
+        }
+
+    def test_publish_wants_a_signature(self):
+        self.releases.append(self.draft())
+        self.assertEqual(self.run_draft(*self.signed), (False, []))
+        self.releases[-1]["assets"].append(self.file("checksums.txt.sig", self.signature()))
+        self.assertTrue(self.run_draft(*self.signed)[0])
+        for why, text in self.wrong_signatures().items():
+            with self.subTest(why):
+                self.releases[-1]["assets"][-1] = self.file("checksums.txt.sig", text)
+                self.assertEqual(self.run_draft(*self.signed), (False, []))
+                self.assertEqual(self.run_draft(*self.publish), (False, []))
+
+    def test_attach(self):
+        self.releases.append(self.draft())
+        path = f"{self.files}/new.sig"
+        attach = ("attach", self.sums["digest"][7:], path)
+        for why, text in self.wrong_signatures().items():
+            with self.subTest(why):
+                self.file("new.sig", text)
+                self.assertEqual(self.run_draft(*attach), (False, []))
+        good = self.signature()
+        self.file("new.sig", good)
+        want = [("POST", "/repos/acme/web/releases/2/assets?name=checksums.txt.sig", good)]
+        self.assertEqual(self.run_draft(*attach), (True, want))
+        self.assertEqual(self.run_draft("attach", "0" * 64, path), (False, []))
+        for why, releases in {
+            "no draft": [],
+            "two drafts": [self.draft(), self.draft(id=3)],
+            "public already": [self.draft(draft=False)],
+            "signed already": [self.draft(assets=[self.asset, self.sums, {"name": "checksums.txt.sig"}])],
+            "other checksums": [self.draft(assets=[self.asset, dict(self.sums, digest="sha256:0")])],
+        }.items():
+            with self.subTest(why):
+                self.releases = releases
+                self.assertEqual(self.run_draft(*attach), (False, []))
+
+    def test_the_upload_goes_to_github(self):
+        """What is sent, without the fake call()."""
+        sent = []
+
+        def urlopen(request, timeout):
+            sent.append(request)
+            return io.BytesIO(b"{}")
+
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "FAKETOKEN"}), mock.patch.object(draft.urllib.request, "urlopen", urlopen):
+            draft.call("POST", "/x", data=b"text")
+            draft.call("PATCH", "/y", {"a": 1})
+        self.assertEqual([(r.full_url, r.data) for r in sent], [("https://uploads.github.com/x", b"text"), ("https://api.github.com/y", b'{"a": 1}')])
+        self.assertEqual(sent[0].get_header("Content-type"), "application/octet-stream")
 
     def test_delete(self):
         self.releases += [self.draft(), self.draft(id=3, draft=False), self.draft(id=4, tag_name="v0.1.4")]
@@ -324,6 +390,8 @@ class DraftTest(unittest.TestCase):
     def test_usage(self):
         self.assertEqual(self.run_draft("publish"), (False, []))
         self.assertEqual(self.run_draft(*self.publish[:2]), (False, []))
+        self.assertEqual(self.run_draft(*self.signed, "--other"), (False, []))
+        self.assertEqual(self.run_draft("check", self.files, "x", "--unsigned"), (False, []))
         self.assertEqual(self.run_draft(), (False, []))
 
 

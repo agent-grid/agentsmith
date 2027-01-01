@@ -72,7 +72,11 @@ release_publish="\${{ github.ref == 'refs/heads/main' && github.event_name == 'w
 expect ok release-main-dispatch "on: workflow_dispatch
 jobs:
   test: {if: \"$release_test\"}
-  release: {if: \"$release_publish\"}" release.yml
+  release: {if: \"$release_publish\"}
+  sign: {if: \"$release_publish\"}" release.yml
+expect fail release-sign-without-publish-input "on: workflow_dispatch
+jobs:
+  sign: {if: \"$release_test\"}" release.yml
 expect fail release-without-publish-input "on: workflow_dispatch
 jobs:
   release: {if: \"$release_test\"}" release.yml

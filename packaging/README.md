@@ -1,6 +1,6 @@
 # Packaging and releases
 
-Releases are built by [GoReleaser](https://goreleaser.com) from `.goreleaser.yaml`. An operator starts `release.yml` on `main` by hand; pushing a tag starts nothing. Its tests and its publishing job each run on a new Azure VM that is made for that one job and deleted afterwards. Only the publishing job can write to the repository.
+Releases are built by [GoReleaser](https://goreleaser.com) from `.goreleaser.yaml`. An operator starts `release.yml` on `main` by hand; pushing a tag starts nothing. Its tests, its publishing job and its signing job each run on a new Azure VM that is made for that one job and deleted afterwards. The tests can't write to the repository.
 
 ## What a release contains
 
@@ -9,6 +9,7 @@ Releases are built by [GoReleaser](https://goreleaser.com) from `.goreleaser.yam
 | `agentsmith-<os>-<arch>` for darwin and linux, amd64 and arm64 (standalone binaries built without cgo) | `scripts/install.sh`, which downloads exactly these names, and the dashboard's `/dl` |
 | `agentsmith-windows-<arch>.exe` and `agentsmith_<version>_windows_<arch>.zip` for amd64 and arm64 | The dashboard serves the executables to Windows agents. The ZIP is for manual downloads. |
 | `checksums.txt` (`<sha256>  <file>` lines for every artifact) | The installers refuse to run an executable whose hash is missing or different |
+| `checksums.txt.sig` (the version, the commit and the SHA-256 of `checksums.txt`, signed) | `release-sign verify`, and later the server's own updates (SPEC.md §9.2). The installers don't check it |
 | `install.sh` and `install.ps1` | The dashboard serves each installer. `install.sh` also installs directly from GitHub once the repository is public. |
 | `agentsmith_<version>_<os>_<arch>.tar.gz` (binary, LICENSE, THIRD_PARTY_NOTICES.md, README) | the Homebrew cask |
 | `.deb` and `.rpm` (binary at `/usr/bin/agentsmith`) | `dpkg -i` / `rpm -i`; they enable or start no service |
@@ -50,7 +51,7 @@ The order matters. A tag push runs the `release.yml` of the *tagged* commit, and
    gh api orgs/ORG/actions/runner-groups/GROUP_ID/runners --jq .total_count      # 0
    ```
 
-   Whoever may register runners in the organization could add one with our labels. So `VM run` reads the group again while the job waits, and goes on only when it is empty. It registers our runner and checks that it is alone, until the job has ended. As soon as the job starts, it compares the runner's name and id with ours. It also looks at the run's other job. If another runner is in the group or had a job, it cancels the run at once and says so. Nothing looks between the two commands, so start `run publish` right after `run build`: it finds out what happened in between. Give each command once per run: a job that has had a runner looks to a second one like a job that was taken. **If another runner had a job, treat all that the job could read as exposed, and stop: no second try before that is cleared up.** If it says that the run is not cancelled, run the command that it prints.
+   Whoever may register runners in the organization could add one with our labels. So `VM run` reads the group again while the job waits, and goes on only when it is empty. It registers our runner and checks that it is alone, until the job has ended. As soon as the job starts, it compares the runner's name and id with ours. It also looks at the run's other jobs. If another runner is in the group or had a job, it cancels the run at once and says so. Nothing looks between two commands, so start each one right after the one before: it finds out what happened in between. Give each command once per run: a job that has had a runner looks to a second one like a job that was taken. **If another runner had a job, treat all that the job could read as exposed, and stop: no second try before that is cleared up. For the job `sign` that is the release key: [change it](#the-release-key).** If it says that the run is not cancelled, run the command that it prints.
 
 2. **Trial**, before there is a tag:
 
@@ -78,7 +79,7 @@ The order matters. A tag push runs the `release.yml` of the *tagged* commit, and
    ```
 
    Tag and push in one line, so that a failed tag pushes nothing, such as one left from an earlier try.
-5. **Build the release as a draft.** Start the second VM only once the test job has passed; the script refuses before that. `publish` here only uploads: nothing becomes public in this step. `NUMBER` is the one that `run build` printed: "the job test runs on NAME, runner NUMBER". With a wrong one the run is cancelled.
+5. **Build the release as a draft, and sign it.** Start each VM only once the job before has passed; the script refuses before that. `publish` here only uploads: nothing becomes public in this step. `NUMBER` is the one that `run build` printed: "the job test runs on NAME, runner NUMBER". `NUMBER2` is the one that `run publish` printed. With a wrong one the run is cancelled.
 
    ```sh
    gh workflow enable release.yml
@@ -86,30 +87,32 @@ The order matters. A tag push runs the `release.yml` of the *tagged* commit, and
    gh run list --workflow release.yml --limit 1
    TOKEN | VM run build --run RUN_ID
    TOKEN | VM run publish --run RUN_ID --tested-by NUMBER
+   TOKEN | VM run sign --run RUN_ID --tested-by NUMBER --built-by NUMBER2
    gh workflow disable release.yml
    ```
 
-   The job uploads a draft, proves its files and compares them with what GitHub holds. If anything fails, it deletes the draft. If the VM dies in between, the draft stays: only people with write access see it, and the next run for the tag deletes it. To delete it by hand (this never deletes a published release):
+   The release job uploads a draft, proves its files and compares them with what GitHub holds. If anything fails, it deletes the draft. The sign job adds `checksums.txt.sig`. If that fails, the draft stays without it and can't be published: start again from the first command of this step. If the VM dies in between, the draft stays: only people with write access see it, and the next run for the tag deletes it. To delete it by hand (this never deletes a published release):
 
    ```sh
    GITHUB_TOKEN=$(gh auth token) GITHUB_REPOSITORY=ORG/REPO RELEASE_TAG='<new version>' python3 scripts/release-draft.py delete
    ```
 
-6. **Make it public.** Only if both `VM run` commands exited 0. Compare the runner of each job with the name and number that `VM run` printed:
+6. **Make it public.** Only if all three `VM run` commands exited 0. Compare the runner of each job with the name and number that `VM run` printed:
 
    ```sh
    gh api repos/ORG/REPO/actions/runs/RUN_ID/jobs --jq '.jobs[] | [.name, .conclusion, .runner_name, .runner_id]'
    ```
 
-   Then download the draft to a new directory and publish it. `SHA256` is the last line under `checksums.txt` in the log of the `release` job:
+   Then download the draft to a new directory, check the signature and publish it. `SHA256` is the last line under `checksums.txt` in the log of the `release` job:
 
    ```sh
    gh release download '<new version>' --repo ORG/REPO --dir proven
+   go run ./scripts/release-sign verify proven '<new version>' '<sha>' &&
    GITHUB_TOKEN=$(gh auth token) GITHUB_REPOSITORY=ORG/REPO RELEASE_TAG='<new version>' RELEASE_COMMIT='<sha>' \
      python3 scripts/release-draft.py publish proven SHA256
    ```
 
-   It refuses unless the files are exactly those that the job proved and the draft holds. It reads the tag from GitHub once more: when that is no longer the released commit, it deletes the draft. `releases/latest` (the README's one-line install) moves only to the highest version, and never to a pre-release such as `v0.2.0-rc.1`.
+   It refuses unless the files are exactly those that the job proved and the draft holds, and unless there is a signature for them. Whether that signature is good only the line before says, so don't leave it out. `--unsigned` after `SHA256` publishes a release without a signature, for when there is no key: no server will install it by itself. It reads the tag from GitHub once more: when that is no longer the released commit, it deletes the draft. `releases/latest` (the README's one-line install) moves only to the highest version, and never to a pre-release such as `v0.2.0-rc.1`.
 
 7. **After.** `VM status` exits 0. If not, `VM sweep`, and `TOKEN | VM sweep --registrations` after a killed run.
 8. Check the exact tag you cut, not "latest" (which skips pre-releases). Download it as in step 6, to a new `proven` directory, verify it, and install from it on a scratch machine through a local server:
@@ -136,13 +139,42 @@ goreleaser check
 goreleaser release --snapshot --clean    # output in dist/
 ```
 
+### The release key
+
+One Ed25519 key signs every release. Its private half is only in the secret `RELEASE_SIGNING_KEY` of the environment `release-signing`, its public half in `keys` in [`internal/release`](../internal/release/release.go). SPEC.md §9.2 has the rules.
+
+1. **The environment first.** It admits the branch `main` only and has no reviewer. Until it exists, start no release: GitHub makes a missing environment by itself when a job names it, without any rule.
+
+   ```sh
+   printf '%s' '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}' |
+     gh api -X PUT repos/ORG/REPO/environments/release-signing --input -
+   gh api -X POST repos/ORG/REPO/environments/release-signing/deployment-branch-policies -f name=main -f type=branch
+   gh api repos/ORG/REPO/environments/release-signing/deployment-branch-policies --jq '[.branch_policies[] | [.name, .type]]'   # [["main","branch"]]
+   ```
+
+2. **The key**, in one step straight into the secret. The private half is shown nowhere and there is no copy. The public half is printed.
+
+   ```sh
+   go run ./scripts/release-sign keygen | gh secret set RELEASE_SIGNING_KEY --repo ORG/REPO --env release-signing
+   ```
+
+3. **The public half** goes into `keys` with a pull request. Until it is merged, the sign job refuses: nobody could check what it signs.
+
+**To change the key:**
+
+1. Make the new one as above, but into the secret `RELEASE_SIGNING_KEY_NEXT` of the same environment.
+2. Add its public half to `keys`, beside the old one, and release that. The old key signs this release.
+3. Once every server runs it, let the `sign` job read the new secret, and take out the old public half and the old secret. A server that missed step 2 refuses what comes after, and needs one version by hand.
+
+**If the key is lost or stolen:** switch off automatic updates, delete the secret, make a new key with its public half in place of the old one, and install the next version by hand once.
+
 ### Release VMs
 
 [`release_vm.py`](../scripts/release-vm/release_vm.py) makes one VM for one job. SPEC.md §11 (Releases) has the rules it keeps.
 
 | Command | What it does |
 |---|---|
-| `run build --run ID`, `run publish --run ID --tested-by NUMBER` | One VM for the job that waits in that run. Deletes it, prints the VM-minutes used, and exits 0 only if the job succeeded and everything is gone. A disk that is left without our tag is named, for you to delete by hand. Don't leave the terminal paused with Ctrl-S: that can hold up the deletion. |
+| `run build --run ID`, `run publish --run ID --tested-by NUMBER`, `run sign --run ID --tested-by NUMBER --built-by NUMBER` | One VM for the job that waits in that run. Deletes it, prints the VM-minutes used, and exits 0 only if the job succeeded and everything is gone. A disk that is left without our tag is named, for you to delete by hand. Don't leave the terminal paused with Ctrl-S: that can hold up the deletion. |
 | `run --upgrade --run ID --checksums SHA256` | The upgrade test. No runner, no secret on the VM. |
 | `run --probe` | Sends a harmless marker the way the registration is sent, and reports where the VM can still find it. Run it after every change to the script or the Azure setup, and look for the marker in the activity log and the deployment history yourself. |
 | `sweep` | Deletes what is past its end time, for when `run` was killed. `--all` takes running VMs too, `--registrations` also removes runners without a VM from GitHub. |
@@ -150,7 +182,7 @@ goreleaser release --snapshot --clean    # output in dist/
 
 **Settings.** Copy [`example.env`](../scripts/release-vm/example.env) to a place outside the repository. The resource group holds nothing else, is tagged `agentsmith-role=release`, and has one virtual network whose subnet has a security group with a rule that denies all inbound traffic. The script checks both.
 
-**Tokens.** `run build`, `run publish` and `sweep --registrations` need a fine-grained token with only the organization permission *Self-hosted runners: read and write*. Pass it on standard input or with `--token-fd N`. It can't cancel a run: for that the script uses the login of `gh`. Azure access is the login of `az`.
+**Tokens.** `run build`, `run publish`, `run sign` and `sweep --registrations` need a fine-grained token with only the organization permission *Self-hosted runners: read and write*. Pass it on standard input or with `--token-fd N`. It can't cancel a run: for that the script uses the login of `gh`. Azure access is the login of `az`.
 
 **A newer runner.** `run` refuses to start when GitHub has released a newer runner than the pinned one, and says which two lines to change.
 

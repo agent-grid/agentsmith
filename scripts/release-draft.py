@@ -5,12 +5,18 @@
                                      drafts that an earlier run left
   release-draft.py check FILES       fail unless the tag's draft holds exactly
                                      the files in FILES
-  release-draft.py publish FILES SHA256
+  release-draft.py attach SHA256 SIGNATURE
+                                     add the file SIGNATURE to the tag's draft as
+                                     checksums.txt.sig, if it names this tag,
+                                     RELEASE_COMMIT and SHA256, which is that of
+                                     checksums.txt in the draft
+  release-draft.py publish FILES SHA256 [--unsigned]
                                      check, and publish the draft if FILES are
                                      what the job proved and the tag is still
                                      RELEASE_COMMIT's; delete it if the tag
                                      isn't. SHA256 is that of checksums.txt in
-                                     the job's log
+                                     the job's log. Without checksums.txt.sig it
+                                     refuses, unless told --unsigned
   release-draft.py delete            delete the tag's drafts, never a release
 
 GoReleaser builds and uploads in one go, and its free version has no step in
@@ -19,8 +25,9 @@ the repository see, proves it with release-proof.py and leaves it. No workflow
 publishes: an operator does, with a fresh download of the draft, after checking
 that the job ran on our own runner (packaging/README.md). The next run for the
 tag removes a draft that was left, or an operator does with `delete`. Reads
-GITHUB_TOKEN, GITHUB_REPOSITORY and RELEASE_TAG, and for `publish` also
-RELEASE_COMMIT.
+GITHUB_TOKEN, GITHUB_REPOSITORY and RELEASE_TAG, and for `attach` and `publish`
+also RELEASE_COMMIT. Whether a signature is good only `release-sign verify` can
+say: this script compares what it is for.
 """
 
 import hashlib
@@ -32,13 +39,18 @@ import urllib.error
 import urllib.request
 
 API = "https://api.github.com"
+UPLOADS = "https://uploads.github.com"
+SIGNATURE = "checksums.txt.sig"
 
 
-def call(method, path, body=None):
-    request = urllib.request.Request(API + path, method=method)
+def call(method, path, body=None, data=None):
+    """body is sent as JSON, data as the contents of a new file of a release."""
+    request = urllib.request.Request((API if data is None else UPLOADS) + path, method=method)
     request.add_header("Authorization", "Bearer " + os.environ["GITHUB_TOKEN"])
     request.add_header("Accept", "application/vnd.github+json")
-    request.data = json.dumps(body).encode() if body else None
+    request.data = json.dumps(body).encode() if body else data
+    if data is not None:
+        request.add_header("Content-Type", "application/octet-stream")
     try:
         with urllib.request.urlopen(request, timeout=60) as answer:
             return json.loads(answer.read() or b"null")
@@ -94,14 +106,24 @@ def digests(directory):
     return found
 
 
+def check_signature(path, tag, commit, checksums):
+    """The signature file is for this release. internal/release has the format."""
+    with open(path, "rb") as f:
+        text = f.read()
+    want = f"agentsmith release signature v1\nversion {tag}\ncommit {commit}\nchecksums {checksums}\nsignature "
+    if not re.fullmatch(re.escape(want.encode()) + rb"[A-Za-z0-9+/]{86}==\n", text):
+        sys.exit("release-draft: the signature is not for this release")
+
+
 def check_proven(directory, files, checksums):
-    """checksums.txt is the one that the job proved, and names all the others."""
+    """checksums.txt is the one that the job proved, and names all the others
+    but its own signature."""
     if files.get("checksums.txt") != "sha256:" + checksums:
         sys.exit("release-draft: checksums.txt is not the one that the job proved")
     with open(os.path.join(directory, "checksums.txt")) as f:
         lines = [line.split() for line in f.read().splitlines()]
     listed = {name.lstrip("*").replace("~", "."): "sha256:" + digest for digest, name in lines}
-    if listed != {n: d for n, d in files.items() if n != "checksums.txt"}:
+    if listed != {n: d for n, d in files.items() if n not in ("checksums.txt", SIGNATURE)}:
         sys.exit("release-draft: the files are not those in checksums.txt")
 
 
@@ -122,7 +144,20 @@ def main():
             call("DELETE", f"/repos/{repo}/releases/{draft['id']}")
             print(f"release-draft: deleted a draft of {tag}")
         print(f"release-draft: {tag} has no draft")
-    elif (command, len(sys.argv)) in (("check", 3), ("publish", 4)):
+    elif command == "attach" and len(sys.argv) == 4:
+        if len(releases) != 1 or len(drafts) != 1:
+            sys.exit(f"release-draft: {tag} should have one draft and no release")
+        uploaded = {a["name"]: a.get("digest") for a in drafts[0]["assets"]}
+        if uploaded.get("checksums.txt") != "sha256:" + sys.argv[2]:
+            sys.exit("release-draft: checksums.txt in the draft is not the one that the job proved")
+        if SIGNATURE in uploaded:
+            sys.exit("release-draft: the draft has a signature already")
+        check_signature(sys.argv[3], tag, os.environ["RELEASE_COMMIT"], sys.argv[2])
+        with open(sys.argv[3], "rb") as f:
+            call("POST", f"/repos/{repo}/releases/{drafts[0]['id']}/assets?name={SIGNATURE}", data=f.read())
+        print(f"release-draft: the draft of {tag} is signed. It is not public")
+    elif (command, len(sys.argv)) in (("check", 3), ("publish", 4)) or (
+            command == "publish" and sys.argv[4:] == ["--unsigned"]):
         if len(releases) != 1 or len(drafts) != 1:
             sys.exit(f"release-draft: {tag} should have one draft and no release")
         uploaded = {a["name"]: a.get("digest") for a in drafts[0]["assets"]}
@@ -134,6 +169,10 @@ def main():
             print(f"release-draft: the draft of {tag} holds the {len(proven)} proven files. It is not public")
             return
         check_proven(sys.argv[2], proven, sys.argv[3])
+        if SIGNATURE in proven:
+            check_signature(os.path.join(sys.argv[2], SIGNATURE), tag, os.environ["RELEASE_COMMIT"], sys.argv[3])
+        elif len(sys.argv) == 4:
+            sys.exit(f"release-draft: {SIGNATURE} is missing: the release is not signed")
         try:  # the last thing before it is public
             check_tag(repo, tag, os.environ["RELEASE_COMMIT"])
         except (SystemExit, KeyError, TypeError):
@@ -144,7 +183,8 @@ def main():
         call("PATCH", f"/repos/{repo}/releases/{drafts[0]['id']}", {"draft": False, "make_latest": latest})
         print(f"release-draft: published {tag} with {len(proven)} files, latest: {latest}")
     else:
-        sys.exit("usage: release-draft.py clear | check FILES | publish FILES SHA256 | delete")
+        sys.exit("usage: release-draft.py clear | check FILES | attach SHA256 SIGNATURE | "
+                 "publish FILES SHA256 [--unsigned] | delete")
 
 
 if __name__ == "__main__":

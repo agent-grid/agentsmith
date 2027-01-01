@@ -284,21 +284,51 @@ done
 expect fail deploy-build-no-trigger "$deploy_job" deploy-build.yml
 
 # The release group and release.yml go together, one label for each job. The
-# file starts by hand only, and only its release job may write.
+# file starts by hand only, and only its release and sign jobs may write.
 release_head='on: {workflow_dispatch: {}}
 permissions: {contents: read}'
 build_selector='{group: agentsmith-release, labels: [agentsmith-release-build]}'
 publish_selector='{group: agentsmith-release, labels: [agentsmith-release-publish]}'
+sign_selector='{group: agentsmith-release, labels: [agentsmith-release-sign]}'
 release_jobs="jobs:
   test: {runs-on: $build_selector}
   release: {runs-on: $publish_selector, permissions: {contents: write}}"
 expect ok release "$release_head
 $release_jobs" release.yml
+key='env: {K: "${{ secrets.RELEASE_SIGNING_KEY }}"}'
+sign_job="sign: {runs-on: $sign_selector, environment: release-signing, permissions: {contents: write}, $key}"
+expect ok release-signed "$release_head
+$release_jobs
+  $sign_job" release.yml
+expect fail release-sign-more-access "$release_head
+$release_jobs
+  sign: {runs-on: $sign_selector, environment: release-signing, permissions: {contents: write, actions: write}}" release.yml
+# The environment with the release key, and the key, are for the sign job alone.
+for environment in release-signing Release-Signing '{name: release-signing}' '"${{ inputs.x }}"' release github-pages; do
+	expect fail "environment-release-$environment" "$release_head
+jobs: {release: {runs-on: $publish_selector, environment: $environment}}" release.yml
+	expect fail "environment-ci-$environment" "jobs: {policy: {runs-on: $linux_selector, environment: $environment}}" ci.yml
+	expect fail "environment-pages-build-$environment" "jobs: {build: {runs-on: $linux_selector, environment: $environment}}" pages.yml
+done
+for environment in release-signing '{name: release-signing}' '{name: "${{ inputs.x }}"}'; do
+	expect fail "environment-pages-$environment" "jobs: {deploy: {runs-on: $linux_selector, environment: $environment}}" pages.yml
+done
+expect ok environment-pages "jobs: {deploy: {runs-on: $linux_selector, environment: {name: github-pages, url: x}}}" pages.yml
+for environment in release github-pages '{name: release-signing}' '"${{ inputs.x }}"'; do
+	expect fail "environment-sign-$environment" "$release_head
+jobs: {sign: {runs-on: $sign_selector, environment: $environment}}" release.yml
+done
+expect fail release-key-in-release "$release_head
+jobs: {release: {runs-on: $publish_selector, $key}}" release.yml
+expect fail release-key-for-all-jobs "$release_head
+$key
+$release_jobs" release.yml
+expect fail release-key-in-ci "jobs: {policy: {runs-on: $linux_selector, $key}}" ci.yml
 release_job() { # NAME JOB RUNS_ON [MORE]
 	expect fail "release-$1" "$release_head
 jobs: {$2: {runs-on: $3${4:-}}}" release.yml
 }
-for job in test release; do
+for job in test release sign; do
 	release_job "light-$job" "$job" "$light_selector"
 	release_job "shared-$job" "$job" "$linux_selector"
 	release_job "ci-group-only-$job" "$job" "$any_selector"
@@ -309,6 +339,8 @@ for job in test release; do
 done
 release_job swapped-test test "$publish_selector"
 release_job swapped-release release "$build_selector"
+release_job swapped-sign sign "$publish_selector"
+release_job sign-label-release release "$sign_selector"
 release_job other-job other "$publish_selector"
 release_job uses release "$publish_selector" ', uses: ./x.yml'
 release_job wrong-group release '{group: agentsmith-ci, labels: [agentsmith-release-publish]}'
@@ -375,7 +407,7 @@ done
 # A runner has the label stop-hold only while its machine is held before a stop.
 # A job that asks for it would go to just that machine, and be lost with it.
 for target in ci.yml:policy ci.yml:race-server-first pages.yml:build bench-self-hosted.yml:benchmark \
-	deploy-build.yml:build release.yml:test release.yml:release; do
+	deploy-build.yml:build release.yml:test release.yml:release release.yml:sign; do
 	case "$target" in
 		deploy-build.yml:*) on=$main_only ;;
 		release.yml:*) on=$release_head ;;
