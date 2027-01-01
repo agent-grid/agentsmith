@@ -5,9 +5,11 @@
 #
 # release.yml (that exact file name) uses the agentsmith-release group and no
 # other file may: its test job the agentsmith-release-build label, its release
-# job agentsmith-release-publish. Each job there gets a new VM of its own
-# (scripts/release-vm). The file must start by hand only, and only its release
-# job may hold more than read access.
+# job agentsmith-release-publish, its sign job agentsmith-release-sign. Each job
+# there gets a new VM of its own (scripts/release-vm). The file must start by
+# hand only, and only its release and sign jobs may hold more than read access.
+# Only the sign job may name the environment release-signing, which has the
+# release key. pages.yml's deploy job has the only other environment.
 #
 # Each workflow is parsed as YAML (yq, pinned by scripts/ci-tool.sh), so
 # quoted or escaped keys and flow mappings are seen as GitHub sees them.
@@ -73,9 +75,9 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 				echo "$f: releases must run on workflow_dispatch only" >&2
 				bad=1
 			fi
-			if ! access=$("$yq" -o=json -I=0 '[.permissions, .jobs.test.permissions, .jobs.release.permissions // {"contents": "write"}]' "$f" 2>/dev/null) ||
-				[ "$access" != '[{"contents":"read"},null,{"contents":"write"}]' ]; then
-				echo "$f: only the release job may have write access, and only to contents" >&2
+			if ! access=$("$yq" -o=json -I=0 '[.permissions, .jobs.test.permissions, .jobs.release.permissions // {"contents": "write"}, .jobs.sign.permissions // {"contents": "write"}]' "$f" 2>/dev/null) ||
+				[ "$access" != '[{"contents":"read"},null,{"contents":"write"},{"contents":"write"}]' ]; then
+				echo "$f: only the release and sign jobs may have write access, and only to contents" >&2
 				bad=1
 			fi
 			;;
@@ -107,12 +109,39 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 			and $selector.group == "agentsmith-release" and ($list | type) == "!!seq"
 			and ($list | length) == 1 and $count == 1 and $file == "release.yml"
 			and ((.key == "test" and $labels[0] == "agentsmith-release-build")
-				or (.key == "release" and $labels[0] == "agentsmith-release-publish"))) as $publisher
+				or (.key == "release" and $labels[0] == "agentsmith-release-publish")
+				or (.key == "sign" and $labels[0] == "agentsmith-release-sign"))) as $publisher
 		| select(((.value | has("uses") | not) and ($shared or $publisher)) | not)
 		| .key' "$f" 2>&1); then
 		echo "$f: unable to check runs-on: $jobs" >&2
 		bad=1
 		continue
+	fi
+	# Any other environment, one from an expression included, could be the one
+	# with the key.
+	# shellcheck disable=SC2016  # yq variables are literal
+	if ! keyed=$(WORKFLOW_FILE="$workflow" "$yq" -r '
+		strenv(WORKFLOW_FILE) as $file
+		| (.jobs // {}) | to_entries | .[]
+		| (.value.environment // "") as $environment
+		| ((($environment | type) == "!!str" and $environment == "")
+			or ($file == "release.yml" and .key == "sign" and ($environment | type) == "!!str" and $environment == "release-signing")
+			or ($file == "pages.yml" and .key == "deploy" and ($environment | type) == "!!map" and $environment.name == "github-pages")) as $known
+		| select($known | not)
+		| .key' "$f" 2>&1); then
+		echo "$f: unable to check environments: $keyed" >&2
+		bad=1
+		continue
+	fi
+	for j in $keyed; do
+		echo "$f: job $j must not use this environment" >&2
+		bad=1
+	done
+	if ! named=$(WORKFLOW_FILE="$workflow" "$yq" -o=json '
+		del(select(strenv(WORKFLOW_FILE) == "release.yml") | .jobs.sign)' "$f" 2>&1) ||
+		printf '%s\n' "$named" | grep -qi RELEASE_SIGNING_KEY; then
+		echo "$f: only the sign job of release.yml may name the release key" >&2
+		bad=1
 	fi
 	for j in $jobs; do
 		echo "$f: job $j must use an approved runs-on selector for this job (reusable workflow calls are refused)" >&2

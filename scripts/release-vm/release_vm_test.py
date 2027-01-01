@@ -64,6 +64,7 @@ esac
 """
 
 PUBLISH = ("run", "publish", "--run", str(RUN), "--tested-by", "39")
+SIGN = ("run", "sign", "--run", str(RUN), "--tested-by", "39", "--built-by", "38")
 
 
 def vm_name(role="build"):
@@ -93,6 +94,7 @@ class Cloud:
         self.other_runs = []
         self.test_job = {"name": "test", "status": "queued", "conclusion": None, "runner_name": ""}
         self.release_job = {"name": "release", "status": "queued", "conclusion": None, "runner_name": ""}
+        self.sign_job = {"name": "sign", "status": "queued", "conclusion": None, "runner_name": ""}
         self.vm_comes_online = True
         self.conclusion = "success"
         self.keep_parts = False  # deleting a VM leaves its parts
@@ -182,14 +184,17 @@ class Cloud:
     # GitHub
 
     def job(self, vm):
-        return self.release_job if "publish" in vm else self.test_job
+        return {"publish": self.release_job, "sign": self.sign_job}.get(vm.split("-")[1], self.test_job)
+
+    def all_jobs(self):
+        return [self.test_job, self.release_job, self.sign_job]
 
     def github(self, method, path, body):
         actions = f"/repos/{REPO}/actions"
         if path == "/repos/actions/runner/releases/latest":
             return 200, {"tag_name": self.latest_runner}
         if path == f"{actions}/runs/{RUN}":
-            ended = all(job["status"] == "completed" for job in (self.test_job, self.release_job))
+            ended = all(job["status"] == "completed" for job in self.all_jobs())
             status = "completed" if ended else "in_progress"
             return 200, {"path": ".github/workflows/release.yml", "event": "workflow_dispatch", "head_branch": "main", "status": status}
         if path == actions + "/workflows/release.yml/runs":
@@ -197,7 +202,7 @@ class Cloud:
             return 200, {"total_count": len(runs), "workflow_runs": runs}
         if path == f"{actions}/runs/{RUN}/jobs":
             self.advance()
-            return 200, {"total_count": 2, "jobs": [self.test_job, self.release_job]}
+            return 200, {"total_count": 3, "jobs": self.all_jobs()}
         if path == f"{actions}/runs/{RUN}/artifacts":
             return 200, {"total_count": len(self.artifacts), "artifacts": self.artifacts}
         if path == actions + "/artifacts/6/zip":
@@ -389,6 +394,62 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(self.cloud.labels, ["agentsmith-release-publish"])
         self.assertEmpty()
 
+    def built(self, name=vm_name("publish"), number=38):
+        self.tested()
+        self.cloud.release_job.update(status="completed", conclusion="success", runner_name=name, runner_id=number)
+
+    def test_sign(self):
+        self.built()
+        code, output = self.script(*SIGN)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.cloud.labels, ["agentsmith-release-sign"])
+        self.assertEmpty()
+
+    def test_sign_waits_for_the_release_job(self):
+        self.built()
+        for job in (self.cloud.release_job, self.cloud.test_job):
+            for conclusion in ("failure", None):
+                job.update(conclusion=conclusion)
+                code, output = self.script(*SIGN)
+                self.assertEqual((code, self.cloud.runners), (1, {}), output)
+                self.assertIn(f"the {job['name']} job of that run has not passed", output)
+            job.update(conclusion="success")
+
+    def test_another_runner_had_a_job_before_signing(self):
+        for name, number in (("someone-else", 9), ("someone-else", 38), (vm_name("publish"), 9), (vm_name(), 38), (vm_name("sign"), 38), (None, None)):
+            with self.subTest(name=name, number=number):
+                self.built(name, number)
+                self.assertStoppedBefore("ANOTHER RUNNER TOOK THE JOB release", arguments=SIGN)
+        self.built()
+        self.tested("someone-else", 39)
+        self.assertStoppedBefore("ANOTHER RUNNER TOOK THE JOB test", arguments=SIGN)
+        self.built()
+        self.cloud.sign_job.update(status="in_progress", runner_name="someone-else", runner_id=9)
+        self.assertStoppedBefore("ANOTHER RUNNER TOOK THE JOB sign", arguments=SIGN)
+
+    def test_another_runner_has_the_sign_job_during_the_release(self):
+        class Next(Cloud):
+            def advance(self):
+                super().advance()
+                if self.polls == 5:
+                    self.sign_job.update(status="in_progress", runner_name="someone-else", runner_id=9)
+
+        self.use(Next())
+        self.tested()
+        self.assertStopped("ANOTHER RUNNER TOOK THE JOB sign: 'someone-else', runner 9", arguments=PUBLISH)
+
+    def test_the_vm_before_is_still_registered(self):
+        """GitHub may list our last runner a little longer. Its name alone is not enough."""
+        self.built()
+        ours = vm_name("publish")
+        self.cloud.add("Microsoft.Compute/virtualMachines", ours, {release_vm.VM_TAG: ours})
+        self.cloud.vm_comes_online = False
+        for number, text in ((38, "a VM of ours is at work"), (9, "somebody else's runner")):
+            self.cloud.runners = {ours: number}
+            code, output = self.script(*SIGN)
+            self.assertEqual(code, 1, output)
+            self.assertIn(text, output)
+
     def test_publish_waits_for_the_tests(self):
         for conclusion in (None, "failure", "cancelled"):
             self.cloud.test_job.update(conclusion=conclusion)
@@ -397,7 +458,7 @@ class ScriptTest(unittest.TestCase):
             self.assertIn("has not passed", output)
 
     def test_publish_needs_the_number_of_the_tester(self):
-        for arguments in (PUBLISH[:-2], ("run", "build", "--run", str(RUN), "--tested-by", "39"), ("run", "--probe", "--tested-by", "39")):
+        for arguments in (PUBLISH[:-2], SIGN[:-2], SIGN[:4] + SIGN[6:], PUBLISH + SIGN[6:], SIGN[:-1] + ("0",), ("run", "build", "--run", str(RUN), "--tested-by", "39"), ("run", "--probe", "--tested-by", "39")):
             code, output = self.script(*arguments)
             self.assertEqual((code, self.cloud.log), (1, []), output)
             self.assertIn("--tested-by", output)
@@ -463,6 +524,8 @@ class ScriptTest(unittest.TestCase):
         for status, runners in (("in_progress", {"someone-else": 9}), ("in_progress", {}), ("completed", {})):
             with self.subTest(status=status, runners=runners):
                 self.cloud.release_job.update(status=status)
+                if status == "completed":
+                    self.cloud.sign_job.update(status=status, conclusion="skipped")
                 self.cloud.runners = runners
                 ended = status == "completed"  # so there is nothing to cancel
                 self.assertStoppedBefore("ANOTHER RUNNER TOOK THE JOB release", "counts as exposed", cancelled=not ended, arguments=PUBLISH)
@@ -490,7 +553,8 @@ class ScriptTest(unittest.TestCase):
 
     def test_a_trial_that_another_runner_had(self):
         self.cloud.test_job.update(status="completed", conclusion="success", runner_name="someone-else", runner_id=9)
-        self.cloud.release_job.update(status="completed", conclusion="skipped")
+        for job in (self.cloud.release_job, self.cloud.sign_job):
+            job.update(status="completed", conclusion="skipped")
         self.assertStoppedBefore("ANOTHER RUNNER TOOK THE JOB test", "The run has ended", cancelled=False)
 
     def test_another_runner_had_the_test_job(self):
@@ -502,7 +566,7 @@ class ScriptTest(unittest.TestCase):
                 self.assertStoppedBefore("ANOTHER RUNNER TOOK THE JOB test", arguments=PUBLISH)
 
     def test_the_run_has_ended(self):
-        for job in (self.cloud.test_job, self.cloud.release_job):
+        for job in self.cloud.all_jobs():
             job.update(status="completed", conclusion="cancelled")
         self.assertStoppedBefore("that run has ended", cancelled=False)
 
@@ -964,6 +1028,7 @@ class PartsTest(unittest.TestCase):
             self.assertIn(f"labels: [{label}]", text)
         self.assertEqual(release_vm.LIFE["build"], 80 * 60)
         self.assertEqual(release_vm.LIFE["publish"], 40 * 60)
+        self.assertEqual(release_vm.LIFE["sign"], 30 * 60)
 
     def bash(self, text, *arguments):
         return subprocess.run(["bash", "-c", text, "bash", *arguments], capture_output=True, text=True, timeout=60)

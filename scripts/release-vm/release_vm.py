@@ -3,6 +3,7 @@
 
   release_vm.py --config FILE run build --run RUN_ID   < token
   release_vm.py --config FILE run publish --run RUN_ID --tested-by NUMBER   < token
+  release_vm.py --config FILE run sign --run RUN_ID --tested-by NUMBER --built-by NUMBER   < token
   release_vm.py --config FILE run --probe
   release_vm.py --config FILE run --upgrade --run RUN_ID --checksums SHA256   < token
   release_vm.py --config FILE sweep [--older-than MINUTES | --all] [--registrations < token]
@@ -25,10 +26,11 @@ this process except to GitHub. Azure is reached with the login of `az`.
 
 Whoever may register runners in the organization could add one with our labels.
 So `run` starts only with an empty runner group, checks until the job has ended
-that ours is the only one, and compares the runner of both jobs with ours by
+that ours is the only one, and compares the runner of each job with ours by
 name and id. If another one is there or had a job, it cancels the run with the
-login of `gh`. Between `run build` and `run publish` nothing looks: `run
-publish` finds out what happened then.
+login of `gh`. Between `run build`, `run publish` and `run sign` nothing looks:
+the next one finds out what happened then. After `run sign` the operator
+compares once more (packaging/README.md).
 
 The registration (GitHub's just-in-time config) is a secret, so:
 
@@ -79,20 +81,21 @@ RUNNER_SHA256 = "54f810059f43463d2caf9d57fec2fc04fab8f57fd207c6d77be57ff7f07ba11
 UPGRADE_FROM = "v0.1.2"
 
 GROUP = "agentsmith-release"  # the runner group
-JOBS = {  # role: (job in release.yml, its label)
+JOBS = {  # role: (job in release.yml, its label), in the order they run
     "build": ("test", "agentsmith-release-build"),
     "publish": ("release", "agentsmith-release-publish"),
+    "sign": ("sign", "agentsmith-release-sign"),
 }
 WORKFLOW = ".github/workflows/release.yml"
 
 ROLE_TAG, ROLE = "agentsmith-role", "release"  # on the resource group
 VM_TAG = "agentsmith-release-vm"  # on everything made here: the VM's name
 EXPIRES_TAG = "agentsmith-release-expires"
-NAME = re.compile(r"release-(?:build|publish|probe|upgrade)-[0-9a-f]{12}")
+NAME = re.compile(r"release-(?:build|publish|sign|probe|upgrade)-[0-9a-f]{12}")
 
 MINUTE = 60
-JOB_LIMIT = {"build": 60 * MINUTE, "publish": 20 * MINUTE, "probe": 0, "upgrade": 0}  # timeout-minutes in release.yml
-LIFE = {"build": 80 * MINUTE, "publish": 40 * MINUTE, "probe": 40 * MINUTE, "upgrade": 40 * MINUTE}  # all of a VM's life
+JOB_LIMIT = {"build": 60 * MINUTE, "publish": 20 * MINUTE, "sign": 10 * MINUTE, "probe": 0, "upgrade": 0}  # timeout-minutes in release.yml
+LIFE = {"build": 80 * MINUTE, "publish": 40 * MINUTE, "sign": 30 * MINUTE, "probe": 40 * MINUTE, "upgrade": 40 * MINUTE}  # all of a VM's life
 AROUND = 15 * MINUTE  # at least, for what comes before and after the job
 if any(LIFE[role] < JOB_LIMIT[role] + AROUND for role in LIFE):
     raise SystemExit("release_vm: LIFE is too short for JOB_LIMIT")
@@ -591,10 +594,10 @@ class GitHub:
                 return found
         raise Fail(f"{what}: the list does not end")
 
-    def check_group(self, vms, tested_by):
+    def check_group(self, vms, earlier):
         """The runner group's id, when only release.yml on main can use it and
-        no runner is in it. vms are the names of the VMs that we have. The one
-        that had the test job must also have the id tested_by, when we know it."""
+        no runner is in it. vms are the names of the VMs that we have. One
+        that had an earlier job must also have its id in earlier, {role: id}."""
         found = [g for g in self.pages("reading the runner groups", f"/orgs/{self.org}/actions/runner-groups", "runner_groups") if g.get("name") == GROUP]
         if len(found) != 1:
             raise Fail(f"there is not exactly one runner group named {GROUP}")
@@ -608,7 +611,7 @@ class GitHub:
         if group.get("allows_public_repositories") is not True:
             raise Fail("the runner group refuses public repositories")
         runners = self.group_runners(group["id"])
-        if runners and all(r.get("name") in vms and (not tested_by or r["name"].startswith("release-publish-") or r.get("id") == tested_by) for r in runners):
+        if runners and all(r.get("name") in vms and earlier.get(f"{r['name']}-".split("-")[1], r.get("id")) == r.get("id") for r in runners):
             raise Fail("the runner group is not empty: a VM of ours is at work")
         if runners:
             raise Intruder("the runner group is not empty: an earlier run left its registration (sweep --registrations), or somebody else's runner is in it")
@@ -640,11 +643,11 @@ class GitHub:
             raise taken_by_another(job)
         return True
 
-    def check_run(self, run, role, tested_by, vms):
+    def check_run(self, run, role, earlier, vms):
         """A VM takes any waiting job with its label. So the job that is meant
         must be waiting, and no other run of the workflow may be active. No
-        runner but ours may have had a job of this run: tested_by is the id of
-        the one that `run build` made."""
+        runner but ours may have had a job of this run: earlier has the ids of
+        those that were made for the jobs before this one, {role: id}."""
         path = f"/repos/{self.repo}/actions"
         found = self.call("reading the run", "GET", f"{path}/runs/{run}")
         if (str(found.get("path")).split("@")[0], found.get("event"), found.get("head_branch")) != (WORKFLOW, "workflow_dispatch", "main"):
@@ -652,7 +655,7 @@ class GitHub:
         ended = found.get("status") == "completed"
         jobs = self.jobs(run)
         try:
-            self.check_takers(jobs, role, tested_by, vms)
+            self.check_takers(jobs, earlier, vms)
         except Intruder as e:
             if ended:  # nothing is left to cancel
                 raise Fail(f"{e}. The run has ended") from None
@@ -663,30 +666,32 @@ class GitHub:
         others = [str(r.get("id")) for r in runs if r.get("status") != "completed" and r.get("id") != run]
         if others:
             raise Fail("another run of release.yml is active: " + ", ".join(others))
-        if role == "publish" and (jobs.get(JOBS["build"][0]) or {}).get("conclusion") != "success":
-            raise Fail("the test job of that run has not passed")
+        for before in earlier:
+            if (jobs.get(JOBS[before][0]) or {}).get("conclusion") != "success":
+                raise Fail(f"the {JOBS[before][0]} job of that run has not passed")
         job = jobs.get(JOBS[role][0])
         if not job or job.get("status") != "queued":
             raise Fail(f"the job {JOBS[role][0]} of that run is not waiting for a runner")
 
-    def check_takers(self, jobs, role, tested_by, vms):
+    def check_takers(self, jobs, earlier, vms):
         """Raises Intruder when a runner that is not ours had one of the jobs."""
-        test, busy = jobs.get(JOBS["build"][0]) or {}, None
+        busy, known = None, [JOBS[before][0] for before in earlier]
         for taken in jobs.values():
             # A name counts only on the job that its VM is for: the log shows it.
             meant = next((f"release-{r}-" for r in JOBS if JOBS[r][0] == taken.get("name")), None)
             name = str(taken.get("runner_name") or "")
             if meant and name.startswith(meant) and name in vms and taken.get("status") != "completed":
                 busy = taken
-            elif role != "publish" or taken is not test:
+            elif taken.get("name") not in known:
                 self.check_taker(taken, None, None)
         if busy:
             raise Fail(f"a VM of ours has the job {busy.get('name')} already")
-        if role == "publish":
-            passed, name = test.get("conclusion") == "success", str(test.get("runner_name") or "")
-            ours = name.startswith("release-build-") and NAME.fullmatch(name) and test.get("runner_id") == tested_by
-            if (passed or name or test.get("runner_id")) and not ours:
-                raise taken_by_another(test)
+        for before, number in earlier.items():
+            job = jobs.get(JOBS[before][0]) or {}
+            passed, name = job.get("conclusion") == "success", str(job.get("runner_name") or "")
+            ours = name.startswith(f"release-{before}-") and NAME.fullmatch(name) and job.get("runner_id") == number
+            if (passed or name or job.get("runner_id")) and not ours:
+                raise taken_by_another(job)
 
     def jobs(self, run):
         return {j.get("name"): j for j in self.pages("reading the run's jobs", f"/repos/{self.repo}/actions/runs/{run}/jobs", "jobs")}
@@ -804,8 +809,8 @@ def wait_for_job(azure, github, name, group, runner, run, role, start, end):
         try:
             jobs = github.jobs(run)
             job = jobs.get(JOBS[role][0])
-            if role == "build":  # the next job must not start before its own VM is there
-                github.check_taker(jobs.get(JOBS["publish"][0]), None, None)
+            for later in list(JOBS)[list(JOBS).index(role) + 1 :]:  # none may start before its own VM is there
+                github.check_taker(jobs.get(JOBS[later][0]), None, None)
             mine = github.check_taker(job, name, runner)
             # Also while our runner is at work: another could wait for the next job.
             try:
@@ -890,7 +895,7 @@ def wait_for_upgrade(azure, github, name, end, artifact):
 def run(config, args):
     role = "probe" if args.probe else "upgrade" if args.upgrade else args.role
     if [bool(args.role), args.probe, args.upgrade].count(True) != 1:
-        raise Fail("run needs one of: build, publish, --probe, --upgrade")
+        raise Fail("run needs one of: build, publish, sign, --probe, --upgrade")
     if not args.probe and not args.run:
         raise Fail("run needs --run RUN_ID")
     if args.upgrade and not re.fullmatch(r"[0-9a-f]{64}", args.checksums or ""):
@@ -900,8 +905,10 @@ def run(config, args):
         reader = GitHub(config["GITHUB_REPO"], read_token(args.token_fd))
     elif not args.probe:
         github = GitHub(config["GITHUB_REPO"], read_token(args.token_fd))
-    if bool(args.tested_by) != (role == "publish"):
-        raise Fail("--tested-by, the runner number that `run build` printed, goes with publish")
+    earlier = {"build": args.tested_by, "publish": args.built_by}
+    earlier = {before: number for before, number in earlier.items() if number is not None}
+    if list(earlier) != {"publish": ["build"], "sign": ["build", "publish"]}.get(role, []) or not all(earlier.values()):
+        raise Fail("--tested-by, the runner number that `run build` printed, goes with publish and sign. --built-by, the one that `run publish` printed, goes with sign")
     azure = Azure(config)
     azure.check_group()
     azure.check_network()
@@ -912,8 +919,8 @@ def run(config, args):
         github.check_runner_version()
         names = {r.name for r in vms}
         try:
-            github.check_run(args.run, role, args.tested_by, names)
-            group = github.check_group(names, args.tested_by)
+            github.check_run(args.run, role, earlier, names)
+            group = github.check_group(names, earlier)
         except Intruder as e:
             say(reason(e))
             cancel(config["GITHUB_REPO"], args.run)
@@ -1144,7 +1151,8 @@ def main(argv=None):
     one = commands.add_parser("run", help="make a VM for one waiting job, and delete it afterwards")
     one.add_argument("role", nargs="?", choices=list(JOBS))
     one.add_argument("--run", type=int, metavar="RUN_ID", help="the run of release.yml whose job is waiting, or the trial of --upgrade")
-    one.add_argument("--tested-by", type=int, metavar="NUMBER", help="with publish: the runner number that `run build` printed for this run")
+    one.add_argument("--tested-by", type=int, metavar="NUMBER", help="with publish and sign: the runner number that `run build` printed for this run")
+    one.add_argument("--built-by", type=int, metavar="NUMBER", help="with sign: the runner number that `run publish` printed for this run")
     one.add_argument("--probe", action="store_true", help="send a harmless marker, and start no runner")
     one.add_argument("--upgrade", action="store_true", help=f"test the upgrade from {UPGRADE_FROM} to the files of the trial --run, without a runner")
     one.add_argument("--checksums", metavar="SHA256", help="with --upgrade: of checksums.txt, from the trial's log")

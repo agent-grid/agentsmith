@@ -81,7 +81,7 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 		(.jobs // {}) | to_entries | .[]
 		| (strenv(WORKFLOW_FILE) == "release.yml") as $release
 		| select((($release and .key == "test" and .value.if == strenv(RELEASE_TEST))
-			or ($release and .key == "release" and .value.if == strenv(RELEASE_PUBLISH))) | not)
+			or ($release and (.key == "release" or .key == "sign") and .value.if == strenv(RELEASE_PUBLISH))) | not)
 		| select($release or (.value.if != strenv(GUARD) and .value.if != strenv(GUARD_WITH_CANCEL)))
 		| select((strenv(WORKFLOW_FILE) == "ci.yml" and .key == "test"
 			and .value.if == strenv(GUARD_WITH_ALWAYS)) | not)
