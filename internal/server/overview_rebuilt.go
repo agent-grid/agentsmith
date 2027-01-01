@@ -12,11 +12,11 @@ import (
 // measurement begins (SPEC.md §6 "Rebuilt from job records"). The measured
 // fields stay null there: an estimate never passes as a reading, and a gap
 // after recording began stays a gap.
-func (s *Server) rebuildOverview(ctx context.Context, out *api.Overview, w overviewWindow, scoped bool, waits []store.Wait) error {
-	if !out.GitHub.Configured || out.HistoryStart == nil {
+func (s *Server) rebuildOverview(ctx context.Context, out *api.Overview, w overviewWindow, scoped bool, records []store.JobRecord, waits []store.Wait) error {
+	if !out.GitHub.Configured {
 		return nil
 	}
-	runnersFrom, queueFrom, err := s.Store.RecordedFrom(ctx)
+	runnersFrom, queueFrom, err := s.Store.RecordedFrom(ctx, s.requestNow(ctx))
 	if err != nil {
 		return err
 	}
@@ -30,7 +30,7 @@ func (s *Server) rebuildOverview(ctx context.Context, out *api.Overview, w overv
 				return err
 			}
 		}
-		if lo, hi := rebuiltBuckets(points, *began, *runnersFrom, w.to); lo < hi {
+		if lo, hi := rebuiltBuckets(points, began, *runnersFrom, w.to); lo < hi {
 			to := bucketEnd(points, hi-1, w.to)
 			spans, err := s.Store.FleetJobSpans(ctx, points[lo].T, to)
 			if err != nil {
@@ -42,14 +42,11 @@ func (s *Server) rebuildOverview(ctx context.Context, out *api.Overview, w overv
 		}
 	}
 	if queueFrom != nil {
-		if lo, hi := rebuiltBuckets(points, *out.HistoryStart, *queueFrom, w.to); lo < hi {
-			if now := s.requestNow(ctx); w.to.Before(now) {
+		if lo, hi := rebuiltBuckets(points, out.HistoryStart, *queueFrom, w.to); lo < hi {
+			// Presets end now, in whole seconds.
+			if now := s.requestNow(ctx).Truncate(time.Second); w.to.Before(now) {
 				// A wait that ended after the selection was open inside it.
-				created, err := s.Store.QueryJobs(ctx, store.JobQuery{From: w.from, To: w.last, Repos: out.Repos})
-				if err != nil {
-					return err
-				}
-				if waits, err = s.Store.Waits(ctx, created, w.from, now, store.JobQuery{Repos: out.Repos}); err != nil {
+				if waits, err = s.Store.Waits(ctx, records, w.from, now, store.JobQuery{Repos: out.Repos}); err != nil {
 					return err
 				}
 			}
@@ -74,12 +71,15 @@ func bucketEnd(points []api.OverviewPt, i int, to time.Time) time.Time {
 }
 
 // rebuiltBuckets is the range of buckets that hold job history and end at or
-// before recorded, when the kept measurements begin.
-func rebuiltBuckets(points []api.OverviewPt, history, recorded, to time.Time) (lo, hi int) {
+// before recorded, when the kept measurements begin. Nil history: none.
+func rebuiltBuckets(points []api.OverviewPt, history *time.Time, recorded, to time.Time) (lo, hi int) {
+	if history == nil {
+		return 0, 0
+	}
 	for hi < len(points) && !bucketEnd(points, hi, to).After(recorded) {
 		hi++
 	}
-	for lo < hi && !bucketEnd(points, lo, to).After(history) {
+	for lo < hi && !bucketEnd(points, lo, to).After(*history) {
 		lo++
 	}
 	return lo, hi

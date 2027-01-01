@@ -513,7 +513,7 @@ func (s *Server) overviewChart(ctx context.Context, out *api.Overview, w overvie
 		}
 	}
 	step(ctx, "queue_series")
-	if err := s.rebuildOverview(ctx, out, w, scoped, waits); err != nil {
+	if err := s.rebuildOverview(ctx, out, w, scoped, records, waits); err != nil {
 		return err
 	}
 	step(ctx, "rebuilt_series")

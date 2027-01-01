@@ -145,6 +145,7 @@ export function waitingSummary(points, stepS, end) {
     longestS: waited.length ? waited.reduce((a, p) => Math.max(a, isNum(p.waiting_oldest_s) ? p.waiting_oldest_s : 0), 0) : null,
     peak: has.reduce((a, p) => Math.max(a, p.waiting_jobs), 0),
     noDataS: secondsOf(points, p => !isNum(p.waiting_jobs) && !isNum(rebuilt(p, 'waiting_jobs')), stepS, end),
+    rebuiltS: secondsOf(points, p => isNum(rebuilt(p, 'waiting_jobs')), stepS, end),
   };
 }
 
@@ -354,7 +355,7 @@ function waitingLane(svg, points, { xAt, widthAt, left, right, width, laneTop, l
   const count = p => (isNum(p.waiting_jobs) ? p.waiting_jobs : rebuilt(p, 'waiting_jobs'));
   const peak = Math.max(1, ...points.map(p => count(p) || 0));
   const g = s('g', { class: 'waiting-lane' });
-  g.appendChild(s('text', { x: left - 6, y: (laneTop + 7).toFixed(1), 'text-anchor': 'end' }, String(peak)));
+  g.appendChild(s('text', { x: left - 6, y: (laneTop + 7).toFixed(1), 'text-anchor': 'end' }, points.some(p => p.waiting_jobs === peak) || !points.some(p => rebuilt(p, 'waiting_jobs') === peak) ? String(peak) : `≈ ${peak}`));
   g.appendChild(s('text', { x: left - 6, y: (laneBase + 3).toFixed(1), 'text-anchor': 'end' }, '0'));
   // Its own axis, named so 0–peak is not read as runners.
   g.appendChild(s('text', { class: 'axis-label', x: left, y: (laneTop - 4).toFixed(1) }, 'Waiting jobs'));

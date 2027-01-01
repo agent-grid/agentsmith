@@ -37,6 +37,14 @@ func TestOverviewRebuiltFromJobs(t *testing.T) {
 	chartJob(t, st, 5, "acme/web", "fleet", at(61).Add(time.Second), at(61).Add(50*time.Second), at(63)) // between two looks
 	chartJob(t, st, 6, "acme/web", "fleet", at(70), at(150), at(170))                                    // still waiting at rec
 
+	// Neither held a runner: a re-run's copy of job 2, and one cancelled in the
+	// queue, which waited all the same.
+	chartJob(t, st, 7, "acme/web", "fleet", at(95), at(30), at(100))
+	chartJob(t, st, 8, "acme/web", "fleet", at(100), at(100), at(118))
+	if _, err := st.DB.Exec(`UPDATE jobs SET run_attempt = 2 WHERE id = 7; UPDATE jobs SET runner_name = '', conclusion = 'cancelled' WHERE id = 8`); err != nil {
+		t.Fatal(err)
+	}
+
 	get := func(from, to time.Time, f runnerFilter, repos ...string) []api.OverviewPt {
 		t.Helper()
 		ov, err := s.computeOverviewScoped(t.Context(), newOverviewWindow("custom", from, to, now), f, repos...)
@@ -61,7 +69,7 @@ func TestOverviewRebuiltFromJobs(t *testing.T) {
 	}
 	check("before", pts[1], 5.0/60, 1, 240)
 	check("first hour", pts[2], (15.0+30+15)/60, 2, 19*60)
-	check("second hour", pts[3], 30.0/60+70.0/3600, 1, 49*60)
+	check("second hour", pts[3], 30.0/60+70.0/3600, 2, 49*60)
 	if p := pts[4]; p.FromJobs != nil || deref(p.BusyRunners) != 1.0 || *p.WaitingJobs != 4 {
 		t.Errorf("recorded hour: %+v", p)
 	}
@@ -70,9 +78,24 @@ func TestOverviewRebuiltFromJobs(t *testing.T) {
 	}
 
 	// A selection that ends before recording sees the wait still open there.
-	check("zoomed", get(h.Add(time.Hour), rec, runnerFilter{})[0], 30.0/60+70.0/3600, 1, 49*60)
+	check("zoomed", get(h.Add(time.Hour), rec, runnerFilter{})[0], 30.0/60+70.0/3600, 2, 49*60)
 	// Waiting jobs follow a project filter, the runners stay fleet-wide.
 	check("acme/web", get(h, rec, runnerFilter{}, "acme/web")[0], 1, 1, 4*60)
+	// A project without jobs hides the waits only.
+	if f := get(h, rec, runnerFilter{}, "acme/new")[0].FromJobs; f == nil || f.BusyRunners == nil || math.Abs(*f.BusyRunners-1) > 1e-9 || f.WaitingJobs != nil {
+		t.Errorf("a project without jobs: %+v", f)
+	}
+	// The fleet's past jobs say nothing about the runners in a filter.
+	if f := get(h, rec, runnerFilter{labels: []string{"linux"}})[0].FromJobs; f == nil || f.BusyRunners != nil || f.WaitingJobs == nil || *f.WaitingJobs != 2 {
+		t.Errorf("under a runner filter: %+v", f)
+	}
+	// Queue reads that began an hour earlier end the rebuilt waits there.
+	if _, err := st.DB.Exec(`INSERT INTO queue_hours(hour,waiting,idle_cant_take,projects) VALUES (?,3,0,'[]')`, at(60).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if p := get(h, rec, runnerFilter{})[1]; p.WaitingJobs == nil || *p.WaitingJobs != 3 || p.FromJobs == nil || p.FromJobs.BusyRunners == nil || p.FromJobs.WaitingJobs != nil {
+		t.Errorf("only the queue was read: %+v", p)
+	}
 }
 
 // The same hour both ways: samples every 10 s and queue reads every minute

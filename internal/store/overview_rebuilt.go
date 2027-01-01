@@ -9,14 +9,15 @@ import (
 // RecordedFrom is when the kept runner counts and queue reads begin: the
 // start of the oldest archived hour, else the oldest reading. Nil without any.
 // Times before it have no measurement left, whatever the reason: recording
-// had not begun, or the history has aged out.
-func (s *Store) RecordedFrom(ctx context.Context) (runners, queue *time.Time, err error) {
+// had not begun, the history has aged out, or the machine was revoked.
+func (s *Store) RecordedFrom(ctx context.Context, now time.Time) (runners, queue *time.Time, err error) {
 	var r, q sql.NullInt64
+	floor := Unix(now.Add(-OverviewRetention).Truncate(time.Hour)) // as OverviewHours reads
 	err = s.DB.QueryRowContext(ctx, `SELECT
-		COALESCE((SELECT MIN(hour) FROM runner_hours),
-			(SELECT MIN((SELECT t FROM samples WHERE machine_id = m.id AND runners_online IS NOT NULL
-				AND runners_busy IS NOT NULL ORDER BY t LIMIT 1)) FROM machines m)),
-		COALESCE((SELECT MIN(hour) FROM queue_hours), (SELECT MIN(t) FROM queue_samples))`).Scan(&r, &q)
+		COALESCE((SELECT MIN(h.hour) FROM runner_hours h JOIN machines m ON m.id = h.machine_id WHERE m.revoked_at IS NULL AND h.hour >= ?1),
+			(SELECT MIN((SELECT t FROM samples WHERE machine_id = m.id AND t >= ?1 AND runners_online IS NOT NULL
+				AND runners_busy IS NOT NULL ORDER BY t LIMIT 1)) FROM machines m WHERE m.revoked_at IS NULL)),
+		COALESCE((SELECT MIN(hour) FROM queue_hours WHERE hour >= ?1), (SELECT MIN(t) FROM queue_samples WHERE t >= ?1))`, floor).Scan(&r, &q)
 	return NullTime(r), NullTime(q), err
 }
 

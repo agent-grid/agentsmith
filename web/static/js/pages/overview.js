@@ -655,6 +655,8 @@ function runnersSummary(sum, total, stepS, ws) {
       h('span', { 'data-scope': 'rebuilt-summary' }, 'from job records for ', h('span', { class: 'mono' }, fmtDur(sum.rebuiltS)))] : null,
     h('span', { class: 'sep', 'aria-hidden': 'true' }, '·'),
     waitingWords(ws, unit),
+    ws.rebuiltS > 0 && ws.rebuiltS !== sum.rebuiltS ? [h('span', { class: 'sep', 'aria-hidden': 'true' }, '·'),
+      h('span', { 'data-scope': 'rebuilt-waiting-summary' }, 'waiting jobs from job records for ', h('span', { class: 'mono' }, fmtDur(ws.rebuiltS)))] : null,
     kit.infoTip([
       `Busy: ${unit} with samples in which at least one runner was busy, out of all ${unit} with samples. Time without data is left out.`,
       'One short job marks its whole period busy, so longer periods (7 days uses hours) read higher.',
@@ -718,7 +720,7 @@ function runnersChart(ctx, d, win, fw, ls) {
   const ws = waitingSummary(pts, stepS, end);
   const total = d.runners.total || 0;
   const jobBusy = p => rebuilt(p, 'busy_runners'), jobWaiting = p => rebuilt(p, 'waiting_jobs'), jobOldest = p => rebuilt(p, 'waiting_oldest_s');
-  const state = p => (!isNum(p.busy_runners) ? (isNum(jobBusy(p)) ? 'From job records' : 'No data') : p.busy_runners > 0 ? 'Busy' : 'Idle');
+  const state = p => (!isNum(p.busy_runners) ? (p.from_jobs ? 'From job records' : 'No data') : p.busy_runners > 0 ? 'Busy' : 'Idle');
   const historyStart = Date.parse(d.history_start);
   const withEnds = rows => rows.map((p, i) => ({ ...p, end: rows[i + 1] ? Date.parse(rows[i + 1].t) : end }));
   const jobCount = (p, n) => n || p.end > historyStart ? fmtNum(n) : kit.dash();
@@ -754,7 +756,7 @@ function runnersChart(ctx, d, win, fw, ls) {
     const jobs = p.jobs_started ? `${p.jobs_started} job${p.jobs_started > 1 ? 's' : ''} started` : null;
     const outside = p.outside_busy_runners > 0 ? `${lowerFirst(outsideTitle(outsideProviders(d)))}: ${avgWords(p.outside_busy_runners)}` : null;
     let waited = null;
-    if (isNum(jobWaiting(p))) waited = `about ${jobWaiting(p)} waiting${isNum(jobOldest(p)) ? `, up to ${fmtDur(jobOldest(p))}` : ''}`;
+    if (isNum(jobWaiting(p))) waited = `about ${jobWaiting(p)} waiting${isNum(jobOldest(p)) ? `, up to ${fmtDur(jobOldest(p))}` : ''}${isNum(jobBusy(p)) ? '' : ', from job records'}`;
     else if (!isNum(p.waiting_jobs)) waited = 'no waiting samples';
     else if (p.waiting_jobs === 0) waited = '0 waiting';
     else if (p.waiting_jobs > 0) {
@@ -781,7 +783,7 @@ function runnersChart(ctx, d, win, fw, ls) {
     onSelect: range => zoomTo(ctx, r, range),
     max: Math.max(total, sum.maxOnline, ...pts.map(p => Math.ceil(Math.max(p.outside_busy_runners || 0, jobBusy(p) || 0)))),
     yLabel: 'Runners',
-    label: `Busy and online fleet runners, busy runners without an agent, waiting jobs, and median and p95 queue times, ${words}, ${bucket} buckets. Rising stripes mean no data${rs?.scoped ? '' : ". Falling stripes show idle runners that can't take waiting jobs"}`,
+    label: `Busy and online fleet runners, busy runners without an agent, waiting jobs, and median and p95 queue times, ${words}, ${bucket} buckets. Rising stripes mean no data${pts.some(p => p.from_jobs) ? '. Pale areas with a dashed edge are worked out from job records' : ''}${rs?.scoped ? '' : ". Falling stripes show idle runners that can't take waiting jobs"}`,
     tip,
   })));
   // Under a runner scope idle_cant_take is null (fleet-wide data only).
