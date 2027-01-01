@@ -112,7 +112,11 @@ The order matters. A tag push runs the `release.yml` of the *tagged* commit, and
      python3 scripts/release-draft.py publish proven SHA256
    ```
 
-   It refuses unless the files are exactly those that the job proved and the draft holds, and unless there is a signature for them. Whether that signature is good only the line before says, so don't leave it out. `--unsigned` after `SHA256` publishes a release without a signature, for when there is no key: no server will install it by itself. It reads the tag from GitHub once more: when that is no longer the released commit, it deletes the draft. `releases/latest` (the README's one-line install) moves only to the highest version, and never to a pre-release such as `v0.2.0-rc.1`.
+   It refuses unless the files are exactly those that the job proved and the draft holds, and unless there is a signature for them. Whether that signature is good only the line before says, so don't leave it out.
+
+   **Without a key** the sign job fails on purpose. Only then is this step allowed although `VM run sign` did not exit 0: the other two must have, and the release job must have succeeded. Leave out the line with `release-sign verify`, and add `--unsigned` after `SHA256`. No server will install such a release by itself.
+
+   It reads the tag from GitHub once more: when that is no longer the released commit, it deletes the draft. `releases/latest` (the README's one-line install) moves only to the highest version, and never to a pre-release such as `v0.2.0-rc.1`.
 
 7. **After.** `VM status` exits 0. If not, `VM sweep`, and `TOKEN | VM sweep --registrations` after a killed run.
 8. Check the exact tag you cut, not "latest" (which skips pre-releases). Download it as in step 6, to a new `proven` directory, verify it, and install from it on a scratch machine through a local server:

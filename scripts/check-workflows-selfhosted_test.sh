@@ -303,6 +303,18 @@ $release_jobs
 expect fail release-sign-more-access "$release_head
 $release_jobs
   sign: {runs-on: $sign_selector, environment: release-signing, permissions: {contents: write, actions: write}}" release.yml
+for step in '{run: "git checkout --detach x"}' '{run: "cd x && git switch y"}' '{run: "echo; /usr/bin/git reset --hard x"}' \
+	'{run: "sh -c ${{ inputs.release_commit }}"}' '{uses: actions/checkout@x, with: {ref: x}}' \
+	'{uses: actions/checkout@x, with: {repository: x}}' '*switch'; do
+	expect fail "release-sign-moves-$step" "$release_head
+jobs:
+  test: {runs-on: $build_selector, steps: [&switch {run: git checkout x}]}
+  sign: {runs-on: $sign_selector, environment: release-signing, permissions: {contents: write}, steps: [{run: echo}, $step]}" release.yml
+done
+expect ok release-sign-stays "$release_head
+jobs:
+  test: {runs-on: $build_selector, steps: [&switch {run: git checkout x}]}
+  sign: {runs-on: $sign_selector, environment: release-signing, permissions: {contents: write}, steps: [{uses: actions/checkout@x, with: {clean: true}}, {run: sh legit.sh digits}]}" release.yml
 # The environment with the release key, and the key, are for the sign job alone.
 for environment in release-signing Release-Signing '{name: release-signing}' '"${{ inputs.x }}"' release github-pages; do
 	expect fail "environment-release-$environment" "$release_head

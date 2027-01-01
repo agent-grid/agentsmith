@@ -611,7 +611,11 @@ class GitHub:
         if group.get("allows_public_repositories") is not True:
             raise Fail("the runner group refuses public repositories")
         runners = self.group_runners(group["id"])
-        if runners and all(r.get("name") in vms and earlier.get(f"{r['name']}-".split("-")[1], r.get("id")) == r.get("id") for r in runners):
+        def ours(r):
+            role = f"{r.get('name')}-".split("-")[1]
+            return r.get("name") in vms and role in JOBS and earlier.get(role, r.get("id")) == r.get("id")
+
+        if runners and all(map(ours, runners)):
             raise Fail("the runner group is not empty: a VM of ours is at work")
         if runners:
             raise Intruder("the runner group is not empty: an earlier run left its registration (sweep --registrations), or somebody else's runner is in it")

@@ -450,6 +450,19 @@ class ScriptTest(unittest.TestCase):
             self.assertEqual(code, 1, output)
             self.assertIn(text, output)
 
+    def test_a_runner_with_the_name_of_a_vm_without_one(self):
+        """The VMs of --probe and --upgrade never register a runner."""
+        self.tested()
+        self.cloud.vm_comes_online = False
+        for role in ("probe", "upgrade"):
+            name = vm_name(role)
+            self.cloud.add("Microsoft.Compute/virtualMachines", name, {release_vm.VM_TAG: name})
+            self.cloud.runners = {name: 9}
+            code, output = self.script(*PUBLISH)
+            self.assertEqual(code, 1, output)
+            self.assertIn("somebody else's runner", output)
+            del self.cloud.resources[f"{SUB}/providers/Microsoft.Compute/virtualMachines/{name}".lower()]
+
     def test_publish_waits_for_the_tests(self):
         for conclusion in (None, "failure", "cancelled"):
             self.cloud.test_job.update(conclusion=conclusion)

@@ -80,6 +80,17 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 				echo "$f: only the release and sign jobs may have write access, and only to contents" >&2
 				bad=1
 			fi
+			# The job with the release key keeps to the commit of main that it was
+			# started from: no git command, and no other ref or repository. The
+			# released commit may reach it in variables only.
+			# shellcheck disable=SC2016  # the expression marker is literal
+			if ! moved=$("$yq" -o=json -I=0 'explode(.) | [.jobs.sign.steps[]
+				| select(((.run // "") | test("(^|[^a-z])git([^a-z]|$)|\$\{\{"))
+					or .with.ref != null or .with.repository != null)]' "$f" 2>/dev/null) ||
+				[ "$moved" != '[]' ]; then
+				echo "$f: the sign job must run only the code of main that it was started from" >&2
+				bad=1
+			fi
 			;;
 	esac
 	# Convert only literal string labels. Check the length below so that
