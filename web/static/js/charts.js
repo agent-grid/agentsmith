@@ -99,6 +99,8 @@ export function wholeTicks(max) {
 //   peak     highest busy average rounded up: a lower bound on runners busy
 //            at once (an average above k means k + 1 were busy at some time)
 //   noDataS  seconds of the window without data; stepS: the bucket length
+//   rebuiltS seconds known only from job records (from_jobs), in none of
+//            the above
 export function runnerSummary(points, stepS, end) {
   const has = (points || []).filter(p => isNum(p.busy_runners));
   const busy = has.filter(p => p.busy_runners > 0).length;
@@ -108,14 +110,19 @@ export function runnerSummary(points, stepS, end) {
     busyPct: has.length ? (100 * busy) / has.length : null,
     peak: Math.max(0, Math.ceil(maxBusy - 1e-6)),
     maxOnline: has.reduce((a, p) => Math.max(a, isNum(p.online_runners) ? p.online_runners : 0), 0),
-    noDataS: missingSeconds(points, 'busy_runners', stepS, end),
+    noDataS: secondsOf(points, p => !isNum(p.busy_runners) && !isNum(rebuilt(p, 'busy_runners')), stepS, end),
+    rebuiltS: secondsOf(points, p => isNum(rebuilt(p, 'busy_runners')), stepS, end),
   };
 }
 
+// A count worked out from job records, in a bucket from before the kept
+// measurements (OverviewPt.from_jobs): an estimate, never drawn as a reading.
+export const rebuilt = (p, key) => (p.from_jobs ? p.from_jobs[key] : null);
+
 // Both ends can be clipped on clock-aligned buckets.
-function missingSeconds(points, key, stepS, end) {
+function secondsOf(points, counts, stepS, end) {
   return (points || []).reduce((sum, p, i) => {
-    if (isNum(p[key])) return sum;
+    if (!counts(p)) return sum;
     const to = end && points[i + 1] ? Date.parse(points[i + 1].t) : end;
     return sum + (isNum(to) ? (to - Date.parse(p.t)) / 1000 : stepS);
   }, 0);
@@ -137,7 +144,7 @@ export function waitingSummary(points, stepS, end) {
     waitedPct: has.length ? (100 * waited.length) / has.length : null,
     longestS: waited.length ? waited.reduce((a, p) => Math.max(a, isNum(p.waiting_oldest_s) ? p.waiting_oldest_s : 0), 0) : null,
     peak: has.reduce((a, p) => Math.max(a, p.waiting_jobs), 0),
-    noDataS: missingSeconds(points, 'waiting_jobs', stepS, end),
+    noDataS: secondsOf(points, p => !isNum(p.waiting_jobs) && !isNum(rebuilt(p, 'waiting_jobs')), stepS, end),
   };
 }
 
@@ -145,7 +152,7 @@ export function waitingSummary(points, stepS, end) {
 // samples, or jobs running outside the fleet. A dashboard whose only jobs
 // ran on a provider (no machines yet) still gets the chart.
 export function runnerChartHasData(points) {
-  return (points || []).some(p => isNum(p.online_runners) || isNum(p.cpu_pct) || p.outside_busy_runners > 0 || isNum(p.waiting_jobs));
+  return (points || []).some(p => isNum(p.online_runners) || isNum(p.cpu_pct) || p.outside_busy_runners > 0 || isNum(p.waiting_jobs) || !!p.from_jobs);
 }
 
 let hatchSeq = 0;
@@ -153,6 +160,8 @@ let hatchSeq = 0;
 // Runner states over time (Overview), one bucket per point:
 //   no data  online_runners/busy_runners null: a hatched band, labelled
 //            "No data" where it is wide enough; never drawn as zero
+//   rebuilt  no reading, but from_jobs.busy_runners: a pale busy area with
+//            a dashed top and no online area, labelled "From job records"
 //   idle     sampled, none busy: the baseline is drawn
 //   busy     the busy-runner area over the online-runner area
 //   outside  outside_busy_runners, jobs running outside the fleet, as a
@@ -160,7 +169,8 @@ let hatchSeq = 0;
 //   waiting  with waiting: true, a lane under the plot on the same time
 //            axis: one bar per bucket in which jobs waited, its height the
 //            most jobs waiting at once (own scale, its top labelled);
-//            hatched where no queue sample covers the bucket, never 0
+//            hatched where no queue sample covers the bucket, never 0;
+//            pale where from_jobs.waiting_jobs stands in for the samples
 // points: OverviewPt[] oldest first; stepMs: the bucket length; max: the
 // fleet's runner count (the y axis tops out at it, in whole runners).
 // tip(p) → [line, sub] for the hover and keyboard tip; label names the chart.
@@ -194,15 +204,15 @@ export function runnerStates(container, points, { height = 170, stepMs, max = 1,
   const x = t => left + plotW * (t - t0) / span;
   const xAt = i => x(edges[i]);
   const widthAt = i => xAt(i + 1) - xAt(i);
-  const known = p => isNum(p.online_runners) && isNum(p.busy_runners);
+  const kind = p => (isNum(p.online_runners) && isNum(p.busy_runners) ? 'known' : isNum(rebuilt(p, 'busy_runners')) ? 'rebuilt' : 'none');
 
-  // Runs of consecutive buckets with and without data.
+  // Runs of consecutive buckets with, without and with rebuilt data.
   const runs = [];
   points.forEach((p, i) => {
-    const k = known(p);
+    const k = kind(p);
     const last = runs[runs.length - 1];
-    if (last && last.known === k) last.end = i + 1;
-    else runs.push({ known: k, start: i, end: i + 1 });
+    if (last && last.kind === k) last.end = i + 1;
+    else runs.push({ kind: k, start: i, end: i + 1 });
   });
 
   const id = `hatch-${++hatchSeq}`;
@@ -226,7 +236,15 @@ export function runnerStates(container, points, { height = 170, stepMs, max = 1,
   let labelEnd = 0;
   for (const run of runs) {
     const x0 = xAt(run.start), x1 = xAt(run.end);
-    if (!run.known) {
+    if (run.kind === 'rebuilt') {
+      const g = s('g', { class: 'rebuilt-run' });
+      g.appendChild(s('path', { class: 'busy rebuilt', d: stepPath(run, p => p.from_jobs.busy_runners) }));
+      g.appendChild(s('line', { class: 'baseline', x1: x0.toFixed(1), x2: x1.toFixed(1), y1: base - 0.75, y2: base - 0.75 }));
+      if (x1 - x0 >= 100) g.appendChild(s('text', { class: 'nodata-label', x: ((x0 + x1) / 2).toFixed(1), y: top + 12, 'text-anchor': 'middle' }, 'From job records'));
+      svg.appendChild(g);
+      continue;
+    }
+    if (run.kind === 'none') {
       const g = s('g', { class: 'nodata' });
       g.appendChild(s('rect', { class: 'nodata-fill', x: x0.toFixed(1), y: top, width: (x1 - x0).toFixed(1), height: plotH }));
       g.appendChild(s('rect', { x: x0.toFixed(1), y: top, width: (x1 - x0).toFixed(1), height: plotH, fill: `url(#${id})` }));
@@ -333,7 +351,8 @@ export function runnerStates(container, points, { height = 170, stepMs, max = 1,
 // peak: the last bucket may hold 6 at its start and 0 now.
 function waitingLane(svg, points, { xAt, widthAt, left, right, width, laneTop, laneH, hatch, waitingNow, live }) {
   const laneBase = laneTop + laneH;
-  const peak = Math.max(1, ...points.map(p => (isNum(p.waiting_jobs) ? p.waiting_jobs : 0)));
+  const count = p => (isNum(p.waiting_jobs) ? p.waiting_jobs : rebuilt(p, 'waiting_jobs'));
+  const peak = Math.max(1, ...points.map(p => count(p) || 0));
   const g = s('g', { class: 'waiting-lane' });
   g.appendChild(s('text', { x: left - 6, y: (laneTop + 7).toFixed(1), 'text-anchor': 'end' }, String(peak)));
   g.appendChild(s('text', { x: left - 6, y: (laneBase + 3).toFixed(1), 'text-anchor': 'end' }, '0'));
@@ -353,17 +372,18 @@ function waitingLane(svg, points, { xAt, widthAt, left, right, width, laneTop, l
     start = -1;
   };
   points.forEach((p, i) => {
-    if (!isNum(p.waiting_jobs)) { if (start < 0) start = i; return; }
+    const n = count(p), pale = isNum(p.waiting_jobs) ? '' : ' rebuilt';
+    if (!isNum(n)) { if (start < 0) start = i; return; }
     flush(i);
     g.appendChild(s('line', { class: 'baseline', x1: xAt(i).toFixed(1), x2: xAt(i + 1).toFixed(1), y1: laneBase - 0.75, y2: laneBase - 0.75 }));
-    if (p.waiting_jobs > 0) {
-      const hgt = Math.max(3, (laneH * p.waiting_jobs) / peak);
+    if (n > 0) {
+      const hgt = Math.max(3, (laneH * n) / peak);
       const bw = widthAt(i), pad = bw > 4 ? 0.5 : 0;
       // The last bucket is now: at least 4 px wide, against the right edge.
       const now = live && i === points.length - 1;
       const w = now ? Math.max(4, bw - 2 * pad) : Math.max(1, bw - 2 * pad);
       const x = now ? xAt(i + 1) - pad - w : xAt(i) + pad;
-      g.appendChild(s('rect', { class: now ? 'waiting now' : 'waiting', x: x.toFixed(2), y: (laneBase - hgt).toFixed(1), width: w.toFixed(2), height: hgt.toFixed(1) }));
+      g.appendChild(s('rect', { class: now ? 'waiting now' : `waiting${pale}`, x: x.toFixed(2), y: (laneBase - hgt).toFixed(1), width: w.toFixed(2), height: hgt.toFixed(1) }));
     }
   });
   flush(points.length);

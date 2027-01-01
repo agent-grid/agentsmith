@@ -977,7 +977,7 @@ function loginStatus(now) {
 
 const OVERVIEW_FLEET_WIDE = ['machines', 'runners', 'utilization_pct', 'coverage_pct', 'agents', 'draining', 'exposed', 'setup',
   'timeseries.busy_runners', 'timeseries.online_runners', 'timeseries.cpu_pct', 'timeseries.idle_cant_take',
-  'waiting.idle_runners', 'waiting.reserved_labels'];
+  'timeseries.from_jobs.busy_runners', 'waiting.idle_runners', 'waiting.reserved_labels'];
 // Those a runner filter narrows (the server's overviewRunnerScoped).
 const OVERVIEW_RUNNER_SCOPED = /^(machines|runners|utilization_pct|coverage_pct|timeseries\..*|waiting\..*)$/;
 
@@ -1020,7 +1020,7 @@ function overviewJobs(data, period, now, only, fixture) {
 
 // Assign each event once. Only a run spanning buckets visits more than
 // one, weighted by the actual length of each clipped interval.
-function chartJobs(records, waits, { chart, queue, from, to, last }, outsideFrom, createdFrom) {
+function chartJobs(records, waits, { chart, queue, from, to, last, cutoff }, outsideFrom, createdFrom) {
   const activity = chart.bins.map(() => ({ jobs_started: 0, outside_busy_runners: 0 }));
   const groups = queue.bins.map(() => ({ values: [], started: 0 }));
   const starts = [];
@@ -1051,6 +1051,23 @@ function chartJobs(records, waits, { chart, queue, from, to, last }, outsideFrom
   // one ending exactly at history_start, have no outside-runner evidence.
   activity.forEach((p, i) => {
     p.outside_busy_runners = chart.bins[i][1] > outsideFrom ? round2(p.outside_busy_runners) : null;
+  });
+  // The demo keeps no hourly history: everything before the raw cutoff is
+  // what the server calls "before recording" (SPEC §6 "Rebuilt from job
+  // records"). One look a minute at the waits, like the server.
+  activity.forEach((p, i) => {
+    const [a, b] = chart.bins[i];
+    if (b > cutoff || b <= outsideFrom) return;
+    const busy = records.filter(j => j.ran_on === 'fleet' && j.started_at && j.completed_at)
+      .reduce((n, j) => n + overlap(Date.parse(j.started_at), Date.parse(j.completed_at), a, b), 0) / (b - a);
+    const open = waits.map(w => [w.ended - w.queue_s * S, w.ended]).filter(([s, e]) => s < b && e > a);
+    let most = 0, oldest = null;
+    for (let t = a; open.length && t < b; t += MIN) {
+      const now = open.filter(([s, e]) => s <= t && t < e);
+      most = Math.max(most, now.length);
+      for (const [s] of now) oldest = Math.max(oldest || 0, (t - s) / S);
+    }
+    p.from_jobs = { busy_runners: round2(busy), waiting_jobs: most, waiting_oldest_s: oldest };
   });
   const times = groups.map(({ values, started }, i) => {
     const n = values.length;
@@ -1134,6 +1151,7 @@ function overview(q, mode, now, period) {
     const live = !custom && b1 === period.to && !github.stale && github.configured;
     const queue = queueSamples(b0, Math.min(b1, queueUntil), queueJobs, queueSince, interval, live ? now : undefined);
     if (live && !scope) queue.idle_cant_take = fleetPic.waiting.idle_cant_take;
+    if (scope && activity[i].from_jobs) activity[i].from_jobs.busy_runners = null;
     return { t: iso(t), ...activity[i],
       busy_runners: busy === null ? null : round2(busy), online_runners: round1(online), cpu_pct: cpu, ...queue };
   });
