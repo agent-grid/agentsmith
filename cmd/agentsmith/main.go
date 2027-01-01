@@ -138,6 +138,10 @@ func run(argv []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stdout, version.FeaturesLine())
 			break
 		}
+		if len(args) == 1 && args[0] == "--protocol" {
+			fmt.Fprintln(stdout, version.ProtocolLine(api.ProtocolMin, api.ProtocolVersion))
+			break
+		}
 		fmt.Fprintln(stdout, "agentsmith", api.Version)
 	case "help", "--help", "-h":
 		fmt.Fprint(stdout, usageFor(runtime.GOOS))

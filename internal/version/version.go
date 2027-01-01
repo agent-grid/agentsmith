@@ -3,6 +3,7 @@
 package version
 
 import (
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -41,6 +42,31 @@ func ParseFeatures(out string) []string {
 		return nil
 	}
 	return strings.Fields(rest)
+}
+
+// ProtocolLine is the one line `agentsmith version --protocol` prints: the
+// agent protocols that this build's server reads. A binary that predates the
+// flag prints its version line instead.
+func ProtocolLine(oldest, newest int) string { return fmt.Sprintf("protocol: %d-%d", oldest, newest) }
+
+var protocolLine = regexp.MustCompile(`^protocol: ([0-9]{1,6})-([0-9]{1,6})$`)
+
+// ParseProtocol reads the output of `<binary> version --protocol`.
+func ParseProtocol(out string) (oldest, newest int, ok bool) {
+	m := protocolLine.FindStringSubmatch(strings.TrimSpace(out))
+	if m == nil {
+		return 0, 0, false
+	}
+	oldest, _ = strconv.Atoi(m[1])
+	newest, _ = strconv.Atoi(m[2])
+	return oldest, newest, oldest <= newest
+}
+
+// Release reports whether v is the version of a plain release: v1.2.3, with
+// nothing after it. A build from a commit past a tag, a dirty one and a
+// pre-release are not.
+func Release(v string) bool {
+	return strings.HasPrefix(v, "v") && !strings.Contains(v, "-") && Orderable(v)
 }
 
 // Has reports whether the feature list holds name.

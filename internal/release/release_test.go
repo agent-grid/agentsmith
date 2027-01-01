@@ -46,7 +46,7 @@ func sign(t *testing.T, key ed25519.PrivateKey) []byte {
 
 // The keys in the source must be readable, or no server could check a release.
 func TestKeysInThisBuild(t *testing.T) {
-	if _, err := publicKeys(); err != nil && !errors.Is(err, ErrNoKey) {
+	if _, err := keys.public(); err != nil && !errors.Is(err, ErrNoKey) {
 		t.Fatal(err)
 	}
 	for _, n := range []byte{1, 2, 3} {
