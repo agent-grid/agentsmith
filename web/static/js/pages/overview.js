@@ -7,7 +7,7 @@
 import { dryRunLine } from '../burst.js';
 import { h, fmtPct, fmtDur, fmtNum, isNum, ago, fmtAgo, elapsed } from '../dom.js';
 import { api, ApiError } from '../api.js';
-import { runnerStates, runnerSummary, waitingSummary, runnerChartHasData, legend, chartSlot, dataToggle } from '../charts.js';
+import { rebuilt, runnerStates, runnerSummary, waitingSummary, runnerChartHasData, legend, chartSlot, dataToggle } from '../charts.js';
 import { pill, icon, jobPill, unconfirmedCell, stoppedOnPurpose } from '../status.js';
 import * as ui from '../ui.js';
 import * as projects from '../projects.js';
@@ -651,8 +651,12 @@ function runnersSummary(sum, total, stepS, ws) {
     ] : h('span', null, 'No runner samples'),
     sum.buckets && sum.noDataS > 0 ? [h('span', { class: 'sep', 'aria-hidden': 'true' }, '·'),
       h('span', null, 'no runner data for ', h('span', { class: 'mono' }, fmtDur(sum.noDataS)))] : null,
+    sum.rebuiltS > 0 ? [h('span', { class: 'sep', 'aria-hidden': 'true' }, '·'),
+      h('span', { 'data-scope': 'rebuilt-summary' }, 'from job records for ', h('span', { class: 'mono' }, fmtDur(sum.rebuiltS)))] : null,
     h('span', { class: 'sep', 'aria-hidden': 'true' }, '·'),
     waitingWords(ws, unit),
+    ws.rebuiltS > 0 && ws.rebuiltS !== sum.rebuiltS ? [h('span', { class: 'sep', 'aria-hidden': 'true' }, '·'),
+      h('span', { 'data-scope': 'rebuilt-waiting-summary' }, 'waiting jobs from job records for ', h('span', { class: 'mono' }, fmtDur(ws.rebuiltS)))] : null,
     kit.infoTip([
       `Busy: ${unit} with samples in which at least one runner was busy, out of all ${unit} with samples. Time without data is left out.`,
       'One short job marks its whole period busy, so longer periods (7 days uses hours) read higher.',
@@ -676,6 +680,8 @@ function waitingWords(ws, unit) {
     isNum(ws.longestS) ? [sep(), h('span', null, 'longest wait ', h('span', { class: 'mono' }, fmtDur(ws.longestS)))] : null,
     ws.noDataS > 0 ? [sep(), h('span', null, 'no waiting samples for ', h('span', { class: 'mono' }, fmtDur(ws.noDataS)))] : null);
 }
+
+const REBUILT_HELP = 'Pale with a dashed edge: from before counts were kept, worked out from job records. These hours can read lower than recorded ones: only jobs known to have run on this fleet count, and a machine that was on for part of an hour counts for that part only. Jobs held back by a concurrency limit can count as waiting. How many runners were online is not known.';
 
 function runnersChart(ctx, d, win, fw, ls) {
   const r = d.range;
@@ -705,6 +711,7 @@ function runnersChart(ctx, d, win, fw, ls) {
     kit.infoTip([`Averages over ${bucket} buckets.`, 'Online: runners with a listener up. Busy: runners running a job.', `${outsideTitle(outsideProviders(d))} (dashed): jobs running on them, from GitHub job times.`, rs?.scoped
       ? 'How many idle runners couldn\'t take the waiting jobs is recorded for the whole fleet only, so the chart can\'t say it for the runners in this filter. The Busy runners card says it for now.'
       : 'Falling stripes show idle runners that can\'t take any of the waiting jobs.', 'Jobs waiting (lane below, its own scale): most jobs waiting for a runner at once, from queue samples.', 'Rising stripes mean no data.',
+      ...(pts.some(p => p.from_jobs) ? [REBUILT_HELP] : []),
       'Queue time groups jobs by when their wait ended. Median needs 3 jobs, p95 needs 20. View data also shows p99 with 100 jobs. Gaps mean too few jobs.',
       'The queue time scale is logarithmic so seconds and hours stay readable.'], { label: 'About the runners chart', key: 'runners-chart' })];
   if (!pts.length) return panelWith(head, null, keptNote || 'No readings.', true);
@@ -712,7 +719,8 @@ function runnersChart(ctx, d, win, fw, ls) {
   const sum = runnerSummary(pts, stepS, end);
   const ws = waitingSummary(pts, stepS, end);
   const total = d.runners.total || 0;
-  const state = p => (!isNum(p.busy_runners) ? 'No data' : p.busy_runners > 0 ? 'Busy' : 'Idle');
+  const jobBusy = p => rebuilt(p, 'busy_runners'), jobWaiting = p => rebuilt(p, 'waiting_jobs'), jobOldest = p => rebuilt(p, 'waiting_oldest_s');
+  const state = p => (!isNum(p.busy_runners) ? (p.from_jobs ? 'From job records' : 'No data') : p.busy_runners > 0 ? 'Busy' : 'Idle');
   const historyStart = Date.parse(d.history_start);
   const withEnds = rows => rows.map((p, i) => ({ ...p, end: rows[i + 1] ? Date.parse(rows[i + 1].t) : end }));
   const jobCount = (p, n) => n || p.end > historyStart ? fmtNum(n) : kit.dash();
@@ -733,11 +741,11 @@ function runnersChart(ctx, d, win, fw, ls) {
     { label: 'Bucket start', cell: p => stamp(p.t, '2-digit', !!new Date(p.t).getSeconds()) },
     { label: 'State', cell: state },
     { label: 'Online (avg)', num: true, cell: p => (isNum(p.online_runners) ? fmtNum(p.online_runners, 1) : kit.dash()) },
-    { label: 'Busy (avg)', num: true, cell: p => (isNum(p.busy_runners) ? avgWords(p.busy_runners) : kit.dash()) },
+    { label: 'Busy (avg)', num: true, cell: p => (isNum(p.busy_runners) ? avgWords(p.busy_runners) : isNum(jobBusy(p)) ? `≈ ${avgWords(jobBusy(p))}` : kit.dash()) },
     { label: `${outsideTitle(outsideProviders(d))}: busy (avg)`, num: true, cell: p => (isNum(p.outside_busy_runners) ? avgWords(p.outside_busy_runners) : kit.dash()) },
     { label: 'Jobs started', num: true, cell: p => jobCount(p, p.jobs_started) },
-    { label: 'Jobs waiting (most)', num: true, cell: p => (isNum(p.waiting_jobs) ? String(p.waiting_jobs) : kit.dash()) },
-    { label: 'Longest wait', num: true, cell: p => (isNum(p.waiting_jobs) && p.waiting_jobs > 0 && isNum(p.waiting_oldest_s) ? fmtDur(p.waiting_oldest_s) : kit.dash()) },
+    { label: 'Jobs waiting (most)', num: true, cell: p => (isNum(p.waiting_jobs) ? String(p.waiting_jobs) : isNum(jobWaiting(p)) ? `≈ ${jobWaiting(p)}` : kit.dash()) },
+    { label: 'Longest wait', num: true, cell: p => (isNum(p.waiting_jobs) && p.waiting_jobs > 0 && isNum(p.waiting_oldest_s) ? fmtDur(p.waiting_oldest_s) : isNum(jobOldest(p)) ? `≈ ${fmtDur(jobOldest(p))}` : kit.dash()) },
     // Fleet-wide data only: left out under a runner scope (idle_cant_take is null).
     d.runner_scope?.scoped ? null : { label: 'Idle, can\'t take them', num: true, cell: p => (isNum(p.waiting_jobs) && p.waiting_jobs > 0 && isNum(p.idle_cant_take) ? String(p.idle_cant_take) : kit.dash()) },
     { label: 'CPU', num: true, cell: p => (isNum(p.cpu_pct) ? fmtPct(p.cpu_pct, 0) : kit.dash()) },
@@ -748,13 +756,15 @@ function runnersChart(ctx, d, win, fw, ls) {
     const jobs = p.jobs_started ? `${p.jobs_started} job${p.jobs_started > 1 ? 's' : ''} started` : null;
     const outside = p.outside_busy_runners > 0 ? `${lowerFirst(outsideTitle(outsideProviders(d)))}: ${avgWords(p.outside_busy_runners)}` : null;
     let waited = null;
-    if (!isNum(p.waiting_jobs)) waited = 'no waiting samples';
+    if (isNum(jobWaiting(p))) waited = `about ${jobWaiting(p)} waiting${isNum(jobOldest(p)) ? `, up to ${fmtDur(jobOldest(p))}` : ''}${isNum(jobBusy(p)) ? '' : ', from job records'}`;
+    else if (!isNum(p.waiting_jobs)) waited = 'no waiting samples';
     else if (p.waiting_jobs === 0) waited = '0 waiting';
     else if (p.waiting_jobs > 0) {
       waited = `${p.waiting_jobs} waiting${isNum(p.waiting_oldest_s) ? `, up to ${fmtDur(p.waiting_oldest_s)}` : ''}`;
       if (p.idle_cant_take > 0) waited += ` · ${p.idle_cant_take} idle couldn't take them`;
     }
     const sub = [waited, jobs, outside].filter(Boolean).join(' · ') || null;
+    if (isNum(jobBusy(p))) return [`Busy about ${avgWords(jobBusy(p))} · from job records, online not recorded`, sub];
     if (!isNum(p.busy_runners)) return ['No runner data', sub];
     const online = `of ${fmtNum(p.online_runners, 1)} online`;
     return [p.busy_runners > 0 ? `Busy ${avgWords(p.busy_runners)} ${online}` : `Idle · 0 ${online}`, sub];
@@ -771,14 +781,14 @@ function runnersChart(ctx, d, win, fw, ls) {
     waitingNow: live ? ls.waiting : null,
     stepMs: stepS * 1000, endMs: end,
     onSelect: range => zoomTo(ctx, r, range),
-    max: Math.max(total, sum.maxOnline, ...pts.map(p => (isNum(p.outside_busy_runners) ? Math.ceil(p.outside_busy_runners) : 0))),
+    max: Math.max(total, sum.maxOnline, ...pts.map(p => Math.ceil(Math.max(p.outside_busy_runners || 0, jobBusy(p) || 0)))),
     yLabel: 'Runners',
-    label: `Busy and online fleet runners, busy runners without an agent, waiting jobs, and median and p95 queue times, ${words}, ${bucket} buckets. Rising stripes mean no data${rs?.scoped ? '' : ". Falling stripes show idle runners that can't take waiting jobs"}`,
+    label: `Busy and online fleet runners, busy runners without an agent, waiting jobs, and median and p95 queue times, ${words}, ${bucket} buckets. Rising stripes mean no data${pts.some(p => p.from_jobs) ? '. Pale areas with a dashed edge are worked out from job records' : ''}${rs?.scoped ? '' : ". Falling stripes show idle runners that can't take waiting jobs"}`,
     tip,
   })));
   // Under a runner scope idle_cant_take is null (fleet-wide data only).
   const cant = d.runner_scope?.scoped ? [] : [['cant', 'Idle, can\'t take waiting jobs']];
-  const legendRow = legend([['online', 'Online'], ['busy', 'Busy'], ['idle', 'Idle'], ...cant, ['outside', outsideLabel(outsideProviders(d))], ['waiting', 'Jobs waiting'], ['nodata', 'No data']]);
+  const legendRow = legend([['online', 'Online'], ['busy', 'Busy'], ['idle', 'Idle'], ...cant, ['outside', outsideLabel(outsideProviders(d))], ['waiting', 'Jobs waiting'], ...(pts.some(p => p.from_jobs) ? [['rebuilt', 'From job records']] : []), ['nodata', 'No data']]);
   const panel = panelWith(head, [legendRow, data.button, r ? h('span', { class: 'chart-back' }, zoomBack(ctx, r)) : null], [
     runnerChartHasData(pts) ? runnersSummary(sum, total, stepS, ws) : null, box,
     h('div', { class: 'chart-footer' },

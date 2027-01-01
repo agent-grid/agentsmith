@@ -428,7 +428,7 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window overviewWindo
 		step(ctx, "burst")
 	}
 	poll := max(settings.PollIntervalS, status.PollIntervalS)
-	err = s.overviewChart(ctx, &out, window, scope, records, queueSampleSpan(poll))
+	err = s.overviewChart(ctx, &out, window, scope, records, waits, queueSampleSpan(poll))
 	return out, err
 }
 
@@ -468,7 +468,7 @@ func (s *Server) overviewSamples(ctx context.Context, out *api.Overview, window 
 	return weights, nil
 }
 
-func (s *Server) overviewChart(ctx context.Context, out *api.Overview, w overviewWindow, scope *overviewScope, records []store.JobRecord, span time.Duration) error {
+func (s *Server) overviewChart(ctx context.Context, out *api.Overview, w overviewWindow, scope *overviewScope, records []store.JobRecord, waits []store.Wait, span time.Duration) error {
 	weights, err := s.overviewSamples(ctx, out, w, scope)
 	if err != nil {
 		return err
@@ -513,6 +513,10 @@ func (s *Server) overviewChart(ctx context.Context, out *api.Overview, w overvie
 		}
 	}
 	step(ctx, "queue_series")
+	if err := s.rebuildOverview(ctx, out, w, scoped, records, waits); err != nil {
+		return err
+	}
+	step(ctx, "rebuilt_series")
 	if out.GitHub.Configured && out.HistoryStart != nil && out.HistoryStart.Before(w.to) {
 		// The lookback and records are disjoint, even on expired links.
 		earlier, err := s.Store.QueryJobs(ctx, store.JobQuery{From: w.from.Add(-72 * time.Hour), To: w.from.Add(-time.Second),
@@ -537,7 +541,7 @@ func (s *Server) overviewChart(ctx context.Context, out *api.Overview, w overvie
 // reserved ones and the chart's can't-take band stay fleet-wide.
 var overviewFleetWide = []string{"machines", "runners", "utilization_pct", "coverage_pct", "agents", "draining", "exposed", "setup",
 	"timeseries.busy_runners", "timeseries.online_runners", "timeseries.cpu_pct", "timeseries.idle_cant_take",
-	"waiting.idle_runners", "waiting.reserved_labels", "machine_alerts"}
+	"timeseries.from_jobs.busy_runners", "waiting.idle_runners", "waiting.reserved_labels", "machine_alerts"}
 
 func overviewSeries(from time.Time, d, bucket time.Duration, starts map[int]int, samples []analytics.WeightedSample, hours ...store.RunnerHour) []api.OverviewPt {
 	points := make([]api.OverviewPt, (d+bucket-1)/bucket)

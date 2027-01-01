@@ -233,6 +233,21 @@ export const SCENARIOS = [
     }), [true, true, true]);
   } },
 
+  // Past the raw week the demo has job records only: a pale run of its own,
+  // which has room for its label on a wide page only.
+  { name: 'overview-rebuilt', views: only('desktop-light', 'phone-dark'), async run(page, { shot }) {
+    await page.goto('/?mock=1#/overview?window=14d');
+    await page.see('main:not([aria-busy]) .legend', 'From job records');
+    await page.check();
+    same(await page.run(() => {
+      const fill = c => getComputedStyle(document.querySelector('.runner-states ' + c)).fill;
+      return [fill('path.busy.rebuilt') !== fill('path.busy:not(.rebuilt)'), document.querySelectorAll('.rebuilt-run .online').length,
+        document.querySelectorAll('.runner-states .waiting.rebuilt').length > 0, !!document.querySelector('.legend .swatch.rebuilt')];
+    }), [true, 0, true, true]);
+    await page.run(() => document.querySelector('.runner-states').scrollIntoView({ block: 'center' }));
+    await shot('14d');
+  } },
+
   // A real browser refuses focus inside a hidden tip. Exercise the same
   // snapshot and restore as a quiet refresh, without racing the page timer.
   { name: 'overview-machine-lists', views: only('desktop-light', 'phone-dark'), async run(page) {

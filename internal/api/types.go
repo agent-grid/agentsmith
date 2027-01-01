@@ -1396,6 +1396,19 @@ type OverviewPt struct {
 	WaitingJobs    *int     `json:"waiting_jobs"`
 	WaitingOldestS *float64 `json:"waiting_oldest_s"`
 	IdleCantTake   *int     `json:"idle_cant_take"`
+	// FromJobs is only on buckets that end before the kept measurements
+	// begin, where every measured field above is null for good.
+	FromJobs *OverviewFromJobs `json:"from_jobs,omitempty"`
+}
+
+// OverviewFromJobs is what the job records say about a bucket nothing
+// measured (SPEC.md §6 "Rebuilt from job records"): an estimate, shown as
+// one. How many runners were online can't be known. Each is null where that
+// lane has measurements or there is no job history.
+type OverviewFromJobs struct {
+	BusyRunners    *float64 `json:"busy_runners"`     // average fleet jobs running at once
+	WaitingJobs    *int     `json:"waiting_jobs"`     // most waiting at once, looked at once a minute
+	WaitingOldestS *float64 `json:"waiting_oldest_s"` // the longest any had waited by then; null with none
 }
 
 type GitHubStatus struct {

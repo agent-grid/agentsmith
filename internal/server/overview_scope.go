@@ -168,4 +168,4 @@ func (sc *overviewScope) counts(stopped map[string]bool) (machines, runners api.
 // for idle_cant_take, nulls), out of overviewFleetWide.
 var overviewRunnerScoped = []string{"machines", "runners", "utilization_pct", "coverage_pct",
 	"timeseries.busy_runners", "timeseries.online_runners", "timeseries.cpu_pct", "timeseries.idle_cant_take",
-	"waiting.idle_runners", "waiting.reserved_labels"}
+	"timeseries.from_jobs.busy_runners", "waiting.idle_runners", "waiting.reserved_labels"}

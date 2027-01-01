@@ -1224,7 +1224,10 @@ export function waitingOverview(win, now, only = null, filter = null, period, hi
     coverage_pct: sampled ? 100 : 0,
     utilization_pct: sampled ? Math.round(1000 * used / (online * (period.to - period.sampleFrom))) / 10 : null,
     running: open.slice(0, LIVE_CAP), live,
-    timeseries: points.map((p, i) => ({ ...p, ...history.activity[i] })),
+    timeseries: points.map((p, i) => {
+      const a = history.activity[i];
+      return { ...p, ...a, ...(scope && a.from_jobs ? { from_jobs: { ...a.from_jobs, busy_runners: null } } : {}) };
+    }),
     agents: { behind: 0, ahead: 0, rejected: 0 },
     draining: [],
     exposed: [],
