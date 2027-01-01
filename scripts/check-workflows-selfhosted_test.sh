@@ -289,7 +289,7 @@ release_head='on: {workflow_dispatch: {}}
 permissions: {contents: read}'
 build_selector='{group: agentsmith-release, labels: [agentsmith-release-build]}'
 publish_selector='{group: agentsmith-release, labels: [agentsmith-release-publish]}'
-sign_selector='{group: agentsmith-release, labels: [agentsmith-release-sign]}'
+sign_selector='{group: agentsmith-release, labels: ["agentsmith-release-sign-${{ inputs.sign_runner }}"]}'
 release_jobs="jobs:
   test: {runs-on: $build_selector}
   release: {runs-on: $publish_selector, permissions: {contents: write}}"
@@ -351,6 +351,8 @@ for job in test release sign; do
 done
 release_job swapped-test test "$publish_selector"
 release_job swapped-release release "$build_selector"
+release_job sign-fixed-label sign '{group: agentsmith-release, labels: [agentsmith-release-sign]}'
+release_job sign-any-label sign '{group: agentsmith-release, labels: ["${{ inputs.sign_runner }}"]}'
 release_job swapped-sign sign "$publish_selector"
 release_job sign-label-release release "$sign_selector"
 release_job other-job other "$publish_selector"

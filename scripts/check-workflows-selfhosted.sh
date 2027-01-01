@@ -5,7 +5,8 @@
 #
 # release.yml (that exact file name) uses the agentsmith-release group and no
 # other file may: its test job the agentsmith-release-build label, its release
-# job agentsmith-release-publish, its sign job agentsmith-release-sign. Each job
+# job agentsmith-release-publish, its sign job a label for that
+# one run. Each job
 # there gets a new VM of its own (scripts/release-vm). The file must start by
 # hand only, and only its release and sign jobs may hold more than read access.
 # Only the sign job may name the environment release-signing, which has the
@@ -121,7 +122,7 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 			and ($list | length) == 1 and $count == 1 and $file == "release.yml"
 			and ((.key == "test" and $labels[0] == "agentsmith-release-build")
 				or (.key == "release" and $labels[0] == "agentsmith-release-publish")
-				or (.key == "sign" and $labels[0] == "agentsmith-release-sign"))) as $publisher
+				or (.key == "sign" and $labels[0] == "agentsmith-release-sign-${{ inputs.sign_runner }}"))) as $publisher
 		| select(((.value | has("uses") | not) and ($shared or $publisher)) | not)
 		| .key' "$f" 2>&1); then
 		echo "$f: unable to check runs-on: $jobs" >&2

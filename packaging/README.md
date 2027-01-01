@@ -79,7 +79,7 @@ The order matters. A tag push runs the `release.yml` of the *tagged* commit, and
    ```
 
    Tag and push in one line, so that a failed tag pushes nothing, such as one left from an earlier try.
-5. **Build the release as a draft, and sign it.** Start each VM only once the job before has passed; the script refuses before that. `publish` here only uploads: nothing becomes public in this step. `NUMBER` is the one that `run build` printed: "the job test runs on NAME, runner NUMBER". `NUMBER2` is the one that `run publish` printed. With a wrong one the run is cancelled.
+5. **Build the release as a draft, and sign it.** Start each command only once the one before is through; the script refuses before that. `publish` here only uploads: nothing becomes public in this step. `NUMBER` is the one that `run build` printed: "the job test runs on NAME, runner NUMBER". `NUMBER2` is the one that `run publish` printed. With a wrong one the run is cancelled.
 
    ```sh
    gh workflow enable release.yml
@@ -87,11 +87,12 @@ The order matters. A tag push runs the `release.yml` of the *tagged* commit, and
    gh run list --workflow release.yml --limit 1
    TOKEN | VM run build --run RUN_ID
    TOKEN | VM run publish --run RUN_ID --tested-by NUMBER
-   TOKEN | VM run sign --run RUN_ID --tested-by NUMBER --built-by NUMBER2
+   TOKEN | VM run sign --run RUN_ID --tested-by NUMBER --built-by NUMBER2 \
+     --tag '<new version>' --commit '<sha>' --checksums SHA256
    gh workflow disable release.yml
    ```
 
-   The release job uploads a draft, proves its files and compares them with what GitHub holds. If anything fails, it deletes the draft. The sign job adds `checksums.txt.sig`. If that fails, the draft stays without it and can't be published: start again from the first command of this step. If the VM dies in between, the draft stays: only people with write access see it, and the next run for the tag deletes it. To delete it by hand (this never deletes a published release):
+   The release job uploads a draft, proves its files and compares them with what GitHub holds. If anything fails, it deletes the draft. `run sign` takes the release run when it has ended, and `SHA256` from the last line under `checksums.txt` in the log of the `release` job. It makes the VM first and starts a second run of the workflow, "Sign …", once its runner is online and the only one in the group. **Never start that run yourself:** its job has the release key, and must not wait for a runner. It adds `checksums.txt.sig` to the draft. If that fails, the draft stays without it and can't be published: give the `run sign` command again. If the script says that a run may be waiting for a runner, cancel it at once. If the VM dies in between, the draft stays: only people with write access see it, and the next run for the tag deletes it. To delete it by hand (this never deletes a published release):
 
    ```sh
    GITHUB_TOKEN=$(gh auth token) GITHUB_REPOSITORY=ORG/REPO RELEASE_TAG='<new version>' python3 scripts/release-draft.py delete
@@ -102,6 +103,8 @@ The order matters. A tag push runs the `release.yml` of the *tagged* commit, and
    ```sh
    gh api repos/ORG/REPO/actions/runs/RUN_ID/jobs --jq '.jobs[] | [.name, .conclusion, .runner_name, .runner_id]'
    ```
+
+   Do the same for the run that signed, and check that no other run of the workflow had a `sign` job.
 
    Then download the draft to a new directory, check the signature and publish it. `SHA256` is the last line under `checksums.txt` in the log of the `release` job:
 
@@ -178,7 +181,7 @@ One Ed25519 key signs every release. Its private half is only in the secret `REL
 
 | Command | What it does |
 |---|---|
-| `run build --run ID`, `run publish --run ID --tested-by NUMBER`, `run sign --run ID --tested-by NUMBER --built-by NUMBER` | One VM for the job that waits in that run. Deletes it, prints the VM-minutes used, and exits 0 only if the job succeeded and everything is gone. A disk that is left without our tag is named, for you to delete by hand. Don't leave the terminal paused with Ctrl-S: that can hold up the deletion. |
+| `run build --run ID`, `run publish --run ID --tested-by NUMBER`, `run sign --run ID --tested-by NUMBER --built-by NUMBER --tag TAG --commit SHA --checksums SHA256` | One VM for the job that waits in that run. For `sign`: for a new run that it starts itself, after the release `ID`. Deletes it, prints the VM-minutes used, and exits 0 only if the job succeeded and everything is gone. A disk that is left without our tag is named, for you to delete by hand. Don't leave the terminal paused with Ctrl-S: that can hold up the deletion. |
 | `run --upgrade --run ID --checksums SHA256` | The upgrade test. No runner, no secret on the VM. |
 | `run --probe` | Sends a harmless marker the way the registration is sent, and reports where the VM can still find it. Run it after every change to the script or the Azure setup, and look for the marker in the activity log and the deployment history yourself. |
 | `sweep` | Deletes what is past its end time, for when `run` was killed. `--all` takes running VMs too, `--registrations` also removes runners without a VM from GitHub. |
@@ -186,7 +189,7 @@ One Ed25519 key signs every release. Its private half is only in the secret `REL
 
 **Settings.** Copy [`example.env`](../scripts/release-vm/example.env) to a place outside the repository. The resource group holds nothing else, is tagged `agentsmith-role=release`, and has one virtual network whose subnet has a security group with a rule that denies all inbound traffic. The script checks both.
 
-**Tokens.** `run build`, `run publish`, `run sign` and `sweep --registrations` need a fine-grained token with only the organization permission *Self-hosted runners: read and write*. Pass it on standard input or with `--token-fd N`. It can't cancel a run: for that the script uses the login of `gh`. Azure access is the login of `az`.
+**Tokens.** `run build`, `run publish`, `run sign` and `sweep --registrations` need a fine-grained token with only the organization permission *Self-hosted runners: read and write*. Pass it on standard input or with `--token-fd N`. It can't start or cancel a run: for that the script uses the login of `gh`. Azure access is the login of `az`.
 
 **A newer runner.** `run` refuses to start when GitHub has released a newer runner than the pinned one, and says which two lines to change.
 
