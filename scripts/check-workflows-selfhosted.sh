@@ -5,7 +5,8 @@
 #
 # release.yml (that exact file name) uses the agentsmith-release group and no
 # other file may: its test job the agentsmith-release-build label, its release
-# job agentsmith-release-publish, its sign job agentsmith-release-sign. Each job
+# job agentsmith-release-publish, its sign job a label for that
+# one run. Each job
 # there gets a new VM of its own (scripts/release-vm). The file must start by
 # hand only, and only its release and sign jobs may hold more than read access.
 # Only the sign job may name the environment release-signing, which has the
@@ -80,6 +81,23 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 				echo "$f: only the release and sign jobs may have write access, and only to contents" >&2
 				bad=1
 			fi
+			# The job with the release key keeps to the commit of main that it was
+			# started from. So this is a list of what it may have: no other
+			# action or input of one, no shell or container of its own, and no
+			# command that fetches. The released commit may reach it in
+			# variables only.
+			# shellcheck disable=SC2016  # the expression marker is literal
+			if ! moved=$("$yq" -o=json -I=0 'explode(.) | [
+				(keys | .[] | select(. == "defaults" or . == "env")),
+				(.jobs | select(has("sign")) | .sign | keys | .[] | select(test("^(if|runs-on|timeout-minutes|environment|permissions|steps)$") | not)),
+				(.jobs.sign.steps[] | keys | .[] | select(test("^(name|env|uses|with|run)$") | not)),
+				(.jobs.sign.steps[] | select(has("uses")) | .uses | select(test("^actions/(checkout|setup-go)@") | not)),
+				(.jobs.sign.steps[] | select(has("with")) | .with | keys | .[] | select(test("^(fetch-depth|persist-credentials|clean|go-version-file|cache)$") | not)),
+				(.jobs.sign.steps[] | select(has("run")) | .run | select(test("(^|[^a-z])(git|gh|curl|wget|tar)([^a-z]|$)|\$\{\{")))]' "$f" 2>&1) ||
+				[ "$moved" != '[]' ]; then
+				echo "$f: the sign job must run only the code of main that it was started from" >&2
+				bad=1
+			fi
 			;;
 	esac
 	# Convert only literal string labels. Check the length below so that
@@ -110,7 +128,7 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 			and ($list | length) == 1 and $count == 1 and $file == "release.yml"
 			and ((.key == "test" and $labels[0] == "agentsmith-release-build")
 				or (.key == "release" and $labels[0] == "agentsmith-release-publish")
-				or (.key == "sign" and $labels[0] == "agentsmith-release-sign"))) as $publisher
+				or (.key == "sign" and $labels[0] == "agentsmith-release-sign-${{ inputs.sign_runner }}"))) as $publisher
 		| select(((.value | has("uses") | not) and ($shared or $publisher)) | not)
 		| .key' "$f" 2>&1); then
 		echo "$f: unable to check runs-on: $jobs" >&2

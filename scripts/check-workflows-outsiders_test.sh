@@ -67,14 +67,18 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest'
 
-release_test="\${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}"
+release_test="\${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && !inputs.sign_runner }}"
+release_sign="\${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.sign_runner }}"
 release_publish="\${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish }}"
 expect ok release-main-dispatch "on: workflow_dispatch
 jobs:
   test: {if: \"$release_test\"}
   release: {if: \"$release_publish\"}
+  sign: {if: \"$release_sign\"}" release.yml
+expect fail release-sign-with-the-others "on: workflow_dispatch
+jobs:
   sign: {if: \"$release_publish\"}" release.yml
-expect fail release-sign-without-publish-input "on: workflow_dispatch
+expect fail release-sign-as-a-test "on: workflow_dispatch
 jobs:
   sign: {if: \"$release_test\"}" release.yml
 expect fail release-without-publish-input "on: workflow_dispatch

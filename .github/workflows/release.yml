@@ -1,4 +1,5 @@
 name: Release
+run-name: ${{ inputs.sign_runner && format('Sign {0} on {1}', inputs.release_tag, inputs.sign_runner) || 'Release' }}
 
 # Builds a release with GoReleaser as a draft, or tries that out. By hand only,
 # on main. Nothing here makes a release public: an operator does that, after
@@ -9,6 +10,8 @@ name: Release
 #   a trial    without publish: the tests and a snapshot, of a commit on one of
 #              those branches, with or without a tag. Leave both empty for this
 #              main commit. The built files are kept as an artifact for a day.
+#   a signature  for the draft of a release, as a run of its own. Only
+#              release_vm.py starts it, once the runner for it is there.
 #
 # Each job runs on a new VM made for that one job and deleted after it
 # (scripts/release-vm). The runner group admits only this file on main. The
@@ -34,6 +37,12 @@ on:
         description: Upload the tag's files as a draft (off for a trial)
         type: boolean
         default: false
+      sign_runner:
+        description: Set by release_vm.py only, to sign a draft
+        type: string
+      sign_checksums:
+        description: Set by release_vm.py only, the SHA-256 of checksums.txt
+        type: string
 
 permissions:
   contents: read
@@ -44,7 +53,7 @@ concurrency:
 
 jobs:
   test:
-    if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}
+    if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && !inputs.sign_runner }}
     runs-on:
       group: agentsmith-release
       labels: [agentsmith-release-build]
@@ -122,8 +131,6 @@ jobs:
     timeout-minutes: 20 # JOB_LIMIT in scripts/release-vm/release_vm.py
     permissions:
       contents: write
-    outputs:
-      checksums: ${{ steps.proven.outputs.checksums }}
     steps:
       - *checkout
       - *verify_ref
@@ -152,11 +159,6 @@ jobs:
       - name: compare the draft with the proven files
         env: *github
         run: python3 -I "$RUNNER_TEMP/bin/release-draft.py" check "$RUNNER_TEMP/files"
-      - name: say what to sign
-        id: proven
-        run: |
-          sum=$(sha256sum "$RUNNER_TEMP/files/checksums.txt")
-          echo "checksums=${sum%% *}" >> "$GITHUB_OUTPUT"
       - name: delete the draft of a failed release
         if: (failure() || cancelled()) && steps.upload.outcome != 'skipped'
         env: *github
@@ -165,22 +167,31 @@ jobs:
         if: always()
         run: rm -rf dist
 
+  # A run of its own. GitHub hands the key over together with the job, so no
+  # check in here could keep it from a wrong runner. Instead this job never
+  # waits: release_vm.py first makes the runner, with a label for this run
+  # alone, and starts the run when that runner is online and the only one.
+  #
   # No step here runs code of the release commit: the key signs for every
   # server that updates itself. The environment gives it to main only, and has
   # to exist with that rule: GitHub would make a missing one without any.
   sign:
-    if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish }}
-    needs: release
+    if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.sign_runner }}
     runs-on:
       group: agentsmith-release
-      labels: [agentsmith-release-sign]
+      labels: ["agentsmith-release-sign-${{ inputs.sign_runner }}"]
     timeout-minutes: 10 # JOB_LIMIT in scripts/release-vm/release_vm.py
     environment: release-signing
     permissions:
       contents: write
     steps:
       - *checkout
-      - *verify_ref
+      - name: verify the release source
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_COMMIT: ${{ inputs.release_commit }}
+          PUBLISH: true # a signature needs a tag, as publishing does
+        run: sh scripts/release-ref.sh
       - *setup_go
       - name: build the signing tool
         run: go build -o "$RUNNER_TEMP/release-sign" ./scripts/release-sign
@@ -189,7 +200,7 @@ jobs:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
           RELEASE_TAG: ${{ inputs.release_tag }}
           RELEASE_COMMIT: ${{ inputs.release_commit }}
-          CHECKSUMS: ${{ needs.release.outputs.checksums }}
+          CHECKSUMS: ${{ inputs.sign_checksums }}
         run: '"$RUNNER_TEMP/release-sign" sign "$RELEASE_TAG" "$RELEASE_COMMIT" "$CHECKSUMS" > "$RUNNER_TEMP/checksums.txt.sig"'
       # A draft without a signature stays one: `publish` refuses it.
       - name: add the signature to the draft
@@ -197,5 +208,5 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ inputs.release_tag }}
           RELEASE_COMMIT: ${{ inputs.release_commit }}
-          CHECKSUMS: ${{ needs.release.outputs.checksums }}
+          CHECKSUMS: ${{ inputs.sign_checksums }}
         run: python3 -I scripts/release-draft.py attach "$CHECKSUMS" "$RUNNER_TEMP/checksums.txt.sig"

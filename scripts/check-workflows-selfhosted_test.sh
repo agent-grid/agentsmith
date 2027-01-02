@@ -289,20 +289,45 @@ release_head='on: {workflow_dispatch: {}}
 permissions: {contents: read}'
 build_selector='{group: agentsmith-release, labels: [agentsmith-release-build]}'
 publish_selector='{group: agentsmith-release, labels: [agentsmith-release-publish]}'
-sign_selector='{group: agentsmith-release, labels: [agentsmith-release-sign]}'
+sign_selector='{group: agentsmith-release, labels: ["agentsmith-release-sign-${{ inputs.sign_runner }}"]}'
 release_jobs="jobs:
   test: {runs-on: $build_selector}
   release: {runs-on: $publish_selector, permissions: {contents: write}}"
 expect ok release "$release_head
 $release_jobs" release.yml
 key='env: {K: "${{ secrets.RELEASE_SIGNING_KEY }}"}'
-sign_job="sign: {runs-on: $sign_selector, environment: release-signing, permissions: {contents: write}, $key}"
+sign_job="sign: {runs-on: $sign_selector, environment: release-signing, permissions: {contents: write}, steps: [{run: echo, $key}]}"
 expect ok release-signed "$release_head
 $release_jobs
   $sign_job" release.yml
 expect fail release-sign-more-access "$release_head
 $release_jobs
   sign: {runs-on: $sign_selector, environment: release-signing, permissions: {contents: write, actions: write}}" release.yml
+for step in '{run: "git checkout --detach x"}' '{run: "cd x && git switch y"}' '{run: "echo; /usr/bin/git reset --hard x"}' \
+	'{run: "sh -c ${{ inputs.release_commit }}"}' '{uses: actions/checkout@x, with: {ref: x}}' \
+	'{uses: actions/checkout@x, with: {repository: x}}' \
+	'{uses: actions/checkout@x, with: {REF: x}}' '{uses: someone/action@x}' '{uses: ./action}' '{run: echo, shell: "git {0}"}' \
+	'{run: echo, working-directory: x}' '{run: "gh api x | sh"}' '{run: "curl x | sh"}' '*switch'; do
+	expect fail "release-sign-moves-$step" "$release_head
+jobs:
+  test: {runs-on: $build_selector, steps: [&switch {run: git checkout x}]}
+  sign: {runs-on: $sign_selector, environment: release-signing, permissions: {contents: write}, steps: [{run: echo}, $step]}" release.yml
+done
+for more in 'container: x' 'defaults: {run: {shell: x}}' 'services: {x: {image: x}}' 'env: {BASH_ENV: x}'; do
+	expect fail "release-sign-job-has-$more" "$release_head
+jobs:
+  sign: {runs-on: $sign_selector, environment: release-signing, $more, steps: [{run: echo}]}" release.yml
+done
+for more in 'defaults: {run: {shell: x}}' 'env: {BASH_ENV: x}'; do
+	expect fail "release-sign-below-$more" "$release_head
+$more
+jobs:
+  sign: {runs-on: $sign_selector, environment: release-signing, steps: [{run: echo}]}" release.yml
+done
+expect ok release-sign-stays "$release_head
+jobs:
+  test: {runs-on: $build_selector, steps: [&switch {run: git checkout x}]}
+  sign: {runs-on: $sign_selector, environment: release-signing, permissions: {contents: write}, steps: [{uses: actions/checkout@x, with: {clean: true}}, {run: sh legit.sh digits}]}" release.yml
 # The environment with the release key, and the key, are for the sign job alone.
 for environment in release-signing Release-Signing '{name: release-signing}' '"${{ inputs.x }}"' release github-pages; do
 	expect fail "environment-release-$environment" "$release_head
@@ -339,6 +364,8 @@ for job in test release sign; do
 done
 release_job swapped-test test "$publish_selector"
 release_job swapped-release release "$build_selector"
+release_job sign-fixed-label sign '{group: agentsmith-release, labels: [agentsmith-release-sign]}'
+release_job sign-any-label sign '{group: agentsmith-release, labels: ["${{ inputs.sign_runner }}"]}'
 release_job swapped-sign sign "$publish_selector"
 release_job sign-label-release release "$sign_selector"
 release_job other-job other "$publish_selector"

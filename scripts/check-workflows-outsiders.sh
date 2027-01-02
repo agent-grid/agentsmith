@@ -31,9 +31,10 @@ set -eu
 GUARD="\${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}"
 GUARD_WITH_CANCEL="\${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}"
 GUARD_WITH_ALWAYS="\${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}"
-RELEASE_TEST="\${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}"
+RELEASE_TEST="\${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && !inputs.sign_runner }}"
 RELEASE_PUBLISH="\${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish }}"
-export RELEASE_TEST RELEASE_PUBLISH GUARD GUARD_WITH_CANCEL GUARD_WITH_ALWAYS
+RELEASE_SIGN="\${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.sign_runner }}"
+export RELEASE_TEST RELEASE_PUBLISH RELEASE_SIGN GUARD GUARD_WITH_CANCEL GUARD_WITH_ALWAYS
 
 dir=${1:-.github/workflows}
 here=$(cd "$(dirname "$0")" && pwd)
@@ -81,7 +82,8 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 		(.jobs // {}) | to_entries | .[]
 		| (strenv(WORKFLOW_FILE) == "release.yml") as $release
 		| select((($release and .key == "test" and .value.if == strenv(RELEASE_TEST))
-			or ($release and (.key == "release" or .key == "sign") and .value.if == strenv(RELEASE_PUBLISH))) | not)
+			or ($release and .key == "release" and .value.if == strenv(RELEASE_PUBLISH))
+			or ($release and .key == "sign" and .value.if == strenv(RELEASE_SIGN))) | not)
 		| select($release or (.value.if != strenv(GUARD) and .value.if != strenv(GUARD_WITH_CANCEL)))
 		| select((strenv(WORKFLOW_FILE) == "ci.yml" and .key == "test"
 			and .value.if == strenv(GUARD_WITH_ALWAYS)) | not)
