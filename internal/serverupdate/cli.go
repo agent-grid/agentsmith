@@ -32,6 +32,9 @@ const notBuilt = "this build can't install updates yet: the part that stops and 
 // Main handles `agentsmith server update ...`. dataDir is the server's data
 // folder when --data-dir is not given.
 func Main(args []string, stdout, stderr io.Writer, dataDir func(string) (string, error)) error {
+	if len(args) == 1 && args[0] == childArg {
+		return childMain(os.Stdin, stdout)
+	}
 	if len(args) == 0 || args[0] != "run" && args[0] != "status" {
 		return cliutil.Usagef("%s", usage)
 	}

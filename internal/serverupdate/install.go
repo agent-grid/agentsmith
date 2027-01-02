@@ -323,9 +323,6 @@ func (r *round) accept() Result {
 	if err := r.finish(Request{Op: OpTidy}); err != nil {
 		return r.fail(err)
 	}
-	if err := r.renewOwn(); err != nil {
-		r.note("the updater's own copy could not be renewed yet: %v", err)
-	}
 	return res
 }
 
@@ -608,12 +605,13 @@ func (r *round) roomBack() string {
 	if err != nil {
 		return ""
 	}
-	need := map[string]uint64{}
+	need, aside := map[string]uint64{}, uint64(0)
 	if r.j.File == (FileID{}) {
 		need[""] += uint64(data.Copy)
 	}
 	if live, err := r.do(Request{Op: OpInspect}); err != nil || r.j.File == (FileID{}) || live.File != r.j.File {
-		need[""] += uint64(data.Size) // goes aside
+		aside = uint64(data.Size)
+		need[""] += aside + uint64(data.WAL) // the -wal goes into the database file, which may grow by it
 	}
 	if sum, err := r.prog.Hash(r.live); err == nil && sum != r.j.Old {
 		if f, err := r.dir.Open(oldProgram); err == nil {
@@ -624,6 +622,14 @@ func (r *round) roomBack() string {
 		}
 	}
 	why, err := r.lacking(data, need)
+	if why != "" && aside > 0 {
+		// A round that was cut off may have saved it. To see that, all of it is
+		// read, so only now.
+		if out, err := r.do(Request{Op: OpSaved}); err == nil && out.Saved {
+			need[""] -= aside
+			why, _ = r.lacking(data, need)
+		}
+	}
 	if err != nil {
 		return ""
 	}
@@ -720,12 +726,13 @@ func (r *round) lasting(start bool) (program string, runs, known bool, err error
 	}
 	began := r.Clock.Elapsed()
 	quiet, since, last := began, began, 0 // quiet: since then each question was answered
+	var failed error
 	for {
 		pid, sum, askErr := ask()
 		now := r.Clock.Elapsed()
 		switch {
 		case askErr != nil:
-			quiet, last = now, 0
+			quiet, last, failed = now, 0, askErr
 		case pid == 0:
 			if last = 0; start {
 				err = r.start()
@@ -740,7 +747,7 @@ func (r *round) lasting(start bool) (program string, runs, known bool, err error
 			return "", false, true, err
 		}
 		if now-began >= askFor {
-			return "", false, false, askErr
+			return "", false, false, failed // only a question that failed leads here
 		}
 		_ = r.Clock.Sleep(context.WithoutCancel(r.ctx), tryAgain)
 	}
@@ -799,19 +806,22 @@ func (r *round) halt(err error) Result {
 	return res
 }
 
-// again leaves a way back for the next round, but not for ever. Too little room
+// again leaves a way back for the next round, but not for ever while a server
+// runs. Too little room
 // doesn't count: that is looked at before anything is stopped, so the next
 // rounds can wait for it, and go on when there is room.
 func (r *round) again(err error) Result {
 	l, room := r.leave(), r.roomBack()
 	reason := fmt.Sprintf("%s could not be taken back (%s): %v", r.j.To, r.j.Reason, err)
-	if l.mixed {
+	// While nothing runs for certain, nobody writes, and the next rounds go on
+	// for as long as it takes.
+	if l.mixed && !l.down {
 		// From now on the old server writes to this database. A later round
 		// must not put an older one over it.
 		return r.stay(reason, l)
 	}
 	if room == "" {
-		if r.j.Tries++; r.j.Tries >= maxTries {
+		if r.j.Tries++; r.j.Tries >= maxTries && !l.down {
 			return r.stay(reason, l)
 		}
 	}

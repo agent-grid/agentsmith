@@ -84,6 +84,13 @@ func (u *Updater) Run(ctx context.Context, repaired bool) Result {
 	default:
 		res = r.look()
 	}
+	// Last, since a child of the older copy may have worked until now, and the
+	// two must be of one build.
+	if r.j == nil {
+		if err := r.renewOwn(); err != nil {
+			r.note("the updater's own copy could not be renewed: %v", err)
+		}
+	}
 	res.Notes = append(res.Notes, r.notes...)
 	return r.record(res)
 }
@@ -254,9 +261,6 @@ func copyHashed(w io.Writer, src io.Reader, limit int64, digest string) error {
 func (r *round) look() Result {
 	if r.setErr != nil {
 		return r.fail(r.setErr)
-	}
-	if err := r.renewOwn(); err != nil {
-		r.note("the updater's own copy could not be renewed: %v", err)
 	}
 	oldSum, _, err := r.prog.Trusted(r.live, r.Owner)
 	if err != nil {

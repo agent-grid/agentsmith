@@ -90,5 +90,17 @@ func NewSession(*exec.Cmd) error { return ErrNotOnWindows }
 // RunAs is refused: running as another account is not supported yet.
 func RunAs(*exec.Cmd, uint32, uint32) error { return ErrNotOnWindows }
 
+// RunAsGroups is refused like RunAs.
+func RunAsGroups(*exec.Cmd, uint32, uint32, []uint32) error { return ErrNotOnWindows }
+
+// BecomesRoot: there is no root.
+func BecomesRoot() bool { return false }
+
+// Umask does nothing.
+func Umask(int) {}
+
+// CloseOthersOnExec is refused.
+func CloseOthersOnExec() error { return ErrNotOnWindows }
+
 // Access is refused.
 func Access(path string, _ uint32) error { return pathErr("access", path) }

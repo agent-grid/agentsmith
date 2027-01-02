@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -343,5 +344,126 @@ func TestNothingRunsNeedsTheWholeLook(t *testing.T) {
 	r := &round{Updater: w.updater(), ctx: t.Context()}
 	if _, runs, known, err := r.lasting(false); !runs || !known {
 		t.Errorf("runs %v, known %v, %v", runs, known, err)
+	}
+}
+
+// A process that begins within the look gets its 30 seconds.
+func TestOneThatBeginsLateMayLast(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.exact = true
+	w.Stop(t.Context())
+	began := w.up
+	w.runErr = func() error {
+		if w.up-began >= 80*time.Second && w.pid == 0 {
+			w.boots()
+		}
+		return nil
+	}
+	r := &round{Updater: w.updater(), ctx: t.Context()}
+	if _, runs, known, err := r.lasting(false); !runs || !known {
+		t.Errorf("runs %v, known %v, %v", runs, known, err)
+	}
+}
+
+// The last answer is good, but too late to show anything.
+func TestSaysWhyItCanNotBeAsked(t *testing.T) {
+	t.Parallel()
+	w := due(t, build{})
+	w.exact = true
+	w.killAt("check: right")
+	began := w.up
+	w.runErr = func() error {
+		if w.up-began < askFor {
+			return errors.New("no answer")
+		}
+		return nil
+	}
+	r := &round{Updater: w.updater(), ctx: t.Context(), live: "agentsmith", j: &journal{}}
+	if l := r.leaveAs(newVersion, left{fits: true}, false); l.runs || l.down || !strings.HasSuffix(l.says, "can't be asked: no answer") {
+		t.Errorf("%+v", l)
+	}
+}
+
+// justKill kills a round after step, and nothing else happens.
+func (w *world) justKill(step string) {
+	w.t.Helper()
+	w.onStep = func(s string) {
+		if s == step {
+			w.onStep, w.killIn = nil, 1
+		}
+	}
+	if _, dead := w.round(); !dead {
+		w.t.Fatalf("not killed after %q", step)
+	}
+}
+
+// Only renames are missing, so a full disk is no reason to stay down.
+func TestBackWithoutRoomForASecondCopy(t *testing.T) {
+	t.Parallel()
+	w := due(t, build{Migrates: true, Broken: "page"})
+	w.justKill("program back: after")
+	if w.boots(); w.pid != 0 {
+		t.Fatal("the old version runs on the newer database")
+	}
+	w.free["data"], w.steps = 10, nil
+	w.mustRound(WentBack)
+	if slices.Contains(w.steps, "data: saved a file aside") {
+		t.Error("the newer database was copied again")
+	}
+	w.whole(oldVersion)
+	w.sound(scene{ends: WentBack})
+}
+
+// The database file grows by what is in the -wal.
+func TestRoomForTheWAL(t *testing.T) {
+	t.Parallel()
+	for lacks, outcome := range []string{WentBack, NeedsPerson} {
+		w := due(t, build{Migrates: true, Broken: "page"})
+		w.justKill("program back: after")
+		w.leaveWAL()
+		r, err := LocalData{Dir: w.data}.Do(t.Context(), Request{Op: OpSpace})
+		if err != nil || r.WAL == 0 || r.WAL >= r.Size {
+			t.Fatalf("%+v %v", r, err)
+		}
+		w.free["data"] = uint64(r.Size + r.WAL - int64(lacks)) // a copy aside, and the growth
+		if res := w.mustRound(outcome); lacks == 1 && !strings.Contains(res.Reason, "MiB free") {
+			t.Errorf("%+v", res)
+		}
+		if lacks == 0 {
+			w.whole(oldVersion)
+			w.sound(scene{ends: WentBack})
+		}
+	}
+}
+
+// The old program is on the newer database and does not stay up either: nobody
+// writes, so the rounds go on for as long as it takes.
+func TestDownIsNeverStuck(t *testing.T) {
+	t.Parallel()
+	for _, migrates := range []bool{false, true} {
+		w := due(t, build{Migrates: migrates, Broken: "page"})
+		w.broken[OpBack] = errors.New("no")
+		w.fault = func(name string) error {
+			if name == "start" && w.programVersion() == oldVersion {
+				return errors.New("no")
+			}
+			return nil
+		}
+		for range maxTries + 2 {
+			if res := w.mustRound(NeedsPerson); w.pid != 0 || !strings.Contains(res.Reason, "the next round goes on") {
+				t.Fatalf("pid %d, %+v", w.pid, res)
+			}
+			w.pass(time.Hour)
+		}
+		w.onStep = func(s string) { // it still can't run on the newer one
+			if s == "database back: after" {
+				w.fault = nil
+			}
+		}
+		delete(w.broken, OpBack)
+		w.mustRound(WentBack)
+		w.whole(oldVersion)
+		w.sound(scene{ends: WentBack})
 	}
 }
