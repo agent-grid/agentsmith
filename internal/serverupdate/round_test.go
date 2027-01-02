@@ -625,10 +625,10 @@ func TestRoom(t *testing.T) {
 		need func(w *world) uint64
 		one  bool // all on one disk
 	}{
-		"data":    {"data", func(w *world) uint64 { return 3*size(w) + 7*program }, false},
+		"data":    {"data", func(w *world) uint64 { return 4*size(w) + 7*program }, false},
 		"updater": {"updater", func(*world) uint64 { return 10 * program }, false},
 		"bin":     {"bin", func(*world) uint64 { return 2 * program }, false},
-		"one":     {"bin", func(w *world) uint64 { return 3*size(w) + 19*program }, true},
+		"one":     {"bin", func(w *world) uint64 { return 4*size(w) + 19*program }, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := due(t, build{})

@@ -37,6 +37,8 @@ func TestPlantedLinks(t *testing.T) {
 	var file FileID
 	ready := func(t *testing.T, w *world) { copied(t, w); file = do(t, w, Request{Op: OpReady}).File }
 
+	saved := func(t *testing.T, w *world) { ready(t, w); do(t, w, Request{Op: OpAside, File: file}) }
+
 	tries := []try{
 		{OpSpace, databaseName, "database", nil, false},
 		{OpSpace, databaseName + "-wal", "file", nil, false},
@@ -61,20 +63,29 @@ func TestPlantedLinks(t *testing.T) {
 		{OpReady, workName + "/copies", "folder", copied, false},
 		{OpReady, workName + "/copies/" + testRound + ".db", "database", copied, false},
 		{OpReady, workName + "/restore-" + testRound + ".db", "database", ready, true}, // removed as a name, then made new
-		{OpBack, databaseName, "database", ready, false},
-		{OpBack, workName + "/restore-" + testRound + ".db", "database", ready, false},
-		{OpBack, workName + "/aside", "folder", ready, false},
-		{OpBack, workName + "/aside/" + testRound, "folder", func(t *testing.T, w *world) {
+		{OpAside, databaseName, "database", ready, false},
+		{OpAside, databaseName + "-wal", "file", ready, false},
+		{OpAside, databaseName + "-journal", "file", ready, false},
+		{OpAside, workName + "/aside", "folder", ready, false},
+		{OpAside, workName + "/aside/next-" + testRound, "folder", func(t *testing.T, w *world) {
+			ready(t, w)
+			os.Mkdir(filepath.Join(w.data, workName, "aside"), 0700)
+		}, true}, // removed as a name, then made new
+		{OpAside, workName + "/aside/" + testRound, "folder", func(t *testing.T, w *world) {
 			ready(t, w)
 			os.Mkdir(filepath.Join(w.data, workName, "aside"), 0700)
 		}, false},
-		{OpBack, databaseName + "-wal", "file", ready, true}, // the link itself is put aside
+		{OpBack, databaseName, "database", saved, false},
+		{OpBack, workName + "/restore-" + testRound + ".db", "database", saved, false},
+		{OpBack, workName + "/aside", "folder", saved, false},
+		{OpBack, workName + "/aside/" + testRound, "folder", saved, false},
+		{OpBack, databaseName + "-wal", "file", saved, true}, // SQLite is kept from it, and the link itself is removed
 		{OpTidy, workName + "/copies", "folder", copied, false},
 		{OpTidy, workName + "/dist-new-" + testRound, "folder", staged, true},
 		{OpTidy, workName + "/restore-" + testRound + ".db", "database", ready, true},
 	}
 	// The data folder itself, for every operation.
-	all := []string{OpHold, OpSpace, OpAddress, OpInspect, OpCopy, OpDropCopy, OpStageDist, OpDistIn, OpDistBack, OpReady, OpBack, OpTidy}
+	all := []string{OpHold, OpSpace, OpAddress, OpInspect, OpCopy, OpDropCopy, OpStageDist, OpDistIn, OpDistBack, OpReady, OpAside, OpBack, OpTidy}
 	tested := map[string]bool{OpHold: true} // a link there is a hold, below
 	for _, op := range all {
 		tries = append(tries, try{op: op, at: ".", to: "folder"})
@@ -151,7 +162,7 @@ func TestStageDistRefusesItsSource(t *testing.T) {
 	if _, err := (LocalData{Dir: w.data}).Do(t.Context(), r); err == nil {
 		t.Error("another file was taken")
 	}
-	for _, name := range []string{"../x", "a/b", "."} {
+	for _, name := range []string{"../x", "a/b", ".", ".."} {
 		r := stageRequest(t, w)
 		r.Files[name] = strings.Repeat("a", 64)
 		if _, err := (LocalData{Dir: w.data}).Do(t.Context(), r); err == nil {
@@ -237,6 +248,10 @@ func TestBackWithALeftWAL(t *testing.T) {
 	}
 	before := w.rowNames(filepath.Join(w.data, workName, "copies", testRound+".db"))
 	file := do(Request{Op: OpReady}).File
+	if _, err := (LocalData{Dir: w.data}).Do(t.Context(), Request{Op: OpBack, Round: testRound, File: file}); err == nil {
+		t.Error("the newer database was replaced and not saved")
+	}
+	do(Request{Op: OpAside, File: file})
 	do(Request{Op: OpBack, File: file})
 	if got := w.rowNames(db); strings.Join(got, " ") != strings.Join(before, " ") {
 		t.Errorf("rows %v, not %v", got, before)
@@ -248,6 +263,7 @@ func TestBackWithALeftWAL(t *testing.T) {
 	// In use since: a second try changes nothing.
 	w.addRows(1)
 	now := w.rowNames(db)
+	do(Request{Op: OpAside, File: file})
 	do(Request{Op: OpBack, File: file})
 	if got := w.rowNames(db); len(got) != len(now) {
 		t.Errorf("new rows are lost: %v", got)

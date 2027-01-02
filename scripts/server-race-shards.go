@@ -31,10 +31,10 @@ const laneProcesses = 2
 // the job must stay under 300 s with it. The fourth has the race tests of the
 // packages that no other job runs (about 110 s more; Go takes some of them from
 // its cache), the sixth the Windows build and vet (about 60 s more), the
-// seventh every case of the killed server updates (about 40 s more, an estimate
+// seventh every case of the killed server updates (about 70 s more, an estimate
 // until CI has measured it), and the eighth the race tests of internal/store
 // and internal/burst side by side (about 60 s more).
-var allowancesMS = []int{70_000, 60_000, 30_000, 140_000, 30_000, 90_000, 70_000, 90_000}
+var allowancesMS = []int{70_000, 60_000, 30_000, 140_000, 30_000, 90_000, 100_000, 90_000}
 
 // What a test without a weight counts for. About 92% of the measured tests take
 // no longer.

@@ -88,10 +88,14 @@ type world struct {
 	packaged bool
 	own      string
 	steps    []string
-	killIn   int // the round is killed at the n-th step from now; 0: never
+	killIn   int  // the round is killed at the n-th step from now; 0: never
+	exact    bool // a look every 10 seconds
 	real     bool
 	locked   bool // somebody really has the lock
 	rows     int
+	walRow   string                                // a row that only the -wal of the new version has; "-": it is to leave one
+	facts    func(q Request, f *store.UpdateFacts) // changes what the database seems to say
+	fault    func(name string) error               // an error of a call of Data, Stop, Start or a sync
 	onStep   func(string)
 	seen     map[string]int64 // what agents reported and is not yet written
 	ctx      context.Context
@@ -255,7 +259,7 @@ func (w *world) Boot() (string, time.Duration, error) {
 }
 func (w *world) Elapsed() time.Duration { return time.Duration(w.boot)*1000*time.Hour + w.up }
 func (w *world) Sleep(ctx context.Context, d time.Duration) error {
-	if !w.real {
+	if !w.real && !w.exact {
 		d *= 8 // fewer looks, but an agent stays fresh between two
 	}
 	w.pass(d)
@@ -278,7 +282,13 @@ func (w *world) boots() { // the service manager starts what is in place
 
 func (w *world) Stop(ctx context.Context) error {
 	w.stops++
+	if err := w.fails("stop"); err != nil {
+		return err
+	}
 	w.writeSeen()
+	if w.pid != 0 && w.walRow == "-" && w.runs.Version == newVersion {
+		w.leaveWAL()
+	}
 	if d := w.slow["stop"]; d > 0 {
 		w.pass(d)
 	}
@@ -289,7 +299,43 @@ func (w *world) Stop(ctx context.Context) error {
 	return ctx.Err()
 }
 
+func (w *world) fails(name string) error {
+	if w.fault == nil {
+		return nil
+	}
+	return w.fault(name)
+}
+
+// leaveWAL writes a row as a server does that is then killed: it is only in the
+// -wal.
+func (w *world) leaveWAL() {
+	w.t.Helper()
+	db := filepath.Join(w.data, databaseName)
+	s := w.store()
+	s.SetMaxOpenConns(1)
+	w.exec(s, `PRAGMA journal_mode(WAL)`)
+	w.exec(s, `PRAGMA wal_autocheckpoint(0)`)
+	w.rows++
+	w.walRow = fmt.Sprintf("row%04d", w.rows)
+	w.exec(s, `INSERT INTO settings(key,value_json,updated_at) VALUES(?,'1',1)`, w.walRow)
+	files := map[string][]byte{}
+	for _, n := range []string{db, db + "-wal"} { // as they are while it is open
+		data, err := os.ReadFile(n)
+		if err != nil || len(data) == 0 {
+			w.t.Fatal(n, err)
+		}
+		files[n] = data
+	}
+	s.Close()
+	for n, data := range files {
+		w.write(n, data, 0600)
+	}
+}
+
 func (w *world) Start(context.Context) error {
+	if err := w.fails("start"); err != nil {
+		return err
+	}
 	if w.pid != 0 {
 		return nil
 	}
@@ -496,6 +542,9 @@ func (w *world) Do(ctx context.Context, q Request) (Reply, error) {
 	if err := w.broken[q.Op]; err != nil {
 		return Reply{}, err
 	}
+	if err := w.fails("data " + q.Op); err != nil {
+		return Reply{}, err
+	}
 	if w.real {
 		w.writeSeen()
 	}
@@ -518,6 +567,9 @@ func (w *world) Do(ctx context.Context, q Request) (Reply, error) {
 	}
 	if q.Sound && q.Copy && w.soundBad {
 		got.Facts.Sound = "row 3 missing"
+	}
+	if w.facts != nil && q.Op == OpInspect {
+		w.facts(q, &got.Facts)
 	}
 	var out Reply
 	over(got, &out)
@@ -555,7 +607,7 @@ func (w *world) sync() func(*os.File) error {
 	if w.real {
 		return nil
 	}
-	return func(*os.File) error { return nil } // TestUpdate has the real one
+	return func(*os.File) error { return w.fails("sync") } // TestUpdate has the real one
 }
 
 func (w *world) updater() *Updater {

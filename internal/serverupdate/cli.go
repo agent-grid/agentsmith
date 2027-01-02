@@ -134,7 +134,7 @@ type Status struct {
 // ReadStatus reads the notes, and changes nothing.
 func ReadStatus(folder string) (out Status, err error) {
 	s, set, j, res, err := readNotes(folder)
-	if err != nil {
+	if err != nil && (j == nil || !errors.Is(err, errSettings)) {
 		return out, err
 	}
 	out = Status{DelayS: int64(set.delay() / time.Second), Seen: []Offer{}, Bad: s.Bad, Result: res}
@@ -147,11 +147,14 @@ func ReadStatus(folder string) (out Status, err error) {
 	return out, nil
 }
 
+var errSettings = errors.New("the settings can't be used")
+
+// readNotes returns errSettings when all but settings.json could be read.
 func readNotes(folder string) (s state, set Settings, j *journal, res *Result, err error) {
 	open := func(name string) (*os.File, error) { return os.Open(filepath.Join(folder, name)) }
 	var round journal
 	var last Result
-	if err = errors.Join(readJSON(open, stateFile, &s), readJSON(open, settingsFile, &set), readJSON(open, journalFile, &round), readJSON(open, resultFile, &last)); err != nil {
+	if err = errors.Join(readJSON(open, stateFile, &s), readJSON(open, journalFile, &round), readJSON(open, resultFile, &last)); err != nil {
 		return s, set, nil, nil, err
 	}
 	if round.Round != "" {
@@ -159,6 +162,9 @@ func readNotes(folder string) (s state, set Settings, j *journal, res *Result, e
 	}
 	if last.At != "" {
 		res = &last
+	}
+	if set, err = readSettings(open); err != nil {
+		return s, set, j, res, fmt.Errorf("%w: %w", errSettings, err)
 	}
 	return s, set, j, res, nil
 }
@@ -233,7 +239,7 @@ func (p Preview) print(w io.Writer) {
 func (u *Updater) Check(ctx context.Context) (p Preview) {
 	p.Releases = []Offer{}
 	st, set, j, _, err := readNotes(u.Folder)
-	if err != nil {
+	if err != nil && (j == nil || !errors.Is(err, errSettings)) {
 		p.Would = "stop: " + err.Error()
 		return p
 	}
@@ -269,13 +275,17 @@ func (u *Updater) Check(ctx context.Context) (p Preview) {
 		p.Would = "stop: " + err.Error()
 		return p
 	}
-	kept := []seen{}
+	kept, sums, bad := []seen{}, map[string][]byte{}, ""
 	for _, v := range newest(list, installed, st.Bad) {
 		checksums, _, err := r.signed(v)
 		if err != nil {
 			p.Releases = append(p.Releases, Offer{Version: v, Problem: err.Error()})
+			if bad == "" {
+				bad = v + " is out, but it can't go in: " + err.Error()
+			}
 			continue
 		}
+		sums[v] = checksums
 		sum := sha256.Sum256(checksums)
 		o := Offer{Version: v}
 		if s := st.find(v); s != nil && s.Sum == hex.EncodeToString(sum[:]) {
@@ -286,10 +296,12 @@ func (u *Updater) Check(ctx context.Context) (p Preview) {
 		p.Releases = append(p.Releases, o)
 	}
 	r.st.Seen = kept
-	next := r.ready()
+	next := r.ready(sums)
 	switch {
 	case len(p.Releases) == 0:
 		p.Would = "do nothing: there is no newer release"
+	case len(sums) == 0:
+		p.Would = "wait: " + bad
 	case next == nil:
 		p.Would = "wait: no newer release has waited long enough"
 	case st.BackOff != nil && st.BackOff.Sum < backOff:

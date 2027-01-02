@@ -30,16 +30,25 @@ const (
 // round is one run with both folders locked.
 type round struct {
 	*Updater
-	ctx   context.Context
-	dir   *upgrade.Folder // the updater's own
-	prog  *upgrade.Folder // the program's
-	live  string          // the program's name there
-	set   Settings
-	st    state
-	j     *journal
-	boot  string
-	up    time.Duration
-	notes []string
+	ctx    context.Context
+	dir    *upgrade.Folder // the updater's own
+	prog   *upgrade.Folder // the program's
+	live   string          // the program's name there
+	set    Settings
+	setErr error // settings.json can't be used; an open round does not need it
+	st     state
+	j      *journal
+	boot   string
+	up     time.Duration
+	notes  []string
+	until  time.Duration // when going back stops to repeat a failed step; 0: nothing failed yet
+	// signatures that were not good in this round, or could not be read
+	problems []problem
+}
+
+type problem struct {
+	version string
+	err     error
 }
 
 func (u *Updater) hook(step string) {
@@ -103,12 +112,7 @@ func (r *round) open() (err error) {
 		r.dir.Sync, r.prog.Sync = r.sync, r.sync
 	}
 	r.dir.RemoveUnfinished()
-	if err := readJSON(r.dir.Open, settingsFile, &r.set); err != nil {
-		return err
-	}
-	if r.set.delay() < 0 {
-		return errors.New("the delay in settings.json is negative")
-	}
+	r.set, r.setErr = readSettings(r.dir.Open)
 	if err := readJSON(r.dir.Open, stateFile, &r.st); err != nil {
 		return err
 	}
@@ -133,6 +137,12 @@ func (r *round) close() {
 }
 
 func (r *round) note(format string, a ...any) { r.notes = append(r.notes, fmt.Sprintf(format, a...)) }
+
+func (r *round) say(format string, a ...any) {
+	if r.Say != nil {
+		r.Say(format, a...)
+	}
+}
 
 func (r *round) noticeClock() {
 	now := r.Clock.Now()
@@ -160,8 +170,8 @@ func (r *round) record(res Result) Result {
 		last.Last = nil
 		res.Last = &last
 	}
-	if err := writeJSON(r.dir, resultFile, 0644, res); err != nil && r.Say != nil {
-		r.Say("the result could not be written: %v", err)
+	if err := writeJSON(r.dir, resultFile, 0644, res); err != nil {
+		r.say("the result could not be written: %v", err)
 	}
 	return res
 }
@@ -178,6 +188,14 @@ func (r *round) wait(to, reason string) Result {
 		return r.fail(err)
 	}
 	return Result{Outcome: Waiting, To: to, Reason: reason, WaitingLong: r.st.Blocked.Sum > longWait}
+}
+
+// notNow is a fault before the server was stopped, for a release whose time is
+// over. It waits like one that is held back: it must not fail unnoticed for ever.
+func (r *round) notNow(version, installed string, err error) Result {
+	res := r.wait(version, version+": "+err.Error())
+	res.Outcome, res.From, res.To = Failed, installed, ""
+	return res
 }
 
 // programVersion runs the installed program.
@@ -233,6 +251,9 @@ func copyHashed(w io.Writer, src io.Reader, limit int64, digest string) error {
 
 // look is a round without an open one before it.
 func (r *round) look() Result {
+	if r.setErr != nil {
+		return r.fail(r.setErr)
+	}
 	if err := r.renewOwn(); err != nil {
 		r.note("the updater's own copy could not be renewed: %v", err)
 	}
@@ -258,12 +279,8 @@ func (r *round) look() Result {
 	if err := r.saveState(); err != nil {
 		return r.fail(err)
 	}
-	next := r.ready()
+	next := r.ready(sums)
 	if next == nil {
-		r.st.Blocked = nil
-		if err := r.saveState(); err != nil {
-			return r.fail(err)
-		}
 		return r.notYet(installed)
 	}
 	if b := r.st.BackOff; b != nil {
@@ -279,7 +296,7 @@ func (r *round) look() Result {
 	}
 	files, err := r.fetch(next.Version, sums[next.Version])
 	if err != nil {
-		return Result{Outcome: Failed, From: installed, Reason: next.Version + ": " + err.Error()}
+		return r.notNow(next.Version, installed, err)
 	}
 	if why := r.agentsLeftOut(next.Version); why != "" {
 		return r.wait(next.Version, why)
@@ -318,6 +335,7 @@ func (r *round) see(installed string) (map[string][]byte, error) {
 		checksums, commit, err := r.signed(v)
 		if err != nil {
 			r.note("%s: %v", v, err)
+			r.problems = append(r.problems, problem{v, err})
 			if errors.Is(err, errNotRead) {
 				continue // perhaps only the network: its time is not lost
 			}
@@ -395,26 +413,48 @@ func (r *round) count(v, sum, commit string) error {
 	return r.saveState()
 }
 
-// ready is the newest release whose own time is over.
-func (r *round) ready() *seen {
+func (r *round) over(s *seen) bool {
+	return (s.Delivered || r.set.NoMessageNeeded) && s.Waited.Sum >= r.set.delay()
+}
+
+// ready is the newest release whose own time is over, of those whose signature
+// was read and found good in this round.
+func (r *round) ready(sums map[string][]byte) *seen {
 	var best *seen
 	for i := range r.st.Seen {
 		s := &r.st.Seen[i]
-		if (s.Delivered || r.set.NoMessageNeeded) && s.Waited.Sum >= r.set.delay() &&
-			(best == nil || newer(s.Version, best.Version)) {
+		if r.over(s) && sums[s.Version] != nil && (best == nil || newer(s.Version, best.Version)) {
 			best = s
 		}
 	}
 	return best
 }
 
+// notYet says why none goes in.
 func (r *round) notYet(installed string) Result {
 	var first *seen
 	for i := range r.st.Seen {
 		s := &r.st.Seen[i]
+		now := *s // one that was not read now was not counted either
+		now.Waited.add(r.boot, r.up)
+		if r.over(&now) {
+			return r.wait(s.Version, s.Version+": "+r.problem(s.Version))
+		}
 		if (s.Delivered || r.set.NoMessageNeeded) && (first == nil || s.Waited.Sum > first.Waited.Sum) {
 			first = s
 		}
+	}
+	// A release that is out and not good is no "nothing new": somebody must
+	// look at it, or this build has no key.
+	if len(r.st.Seen) == 0 && len(r.problems) > 0 {
+		v := r.problems[0].version
+		res := r.wait(v, v+" is out, but it can't go in: "+r.problem(v))
+		res.From = installed
+		return res
+	}
+	r.st.Blocked = nil
+	if err := r.saveState(); err != nil {
+		return r.fail(err)
 	}
 	if first != nil {
 		return Result{Outcome: Waiting, From: installed, Reason: fmt.Sprintf("%s goes in after %s more", first.Version, (r.set.delay() - first.Waited.Sum).Round(time.Minute))}
@@ -423,6 +463,15 @@ func (r *round) notYet(installed string) Result {
 		return Result{Outcome: Waiting, From: installed, Reason: "nobody could be told about the new release yet"}
 	}
 	return Result{Outcome: Nothing, From: installed, Reason: "there is no newer release"}
+}
+
+func (r *round) problem(version string) string {
+	for _, p := range r.problems {
+		if p.version == version {
+			return p.err.Error()
+		}
+	}
+	return "its signature was not read in this round"
 }
 
 // blocked says why nothing may be installed now.
@@ -461,15 +510,24 @@ func (r *round) room() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("the free space can't be read: %w", err)
 	}
-	need := map[uint64]uint64{data.Dev: 3*uint64(data.Size) + 7*size} // the copies, and dist/
-	free := map[uint64]uint64{data.Dev: data.Free}
-	for path, bytes := range map[string]uint64{
-		r.dir.Path():  10 * size, // the release, the old program and the own copy
+	return r.lacking(data, map[string]uint64{
+		"":            4*uint64(data.Size) + 7*size, // the copy, the one that goes back, the one aside and growth; dist/
+		r.dir.Path():  10 * size,                    // the release, the old program and the own copy
 		r.prog.Path(): 2 * size,
-	} {
-		dev, have, err := r.Disk.Free(path)
-		if err != nil {
-			return "", fmt.Errorf("the free space can't be read: %w", err)
+	})
+}
+
+// lacking compares what each folder needs with what its disk has; "" is the
+// data folder. Folders on one disk share it.
+func (r *round) lacking(data Reply, folders map[string]uint64) (string, error) {
+	need, free := map[uint64]uint64{}, map[uint64]uint64{}
+	for path, bytes := range folders {
+		dev, have := data.Dev, data.Free
+		if path != "" {
+			var err error
+			if dev, have, err = r.Disk.Free(path); err != nil {
+				return "", fmt.Errorf("the free space can't be read: %w", err)
+			}
 		}
 		if old, ok := free[dev]; ok {
 			have = min(have, old)

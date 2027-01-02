@@ -21,6 +21,7 @@ type want struct {
 	sound          bool             // read the whole database, at the first right look and at the last
 	online         map[string]int64 // agents that were online, and when each was last heard from before
 	own            string           // this computer's own agent
+	start          bool             // start it again while nothing runs
 }
 
 // watcher is one check of a server that was started.
@@ -33,42 +34,93 @@ type watcher struct {
 	recent map[string]time.Duration
 }
 
-// watch returns nil when the server became right within 10 minutes and then
-// stayed right for 5. errStopped: the round was told to stop.
-func (r *round) watch(what want) error {
-	r.hook("check: before")
+func (r *round) watcher(what want) *watcher {
 	w := &watcher{round: r, want: what, heard: map[string]int64{}, recent: map[string]time.Duration{}}
 	for id, at := range what.online {
 		w.heard[id] = at
 	}
+	return w
+}
+
+// watch returns nil when the server became right within 10 minutes and then
+// stayed right for 5, all within 20. Once it was right, a failed look only
+// begins the 5 minutes again, unless it is the third in a row after the first
+// 10 minutes. errStopped: the round was told to stop.
+func (r *round) watch(what want) error {
+	r.hook("check: before")
+	w := r.watcher(what)
 	began := r.Clock.Elapsed()
 	var since time.Duration
-	right := false
+	started := began
+	right, ever, wrong := false, false, 0
 	for {
-		err := w.once(!right && what.sound)
+		left := lastLook - (r.Clock.Elapsed() - began)
+		err := w.once(!ever && what.sound, left)
+		if err == nil && right && what.sound && r.Clock.Elapsed()-since >= stayGood {
+			err = w.once(true, left)
+		}
 		if r.ctx.Err() != nil {
 			return errStopped
 		}
 		now := r.Clock.Elapsed()
-		var over fatal
-		switch {
-		case errors.As(err, &over):
+		if errors.As(err, &fatal{}) {
 			return err
-		case err != nil && now-began > firstGood:
-			return err
-		case err != nil:
+		}
+		if err != nil {
 			right = false
-		case !right:
-			right, since = true, now
-			r.hook("check: right")
-		case now-since >= stayGood:
-			if what.sound {
-				if err := w.once(true); err != nil {
-					return err
-				}
+			wrong++
+			if now-began > firstGood && (!ever || wrong >= wrongInRow) {
+				return err
 			}
-			r.hook("check: after")
-			return nil
+			if what.start && errors.Is(err, errDown) && now-started >= startEvery {
+				started = now
+				ctx, cancel := r.must(2 * time.Minute)
+				if err := r.Service.Start(ctx); err != nil {
+					r.say("the server could not be started again: %v", err)
+				}
+				cancel()
+			}
+		} else {
+			wrong = 0
+			if !right {
+				right, since = true, now
+				if !ever {
+					r.hook("check: right")
+				}
+				ever = true
+			} else if now-since >= stayGood {
+				r.hook("check: after")
+				return nil
+			}
+		}
+		if now-began >= lastLook {
+			if err == nil {
+				return errors.New("the server was not right for 5 minutes at a stretch within 20 minutes")
+			}
+			return fmt.Errorf("the server was not right for 5 minutes at a stretch within 20 minutes; the last fault: %w", err)
+		}
+		if r.Clock.Sleep(r.ctx, lookEvery) != nil {
+			return errStopped
+		}
+	}
+}
+
+// well looks at the server that runs now, before anything is stopped: a fault
+// that was there before must not be blamed on the new version, and a server that
+// somebody stopped stays stopped. One right look within a minute is enough. It
+// uses the rules of the check. This computer's own agent is asked for after the
+// update only when it is online now, and "online" means that it reported within
+// the last 30 seconds: so there is nothing to ask about it here.
+func (r *round) well(program, version string) error {
+	w := r.watcher(want{program: program, version: version})
+	began := r.Clock.Elapsed()
+	for {
+		err := w.once(false, lookBefore)
+		if r.ctx.Err() != nil {
+			return errStopped
+		}
+		if err == nil || r.Clock.Elapsed()-began >= lookBefore {
+			return err
 		}
 		if r.Clock.Sleep(r.ctx, lookEvery) != nil {
 			return errStopped
@@ -79,8 +131,11 @@ func (r *round) watch(what want) error {
 // fatal is a fault that no later look can undo.
 type fatal struct{ error }
 
-func (w *watcher) once(sound bool) error {
-	ctx, cancel := w.Clock.WithTimeout(w.ctx, maxDown)
+var errDown = errors.New("the server does not run")
+
+// once is one look, of at most limit.
+func (w *watcher) once(sound bool, limit time.Duration) error {
+	ctx, cancel := w.Clock.WithTimeout(w.ctx, min(max(limit, lookEvery), maxDown))
 	defer cancel()
 	pid, program, err := w.Service.Running(ctx)
 	switch {
@@ -89,7 +144,7 @@ func (w *watcher) once(sound bool) error {
 	case w.pid != 0 && pid != w.pid:
 		return fatal{errors.New("the server stopped or started again by itself")}
 	case pid == 0:
-		return errors.New("the server does not run")
+		return errDown
 	case program != w.program:
 		return errors.New("the server runs another program than the one that was put in")
 	}
@@ -117,7 +172,7 @@ func (w *watcher) once(sound bool) error {
 			return fmt.Errorf("the database can't be read: %w", err)
 		}
 		if out.Facts.Sound != "ok" {
-			return errors.New("the database is not sound")
+			return fatal{errors.New("the database is not sound")}
 		}
 	}
 	w.pid = pid

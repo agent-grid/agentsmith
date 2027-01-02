@@ -22,6 +22,12 @@ const (
 	maxDown      = 8 * time.Minute
 	firstGood    = 10 * time.Minute // from the start to the first right look
 	stayGood     = 5 * time.Minute  // and right from then on
+	lastLook     = 20 * time.Minute // the whole check
+	wrongInRow   = 3                // failed looks that are more than a hiccup
+	startEvery   = 30 * time.Second // while nothing runs
+	lookBefore   = time.Minute      // for the look before the stop
+	tryAgain     = 10 * time.Second // after a step of going back that failed
+	tryFor       = 3 * time.Minute  // all such tries of a round together
 	lookEvery    = 10 * time.Second
 	agentFresh   = 90 * time.Second // an agent that was not heard from for this long is gone
 	clockJump    = 5 * time.Minute

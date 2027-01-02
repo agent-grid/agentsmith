@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/platform"
@@ -20,7 +21,7 @@ const (
 	stSwapping  = "swapping"   // program, then dist/
 	stWatching  = "watching"   // start the new one and check it
 	stAccepted  = "accepted"   // it stays; tidy up
-	stGoingBack = "going-back" // stop; program, dist/ and database back
+	stGoingBack = "going-back" // copy ready; stop; the newer database aside; program, dist/ and database back
 	stOldPlaced = "old-placed" // everything old is in place; start it and check it
 	stStuck     = "stuck"      // neither comes up, or somebody changed the program
 )
@@ -95,7 +96,7 @@ func (r *round) install(s seen, installed, oldSum string, files map[string]strin
 	r.j = &journal{Format: journalFormat, Round: newRound(), From: installed, To: s.Version, Old: oldSum,
 		New: files[upgrade.ReleaseFile(r.GOOS, r.GOARCH)], Online: map[string]int64{}}
 	nothing := func(err error) Result {
-		return Result{Outcome: Failed, From: installed, Reason: s.Version + ": " + err.Error()}
+		return r.notNow(s.Version, installed, err)
 	}
 	if r.j.New == r.j.Old {
 		return nothing(errors.New("it is the installed program under another version"))
@@ -118,7 +119,12 @@ func (r *round) install(s seen, installed, oldSum string, files map[string]strin
 		return nothing(fmt.Errorf("dist could not be prepared: %w", err))
 	}
 	r.j.HadDist = dist.HadDist
-	// The last look, after the downloads.
+	// The last looks, after the downloads.
+	if err := r.well(oldSum, installed); errors.Is(err, errStopped) {
+		return nothing(err)
+	} else if err != nil {
+		return r.wait(s.Version, "the server is not well as it is, so it is not stopped: "+err.Error())
+	}
 	if why, err := r.blocked(); err != nil {
 		return r.wait(s.Version, err.Error())
 	} else if why != "" {
@@ -128,6 +134,7 @@ func (r *round) install(s seen, installed, oldSum string, files map[string]strin
 	if err != nil {
 		return nothing(fmt.Errorf("the database can't be read: %w", err))
 	}
+	r.j.Schema = before.Facts.Schema
 	if r.j.Own, err = r.OwnMachine(r.ctx); err != nil {
 		return nothing(fmt.Errorf("this computer's own agent is not known: %w", err))
 	}
@@ -258,21 +265,20 @@ func (r *round) finishSwap() Result {
 	if err := r.step("dist in", func() error { _, err := r.do(Request{Op: OpDistIn}); return err }); err != nil {
 		return r.goBack("dist could not be replaced: " + err.Error())
 	}
-	if err := r.enter(stWatching); err != nil {
+	if err := r.persistIn(stWatching); err != nil { // the server is down
 		// Without the note the next round comes here again. The server must
 		// not stay down until then.
-		_ = r.start()
-		return r.fail(err)
+		return r.halt(err)
 	}
 	return r.watchNew()
 }
 
 func (r *round) watchNew() Result {
-	if err := r.start(); err != nil {
-		return r.goBack("the new version could not be started: " + err.Error())
+	if err := r.start(); err != nil { // the check tries again
+		r.note("the start of the new version: %v", err)
 	}
 	err := r.watch(want{program: r.j.New, version: r.j.To, schema: r.j.Schema, machines: r.j.Machines, jobs: r.j.Jobs,
-		sound: true, online: r.j.Online, own: r.j.Own})
+		sound: true, online: r.j.Online, own: r.j.Own, start: true})
 	if errors.Is(err, errStopped) {
 		return Result{Outcome: Waiting, From: r.j.From, To: r.j.To, Reason: err.Error()}
 	}
@@ -301,7 +307,7 @@ func (r *round) accept() Result {
 	if err := r.step("save state", r.saveState); err != nil {
 		return r.fail(err)
 	}
-	if err := r.finish(); err != nil {
+	if err := r.finish(Request{Op: OpTidy}); err != nil {
 		return r.fail(err)
 	}
 	if err := r.renewOwn(); err != nil {
@@ -311,8 +317,14 @@ func (r *round) accept() Result {
 }
 
 // finish tidies up and removes the journal, which ends the round.
-func (r *round) finish() error {
-	if err := r.step("tidy data folder", func() error { _, err := r.do(Request{Op: OpTidy}); return err }); err != nil {
+func (r *round) finish(tidy Request) error {
+	if err := r.step("tidy data folder", func() error {
+		out, err := r.do(tidy)
+		if out.KeptDist {
+			r.note("dist/ is not known to belong to the installed program, so the other one was kept in %s", workName)
+		}
+		return err
+	}); err != nil {
 		r.note("the data folder could not be tidied up: %v", err)
 	}
 	if err := r.step("tidy own folder", func() error {
@@ -351,7 +363,7 @@ func (r *round) giveUp(reason string) Result {
 	if err := r.start(); err != nil {
 		r.note("the start of the server: %v", err)
 	}
-	err := r.watch(want{program: j.Old, version: j.From, schema: j.Schema, sameSchema: true, machines: j.Machines, jobs: j.Jobs})
+	err := r.watch(want{program: j.Old, version: j.From, schema: j.Schema, sameSchema: true, machines: j.Machines, jobs: j.Jobs, start: true})
 	if errors.Is(err, errStopped) {
 		return Result{Outcome: Failed, From: j.From, To: j.To, Reason: err.Error()}
 	}
@@ -362,20 +374,47 @@ func (r *round) giveUp(reason string) Result {
 		r.note("the copy could not be removed: %v", err)
 	}
 	res := Result{Outcome: Failed, From: j.From, To: j.To, Reason: j.Reason + "; nothing was installed", Notes: j.Notes}
-	if err := r.finish(); err != nil {
+	if err := r.finish(Request{Op: OpTidy}); err != nil {
 		return r.fail(err)
 	}
 	return res
 }
 
+// persist repeats a step while the server may be down until it is done. All
+// steps of going back together have a few minutes for that.
+func (r *round) persist(do func() error) error {
+	for {
+		err := do()
+		if err == nil {
+			return nil
+		}
+		now := r.Clock.Elapsed()
+		if r.until == 0 {
+			r.until = now + tryFor
+		}
+		if now >= r.until {
+			return err
+		}
+		_ = r.Clock.Sleep(context.WithoutCancel(r.ctx), tryAgain)
+	}
+}
+
+func (r *round) persistIn(state string) error {
+	return r.persist(func() error { return r.enter(state) })
+}
+
 // goBack puts program, dist/ and database back. Every step looks first whether
-// it was done already.
+// it was done already. What needs room comes before the step that it is for can
+// leave a pair that does not fit: first, while the new server may still run, the
+// copy that goes back and the old program; then the stop and the newer database
+// aside. After that there are only renames.
 func (r *round) goBack(reason string) Result {
 	j := r.j
+	r.until = 0 // the few minutes begin now
 	if j.State != stGoingBack {
 		j.Reason, j.Tries = reason, 0
-		if err := r.enter(stGoingBack); err != nil {
-			return r.fail(err)
+		if err := r.persistIn(stGoingBack); err != nil {
+			return r.halt(err)
 		}
 	}
 	if r.st.Bad == nil {
@@ -383,56 +422,125 @@ func (r *round) goBack(reason string) Result {
 	}
 	if r.st.Bad[j.To] == "" {
 		r.st.Bad[j.To] = j.Reason
-		if err := r.step("save state", r.saveState); err != nil {
+		if err := r.persist(func() error { return r.step("save state", r.saveState) }); err != nil {
+			delete(r.st.Bad, j.To) // the next round notes it
 			return r.again(err)
 		}
 	}
-	if err := r.step("stop", func() error {
-		ctx, cancel := r.must(2 * time.Minute)
-		defer cancel()
-		return r.Service.Stop(ctx)
-	}); err != nil {
-		return r.again(fmt.Errorf("the new server could not be stopped: %w", err))
+	if why := r.roomBack(); why != "" {
+		return r.again(errors.New(why))
 	}
-	// The program first: an old program refuses a database that is newer, but
-	// a new one would change the one that is put back.
-	if sum, err := r.prog.Hash(r.live); err != nil {
+	isOld := func() (bool, error) { sum, err := r.prog.Hash(r.live); return sum == j.Old, err }
+	var old bool
+	if err := r.persist(func() (err error) { old, err = isOld(); return err }); err != nil {
 		return r.again(err)
-	} else if sum != j.Old {
-		staged, err := r.stage(oldProgram, j.Old)
-		if err != nil {
-			return r.again(err)
-		}
-		if err := r.step("program back", func() error { return r.prog.Replace(staged, r.live) }); err != nil {
-			return r.again(err)
-		}
 	}
-	if err := r.step("dist back", func() error { _, err := r.do(Request{Op: OpDistBack, HadDist: j.HadDist}); return err }); err != nil {
-		return r.again(err)
+	staged := ""
+	if !old {
+		if err := r.persist(func() (err error) { staged, err = r.stage(oldProgram, j.Old); return err }); err != nil {
+			return r.again(err)
+		}
+		defer func() {
+			if staged != "" {
+				_ = r.prog.Remove(staged)
+			}
+		}()
 	}
 	if j.File == (FileID{}) {
-		if out, err := r.do(Request{Op: OpInspect, Power: true}); err == nil && out.Facts.Power != "" {
-			j.Notes = append(j.Notes, "since the update "+out.Facts.Power+": what it did in that time is not in the database that was put back")
-		}
-		out, err := r.do(Request{Op: OpReady})
-		if err != nil {
+		var out Reply
+		if err := r.persist(func() (err error) { out, err = r.do(Request{Op: OpReady}); return err }); err != nil {
 			return r.again(err)
 		}
 		j.File = out.File
-		if err := r.enter(stGoingBack); err != nil {
+		if err := r.persistIn(stGoingBack); err != nil {
+			j.File = FileID{} // not noted, so the next round makes another
 			return r.again(err)
 		}
 	}
-	if err := r.step("database back", func() error { _, err := r.do(Request{Op: OpBack, File: j.File}); return err }); err != nil {
+	if err := r.persist(func() error {
+		return r.step("stop", func() error {
+			ctx, cancel := r.must(2 * time.Minute)
+			defer cancel()
+			return r.Service.Stop(ctx)
+		})
+	}); err != nil {
+		return r.again(fmt.Errorf("the new server could not be stopped: %w", err))
+	}
+	if !old { // the database is still the new version's
+		if out, err := r.do(Request{Op: OpInspect, Power: true}); err == nil && out.Facts.Power != "" {
+			if note := "since the update " + out.Facts.Power + ": what it did in that time is not in the database that was put back"; !slices.Contains(j.Notes, note) {
+				j.Notes = append(j.Notes, note)
+				if err := r.persistIn(stGoingBack); err != nil {
+					return r.again(err)
+				}
+			}
+		}
+	}
+	if err := r.persist(func() error {
+		return r.step("database aside", func() error { _, err := r.do(Request{Op: OpAside, File: j.File}); return err })
+	}); err != nil {
+		return r.again(err)
+	}
+	// The program before the database: an old program refuses a database that
+	// is newer, but a new one would change the one that is put back.
+	if !old {
+		if err := r.persist(func() error {
+			if done, err := isOld(); err != nil || done {
+				return err // an error after the rename
+			}
+			err := r.step("program back", func() error { return r.prog.Replace(staged, r.live) })
+			return err
+		}); err != nil {
+			return r.again(err)
+		}
+		staged = ""
+	}
+	if err := r.persist(func() error {
+		return r.step("dist back", func() error { _, err := r.do(Request{Op: OpDistBack, HadDist: j.HadDist}); return err })
+	}); err != nil {
+		return r.again(err)
+	}
+	if err := r.persist(func() error {
+		return r.step("database back", func() error { _, err := r.do(Request{Op: OpBack, File: j.File}); return err })
+	}); err != nil {
 		return r.again(err)
 	}
 	if out, err := r.do(Request{Op: OpInspect, Power: true}); err == nil && out.Facts.Power != "" {
 		j.Notes = append(j.Notes, "after going back "+out.Facts.Power)
 	}
-	if err := r.enter(stOldPlaced); err != nil {
+	if err := r.persistIn(stOldPlaced); err != nil {
 		return r.again(err)
 	}
 	return r.watchOld()
+}
+
+// roomBack says what going back lacks room for, or "". What can't be read is
+// not called a lack of room.
+func (r *round) roomBack() string {
+	data, err := r.do(Request{Op: OpSpace})
+	if err != nil {
+		return ""
+	}
+	need := map[string]uint64{}
+	if r.j.File == (FileID{}) {
+		need[""] += uint64(data.Copy)
+	}
+	if live, err := r.do(Request{Op: OpInspect}); err != nil || r.j.File == (FileID{}) || live.File != r.j.File {
+		need[""] += uint64(data.Size) // goes aside
+	}
+	if sum, err := r.prog.Hash(r.live); err == nil && sum != r.j.Old {
+		if f, err := r.dir.Open(oldProgram); err == nil {
+			if info, err := f.Stat(); err == nil {
+				need[r.prog.Path()] = uint64(info.Size())
+			}
+			f.Close()
+		}
+	}
+	why, err := r.lacking(data, need)
+	if err != nil {
+		return ""
+	}
+	return why
 }
 
 // watchOld starts the old version. The agents don't count: a fault of the
@@ -442,7 +550,7 @@ func (r *round) watchOld() Result {
 	if err := r.start(); err != nil {
 		r.note("the start of the server: %v", err)
 	}
-	err := r.watch(want{program: j.Old, version: j.From, schema: j.Schema, sameSchema: true, machines: j.Machines, jobs: j.Jobs, sound: true})
+	err := r.watch(want{program: j.Old, version: j.From, schema: j.Schema, sameSchema: true, machines: j.Machines, jobs: j.Jobs, sound: true, start: true})
 	if errors.Is(err, errStopped) {
 		return Result{Outcome: WentBack, From: j.From, To: j.To, Reason: j.Reason + "; " + err.Error()}
 	}
@@ -450,31 +558,144 @@ func (r *round) watchOld() Result {
 		return r.stuck(fmt.Sprintf("%s was taken back (%s), but the old version does not come up either: %v", j.To, j.Reason, err))
 	}
 	res := Result{Outcome: WentBack, From: j.From, To: j.To, Reason: j.Reason, Notes: j.Notes}
-	if err := r.finish(); err != nil {
+	if err := r.finish(Request{Op: OpTidy}); err != nil {
 		return r.fail(err)
 	}
 	return res
 }
 
-// again leaves a way back for the next round, but not for ever.
+// left is what a round that can't go on leaves behind.
+type left struct {
+	runs bool
+	says string
+	// mixed: the old version has the database of the new one, which it can read.
+	mixed bool
+}
+
+// fits says whether the program in place can run with the database in place,
+// and how to call it.
+func (r *round) fits() (name string, l left) {
+	j := r.j
+	sum, err := r.prog.Hash(r.live)
+	switch {
+	case err != nil:
+		return "", left{says: "the program in place can't be read"}
+	case sum == j.New: // it reads every database that this round had
+		return j.To, left{runs: true}
+	case sum != j.Old:
+		return "", left{says: "the program in place is not one of this round, so it is not known whether it fits the database"}
+	case j.State == stStopping || j.State == stCopied || j.State == stSwapping || j.State == stOldPlaced:
+		return j.From, left{runs: true} // the database was not touched, or is back
+	}
+	var out Reply
+	for n := range maxTries {
+		if n > 0 {
+			_ = r.Clock.Sleep(context.WithoutCancel(r.ctx), tryAgain)
+		}
+		if out, err = r.do(Request{Op: OpInspect}); err == nil {
+			break
+		}
+	}
+	switch {
+	case err != nil:
+		return j.From, left{says: fmt.Sprintf("%s is in place, and whether the database fits it can't be read: %v", j.From, err)}
+	case j.File != (FileID{}) && out.File == j.File:
+		return j.From, left{runs: true}
+	case out.Facts.Schema == j.Schema:
+		return j.From, left{runs: true, mixed: true}
+	}
+	return j.From, left{says: fmt.Sprintf("%s is in place, and it can't read the database of %s", j.From, j.To)}
+}
+
+// leave sees to it that a server runs, when program and database in place fit
+// each other, and says what runs or why nothing can.
+func (r *round) leave() left {
+	running := func() bool {
+		ctx, cancel := r.must(time.Minute)
+		defer cancel()
+		pid, _, err := r.Service.Running(ctx)
+		return err == nil && pid != 0
+	}
+	name, l := r.fits()
+	if running() {
+		if l.runs {
+			l.says = name + " runs"
+		} else {
+			l.runs, l.says = true, "a server runs, but "+l.says
+		}
+	} else if l.runs {
+		l.runs = false
+		var err error
+		for range maxTries {
+			err = r.start()
+			_ = r.Clock.Sleep(context.WithoutCancel(r.ctx), tryAgain)
+			if l.runs = running(); l.runs {
+				break
+			}
+		}
+		switch {
+		case l.runs:
+			l.says = name + " runs"
+		case err != nil:
+			l.says = fmt.Sprintf("no server runs: %s is in place and could not be started: %v", name, err)
+		default:
+			l.says = "no server runs: " + name + " is in place, was started again and did not stay up"
+		}
+	} else {
+		l.says = "no server runs: " + l.says
+	}
+	if l.mixed {
+		l.says += ", with the database of " + r.j.To
+	}
+	return l
+}
+
+// halt ends a round that could not write its journal. The next one goes on from
+// what was written last.
+func (r *round) halt(err error) Result {
+	l := r.leave()
+	res := Result{Outcome: Failed, From: r.j.From, To: r.j.To, Reason: fmt.Sprintf("%v; %s; the next round goes on", err, l.says)}
+	if !l.runs {
+		res.Outcome = NeedsPerson
+	}
+	return res
+}
+
+// again leaves a way back for the next round, but not for ever. Too little room
+// doesn't count: that is looked at before anything is stopped, so the next
+// rounds can wait for it, and go on when there is room.
 func (r *round) again(err error) Result {
-	r.j.Tries++
-	if r.j.Tries >= maxTries {
-		return r.stuck(fmt.Sprintf("%s could not be taken back (%s): %v", r.j.To, r.j.Reason, err))
+	l, room := r.leave(), r.roomBack()
+	reason := fmt.Sprintf("%s could not be taken back (%s): %v", r.j.To, r.j.Reason, err)
+	if l.mixed {
+		// From now on the old server writes to this database. A later round
+		// must not put an older one over it.
+		return r.stay(reason, l)
+	}
+	if room == "" {
+		if r.j.Tries++; r.j.Tries >= maxTries {
+			return r.stay(reason, l)
+		}
 	}
 	if err := r.enter(stGoingBack); err != nil {
 		r.note("%v", err)
 	}
-	return Result{Outcome: Failed, From: r.j.From, To: r.j.To, Reason: "going back is not finished; the next round goes on: " + err.Error()}
+	res := Result{Outcome: Failed, From: r.j.From, To: r.j.To, Reason: "going back is not finished; the next round goes on: " + err.Error() + "; " + l.says, Notes: r.j.Notes}
+	if !l.runs || room != "" {
+		res.Outcome = NeedsPerson
+	}
+	return res
 }
 
-// stuck leaves everything as it is.
-func (r *round) stuck(reason string) Result {
-	r.j.Reason = reason
-	if err := r.enter(stStuck); err != nil {
+// stuck ends the tries: a person must look at it.
+func (r *round) stuck(reason string) Result { return r.stay(reason, r.leave()) }
+
+func (r *round) stay(reason string, l left) Result {
+	r.j.Reason = reason + "; " + l.says
+	if err := r.persistIn(stStuck); err != nil {
 		r.note("%v", err)
 	}
-	return Result{Outcome: NeedsPerson, From: r.j.From, To: r.j.To, Reason: reason, Notes: r.j.Notes}
+	return Result{Outcome: NeedsPerson, From: r.j.From, To: r.j.To, Reason: r.j.Reason, Notes: r.j.Notes}
 }
 
 // goOn finishes or undoes a round that was cut off. Since then the service
@@ -486,7 +707,7 @@ func (r *round) goOn() Result {
 	}
 	sum, err := r.prog.Hash(r.live)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return r.fail(err)
+		return r.halt(err)
 	}
 	if sum != j.Old && sum != j.New {
 		return r.stuck("somebody replaced the program while a round was open")
@@ -506,13 +727,14 @@ func (r *round) goOn() Result {
 		return r.finishSwap()
 	case stWatching:
 		if !isNew {
-			return r.goBack("somebody put the old program back")
+			// It may have run and written since: no older database goes over that.
+			return r.stuck("somebody put the old program back while the new version was checked")
 		}
 		if j.Tries++; j.Tries >= maxTries {
 			return r.goBack("the check of the new version was cut off three times")
 		}
-		if err := r.enter(stWatching); err != nil {
-			return r.fail(err)
+		if err := r.persistIn(stWatching); err != nil {
+			return r.halt(err)
 		}
 		return r.watchNew()
 	case stAccepted:
@@ -545,7 +767,7 @@ func (r *round) repaired() Result {
 	if err := r.watch(want{program: sum, version: v, sound: true}); err != nil {
 		return Result{Outcome: NeedsPerson, From: j.From, To: j.To, Reason: "the server is not well yet: " + err.Error()}
 	}
-	if err := r.finish(); err != nil {
+	if err := r.finish(Request{Op: OpTidy, Program: upgrade.ReleaseFile(r.GOOS, r.GOARCH), Digest: sum}); err != nil {
 		return r.fail(err)
 	}
 	return Result{Outcome: Nothing, From: v, Reason: "the server is well; updates go on"}

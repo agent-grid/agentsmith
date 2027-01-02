@@ -32,6 +32,26 @@ type Settings struct {
 	NoMessageNeeded bool `json:"no_message_needed"`
 }
 
+const maxDelayS = 30 * 24 * 60 * 60
+
+// check must come before delay, which would overflow.
+func (s Settings) check() error {
+	if s.DelayS != nil && (*s.DelayS < 0 || *s.DelayS > maxDelayS) {
+		return errors.New("delay_s in settings.json must be between 0 and 2592000 (30 days)")
+	}
+	return nil
+}
+
+func readSettings(open func(string) (*os.File, error)) (s Settings, err error) {
+	if err := readJSON(open, settingsFile, &s); err != nil {
+		return Settings{}, err
+	}
+	if err := s.check(); err != nil {
+		return Settings{}, err
+	}
+	return s, nil
+}
+
 func (s Settings) delay() time.Duration {
 	if s.DelayS == nil {
 		return defaultDelay

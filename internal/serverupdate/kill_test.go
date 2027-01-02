@@ -3,6 +3,7 @@
 package serverupdate
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,9 +22,22 @@ type scene struct {
 var scenes = []scene{
 	{"good", build{Version: newVersion, Migrates: true}, nil, Updated},
 	{"same schema", build{Version: newVersion, Broken: "page"}, nil, WentBack},
+	{"same schema, -wal left", build{Version: newVersion, Broken: "page"}, leavesWAL, WentBack},
 	{"broken", build{Version: newVersion, Migrates: true, Broken: "health"}, nil, WentBack},
 	{"does not start", build{Version: newVersion, Migrates: true, Broken: "start"}, nil, WentBack},
 	{"bad copy", build{Version: newVersion, Migrates: true}, func(w *world) { w.soundBad = true }, Failed},
+}
+
+// leavesWAL has a new version that leaves rows only in its -wal. Each look at the
+// database would bring them into the file, so there is none while it is down.
+func leavesWAL(w *world) {
+	w.walRow = "-"
+	w.fault = func(name string) error {
+		if name == "data "+OpInspect && w.pid == 0 && w.walRow != "-" {
+			return errors.New("not now")
+		}
+		return nil
+	}
 }
 
 // The number of steps must not depend on the order of a map.
@@ -69,6 +83,20 @@ func (w *world) settle() {
 	}
 }
 
+// intact checks a database with its -wal, as SQLite sees both.
+func (w *world) intact(path string) {
+	w.t.Helper()
+	s, err := sqlOpen(path)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	defer s.Close()
+	var says string
+	if err := s.QueryRow(`PRAGMA integrity_check(1)`).Scan(&says); err != nil || says != "ok" {
+		w.t.Errorf("%s is not sound: %q %v", path, says, err)
+	}
+}
+
 // sound checks that what runs is whole and that no row is lost but those of a
 // version that was taken back.
 func (w *world) sound(s scene) {
@@ -78,25 +106,33 @@ func (w *world) sound(s scene) {
 	if v == newVersion && s.ends != Updated {
 		w.t.Error("a bad version stayed")
 	}
-	got, all := w.rowNames(filepath.Join(w.data, databaseName)), []string{}
+	live := filepath.Join(w.data, databaseName)
+	all := []string{}
 	for i := range w.rows {
 		all = append(all, fmt.Sprintf("row%04d", i+1))
 	}
+	w.intact(live)
+	got := w.rowNames(live)
 	asides, _ := filepath.Glob(filepath.Join(w.data, workName, "aside", "*", databaseName))
-	if len(asides) == 0 {
-		if !slices.Equal(got, all) {
-			w.t.Errorf("rows are lost: %v of %v", got, all)
-		}
-	} else {
+	if len(asides) > 0 {
 		if v != oldVersion {
 			w.t.Error("the new version runs with an old database")
 		}
-		// The rows of before the update, and those since it was taken back.
+		// The rows of before the update, and the last one, since it was taken back.
 		for _, k := range append(slices.Clone(all[:4]), all[len(all)-1]) {
 			if !slices.Contains(got, k) {
 				w.t.Errorf("%s is lost: %v", k, got)
 			}
 		}
+	}
+	// Each of the others is aside, whole, also those that only the -wal had.
+	for _, a := range asides {
+		w.intact(a)
+		got = append(got, w.rowNames(a)...)
+	}
+	slices.Sort(got)
+	if got = slices.Compact(got); !slices.Equal(got, all) {
+		w.t.Errorf("rows are lost: %v of %v", got, all)
 	}
 	if v == oldVersion && w.schema() != realSchema(w.t) {
 		w.t.Errorf("the old version has schema %d", w.schema())
@@ -106,6 +142,7 @@ func (w *world) sound(s scene) {
 	}
 	// Nothing half done is left.
 	for _, pattern := range []string{filepath.Join(w.data, workName, "dist-*"), filepath.Join(w.data, workName, "restore-*"),
+		filepath.Join(w.data, workName, "aside", "next-*"), filepath.Join(w.data, workName, "aside", "last-*"),
 		filepath.Join(w.folder, ".agentsmith-*"), filepath.Join(filepath.Dir(w.program), ".agentsmith-*")} {
 		if left, _ := filepath.Glob(pattern); len(left) > 0 {
 			w.t.Errorf("left behind: %v", left)

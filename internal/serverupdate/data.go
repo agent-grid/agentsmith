@@ -1,6 +1,7 @@
 package serverupdate
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -40,14 +41,15 @@ const (
 	OpHold      = "hold"       // is there a hold file? Lstat through the handle; a link counts as a hold
 	OpSpace     = "space"      // free bytes, asked of the handle; size of the database by Lstat, a link is refused
 	OpAddress   = "address"    // server.json, opened with O_NOFOLLOW
-	OpInspect   = "inspect"    // the database or a copy: Lstat of the file, its -wal and -shm before SQLite opens them
+	OpInspect   = "inspect"    // the database or a copy: Lstat of the file, its -wal and -shm before SQLite opens them; with Power also the .handsoff file, opened with O_NOFOLLOW
 	OpCopy      = "copy"       // as inspect; the copy is a new file (O_EXCL) in our own folder
 	OpDropCopy  = "drop-copy"  // removes a name, never what a link leads to
 	OpStageDist = "stage-dist" // source opened with O_NOFOLLOW and hashed while copied; new files (O_EXCL) in a new folder
 	OpDistIn    = "dist-in"    // renames folders; a link in the place of one is refused
 	OpDistBack  = "dist-back"  // the same
 	OpReady     = "ready"      // the copy opened with O_NOFOLLOW; the new file O_EXCL
-	OpBack      = "back"       // Lstat of each, then link and rename, which act on a name
+	OpAside     = "aside"      // database, -wal and -journal opened with O_NOFOLLOW; new files (O_EXCL) in a new folder
+	OpBack      = "back"       // Lstat of each, then remove and rename, which act on a name
 	OpTidy      = "tidy"       // removes names in our own folder, never what a link leads to
 )
 
@@ -72,8 +74,12 @@ type Request struct {
 	Files map[string]string `json:"files,omitempty"`
 	// OpDistBack: there was a dist/ before the round.
 	HadDist bool `json:"had_dist,omitempty"`
-	// OpBack: the file that OpReady made.
+	// OpAside, OpBack: the file that OpReady made.
 	File FileID `json:"file,omitzero"`
+	// OpTidy: remove the other dist/ only when the live one names Digest as its
+	// file Program. Both empty: always.
+	Program string `json:"program,omitempty"`
+	Digest  string `json:"digest,omitempty"`
 }
 
 // Reply is its answer.
@@ -82,10 +88,13 @@ type Reply struct {
 	Free    uint64            `json:"free,omitempty"`
 	Dev     uint64            `json:"dev,omitempty"`
 	Size    int64             `json:"size,omitempty"` // the database with its -wal
+	Copy    int64             `json:"copy,omitempty"` // the round's copy, when a round was named
 	Address string            `json:"address,omitempty"`
 	Facts   store.UpdateFacts `json:"facts,omitzero"`
 	HadDist bool              `json:"had_dist,omitempty"`
-	File    FileID            `json:"file,omitzero"`
+	File    FileID            `json:"file,omitzero"` // OpReady: what it made. OpInspect: the live database
+	// OpTidy kept the other dist/, because the live one is not of that program.
+	KeptDist bool `json:"kept_dist,omitempty"`
 }
 
 // Data does one operation in the server's data folder.
@@ -195,7 +204,7 @@ func oldDist(round string) string     { return filepath.Join(workName, "dist-old
 
 // Do does one operation.
 func (l LocalData) Do(ctx context.Context, r Request) (out Reply, err error) {
-	needRound := r.Op != OpHold && r.Op != OpSpace && r.Op != OpAddress && !(r.Op == OpInspect && !r.Copy)
+	needRound := r.Op != OpHold && !(r.Op == OpSpace && r.Round == "") && r.Op != OpAddress && !(r.Op == OpInspect && !r.Copy)
 	if needRound && !roundText.MatchString(r.Round) {
 		return out, errors.New("no round was named")
 	}
@@ -213,7 +222,7 @@ func (l LocalData) Do(ctx context.Context, r Request) (out Reply, err error) {
 		out.Hold = err == nil
 		return out, nil
 	case OpSpace:
-		return d.space()
+		return d.space(r.Round)
 	case OpAddress:
 		out.Address, err = d.address()
 		return out, err
@@ -226,6 +235,11 @@ func (l LocalData) Do(ctx context.Context, r Request) (out Reply, err error) {
 			}
 			copies.Close()
 			path = filepath.Join(d.path, workName, copyName(r.Round))
+		}
+		if !r.Copy {
+			if _, info, err := kind(d.root, databaseName); err == nil && info != nil {
+				out.File, _ = fileID(info)
+			}
 		}
 		out.Facts, err = store.InspectForUpdate(ctx, path, store.UpdateInspect{
 			Now: time.Unix(r.Now, 0), Power: r.Power, Sound: r.Sound, Untouched: r.Untouched || r.Copy})
@@ -253,10 +267,13 @@ func (l LocalData) Do(ctx context.Context, r Request) (out Reply, err error) {
 	case OpReady:
 		out.File, err = d.ready(r.Round)
 		return out, err
+	case OpAside:
+		return out, d.aside(r.Round, r.File)
 	case OpBack:
-		return out, d.back(r.Round, r.File)
+		return out, d.back(ctx, r.Round, r.File)
 	case OpTidy:
-		return out, d.tidy(r.Round)
+		out.KeptDist, err = d.tidy(r)
+		return out, err
 	}
 	return out, errors.New("unknown operation")
 }
@@ -299,7 +316,7 @@ func kind(root *os.Root, name string) (string, fs.FileInfo, error) {
 	return "other", info, nil
 }
 
-func (d *dataFolder) space() (out Reply, err error) {
+func (d *dataFolder) space(round string) (out Reply, err error) {
 	dir, err := d.root.Open(".")
 	if err != nil {
 		return out, err
@@ -321,6 +338,11 @@ func (d *dataFolder) space() (out Reply, err error) {
 			return out, fmt.Errorf("%s is not a regular file", name)
 		}
 		out.Size += info.Size()
+	}
+	if round != "" {
+		if k, info, err := kind(d.work, copyName(round)); err == nil && k == "file" {
+			out.Copy = info.Size()
+		}
 	}
 	return out, nil
 }
@@ -396,10 +418,10 @@ func (d *dataFolder) stageDist(r Request) (out Reply, err error) {
 	}
 	defer to.Close()
 	for file, digest := range r.Files {
-		if filepath.Base(file) != file || file == "." {
+		if filepath.Base(file) != file || file == "." || file == ".." {
 			return out, errors.New("a file of dist has a bad name")
 		}
-		if err := d.copyChecked(filepath.Join(r.From, file), to, file, digest); err != nil {
+		if err := d.copyChecked(filepath.Join(r.From, file), to, file, 0644, digest); err != nil {
 			return out, fmt.Errorf("%s: %w", file, err)
 		}
 		d.hook("data: staged a file")
@@ -407,7 +429,7 @@ func (d *dataFolder) stageDist(r Request) (out Reply, err error) {
 	return out, d.syncAll(to, d.work, d.root)
 }
 
-func (d *dataFolder) copyChecked(from string, to *os.Root, name, digest string) error {
+func (d *dataFolder) copyChecked(from string, to *os.Root, name string, mode fs.FileMode, digest string) error {
 	src, err := platform.OpenNoFollow(from, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return errors.New("can't be opened safely")
@@ -416,7 +438,7 @@ func (d *dataFolder) copyChecked(from string, to *os.Root, name, digest string) 
 	if info, err := src.Stat(); err != nil || !info.Mode().IsRegular() {
 		return errors.New("is not a regular file")
 	}
-	dst, err := platform.RootOpenNoFollow(to, name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+	dst, err := platform.RootOpenNoFollow(to, name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
 	if err != nil {
 		return err
 	}
@@ -510,32 +532,152 @@ func (d *dataFolder) ready(round string) (FileID, error) {
 		return FileID{}, err
 	}
 	copies.Close()
-	if err := d.copyChecked(filepath.Join(d.path, workName, copyName(round)), d.work, name, ""); err != nil {
-		return FileID{}, err
-	}
-	if err := d.work.Chmod(name, 0600); err != nil {
+	if err := d.copyChecked(filepath.Join(d.path, workName, copyName(round)), d.work, name, 0600, ""); err != nil {
+		_ = remove(d.work, name) // half a copy must not take the room it lacked
 		return FileID{}, err
 	}
 	info, err := d.work.Lstat(name)
 	if err != nil {
 		return FileID{}, err
 	}
-	dev, ino, ok := platform.FileID(info)
+	id, ok := fileID(info)
 	if !ok {
 		return FileID{}, errors.New("the restored file has no inode")
 	}
-	return FileID{Dev: dev, Ino: ino}, d.syncAll(d.work)
+	return id, d.syncAll(d.work)
+}
+
+func fileID(info fs.FileInfo) (FileID, bool) {
+	dev, ino, ok := platform.FileID(info)
+	return FileID{Dev: dev, Ino: ino}, ok
 }
 
 func isFile(info fs.FileInfo, id FileID) bool {
-	dev, ino, ok := platform.FileID(info)
-	return ok && id != FileID{} && dev == id.Dev && ino == id.Ino
+	got, ok := fileID(info)
+	return ok && id != FileID{} && got == id
 }
 
-// back puts that file in the place of the database. The newer database is
-// kept aside. The path is never empty, or an old server that starts meanwhile
-// would make a new database; and an old -wal never meets the restored file.
-func (d *dataFolder) back(round string, id FileID) error {
+// beside are the files that belong to a database that was not closed.
+var beside = []string{"-wal", "-journal", "-shm"}
+
+// aside saves the newer database, before an older one takes its place, as a
+// whole copy of its own: whatever is done to the live files afterwards, also by
+// a server that somebody starts, does not reach it. The server must not run.
+// The files are copied as they are, without SQLite, so that a database that is
+// damaged is saved as well.
+//
+// A later try makes the copy again, since a server may have run in between. The
+// earlier one goes only when the new one is in its place.
+func (d *dataFolder) aside(round string, id FileID) error {
+	k, live, err := kind(d.root, databaseName)
+	switch {
+	case err != nil:
+		return err
+	case k == "" || k == "file" && isFile(live, id):
+		return nil // nothing to save, or the older one is in place already
+	case k != "file":
+		return errors.New("the database is not a regular file")
+	}
+	asides, err := makeDir(d.work, "aside")
+	if err != nil {
+		return err
+	}
+	defer asides.Close()
+	next, last := "next-"+round, "last-"+round
+	if err := asides.RemoveAll(next); err != nil {
+		return err
+	}
+	to, err := makeDir(asides, next)
+	if err != nil {
+		return err
+	}
+	defer to.Close()
+	for _, more := range []string{"", "-wal", "-journal"} { // SQLite makes a new -shm
+		if k, _, err := kind(d.root, databaseName+more); err != nil {
+			return err
+		} else if k == "" {
+			continue
+		}
+		if err := d.copyTwice(to, databaseName+more); err != nil {
+			_ = asides.RemoveAll(next)
+			return fmt.Errorf("the newer database could not be saved: %s %w", databaseName+more, err)
+		}
+		d.hook("data: saved a file aside")
+	}
+	if err := d.syncAll(to); err != nil {
+		return err
+	}
+	k, _, err = kind(asides, round)
+	if err != nil {
+		return err
+	}
+	if k != "" && k != "dir" {
+		return errors.New("the place of the newer database is not a folder")
+	}
+	if k == "dir" {
+		if err := asides.RemoveAll(last); err != nil {
+			return err
+		}
+		if err := asides.Rename(round, last); err != nil {
+			return err
+		}
+		d.hook("data: renamed the earlier aside")
+	}
+	if err := asides.Rename(next, round); err != nil {
+		return err
+	}
+	d.hook("data: renamed aside")
+	if err := d.syncAll(asides, d.work); err != nil {
+		return err
+	}
+	return asides.RemoveAll(last)
+}
+
+// copyTwice copies a file of the data folder and reads both again: they must be
+// the same, so nobody wrote to it meanwhile.
+func (d *dataFolder) copyTwice(to *os.Root, name string) error {
+	src, err := platform.RootOpenNoFollow(d.root, name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return errors.New("can't be opened safely")
+	}
+	defer src.Close()
+	if info, err := src.Stat(); err != nil || !info.Mode().IsRegular() {
+		return errors.New("is not a regular file")
+	}
+	dst, err := platform.RootOpenNoFollow(to, name, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	defer dst.Close()
+	if _, err := io.Copy(dst, src); err != nil {
+		return err
+	}
+	if err := d.sync(dst); err != nil {
+		return err
+	}
+	var sums [2][]byte
+	for i, f := range []*os.File{src, dst} {
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		h := sha256.New()
+		if _, err := io.Copy(h, f); err != nil {
+			return err
+		}
+		sums[i] = h.Sum(nil)
+	}
+	if !bytes.Equal(sums[0], sums[1]) {
+		return errors.New("changed while it was copied")
+	}
+	return nil
+}
+
+// back puts that file in the place of the database, which aside has saved. The
+// path is never empty, or an old server that starts meanwhile would make a new
+// database; and an old -wal never meets the restored file. So the rows of the
+// -wal go into the live file first: it is whole without the -wal, should a
+// server start on it after a kill between the two.
+func (d *dataFolder) back(ctx context.Context, round string, id FileID) error {
 	k, ready, err := kind(d.work, restoreName(round))
 	if err != nil {
 		return err
@@ -556,28 +698,24 @@ func (d *dataFolder) back(round string, id FileID) error {
 	if liveKind != "" && liveKind != "file" {
 		return errors.New("the database is not a regular file")
 	}
-	asides, err := makeDir(d.work, "aside")
-	if err != nil {
-		return err
-	}
-	defer asides.Close()
-	aside, err := makeDir(asides, round)
-	if err != nil {
-		return err
-	}
-	defer aside.Close()
-	to := filepath.Join(workName, "aside", round)
 	if liveKind == "file" {
-		if k, _, err := kind(aside, databaseName); err != nil {
-			return err
-		} else if k == "" {
-			if err := d.root.Link(databaseName, filepath.Join(to, databaseName)); err != nil {
-				return err
-			}
-			d.hook("data: linked aside")
+		asides, err := realDir(d.work, "aside")
+		if err != nil {
+			return errors.New("the newer database was not saved")
 		}
+		defer asides.Close()
+		saved, err := realDir(asides, round)
+		if err != nil {
+			return errors.New("the newer database was not saved")
+		}
+		defer saved.Close()
+		// A damaged one can't be settled. It is saved as it was, and goes.
+		if err := store.SettleForUpdate(ctx, filepath.Join(d.path, databaseName)); errors.Is(err, store.ErrInUse) || ctx.Err() != nil {
+			return err
+		}
+		d.hook("data: settled the database")
 	}
-	for _, more := range []string{"-wal", "-shm"} {
+	for _, more := range beside {
 		k, _, err := kind(d.root, databaseName+more)
 		if err != nil {
 			return err
@@ -585,22 +723,12 @@ func (d *dataFolder) back(round string, id FileID) error {
 		if k == "" {
 			continue
 		}
-		// A server that started between two tries left another one.
-		name := databaseName + more
-		for n := 2; ; n++ {
-			if k, _, err := kind(aside, name); err != nil {
-				return err
-			} else if k == "" {
-				break
-			}
-			name = fmt.Sprintf("%s%s.%d", databaseName, more, n)
-		}
-		if err := d.root.Rename(databaseName+more, filepath.Join(to, name)); err != nil {
+		if err := remove(d.root, databaseName+more); err != nil {
 			return err
 		}
-		d.hook("data: moved" + more)
+		d.hook("data: removed " + more)
 	}
-	if err := d.syncAll(aside, asides, d.work, d.root); err != nil {
+	if err := d.syncAll(d.root); err != nil {
 		return err
 	}
 	return d.move(filepath.Join(workName, restoreName(round)), databaseName)
@@ -608,32 +736,54 @@ func (d *dataFolder) back(round string, id FileID) error {
 
 // tidy removes what the round no longer needs, and the oldest copies. A newer
 // database that was put aside is never removed.
-func (d *dataFolder) tidy(round string) error {
-	if k, _, err := kind(d.root, distName); err != nil {
-		return err
-	} else if k == "dir" {
+func (d *dataFolder) tidy(r Request) (keptDist bool, err error) {
+	round := r.Round
+	live, _, err := kind(d.root, distName)
+	if err != nil {
+		return false, err
+	}
+	old, _, _ := kind(d.root, oldDist(round))
+	fresh, _, _ := kind(d.root, newDist(round))
+	if live == "dir" && old+fresh != "" && r.Digest != "" && !d.distNames(r.Program, r.Digest) {
+		keptDist = true
+	} else if live == "dir" {
 		for _, name := range []string{newDist(round), oldDist(round)} {
 			if err := d.root.RemoveAll(name); err != nil {
-				return err
+				return keptDist, err
 			}
 		}
 	}
 	if err := remove(d.work, restoreName(round)); err != nil {
-		return err
+		return keptDist, err
+	}
+	// Of a try that was cut off. What is in place is never removed.
+	if k, _, _ := kind(d.work, "aside"); k == "dir" {
+		asides, err := realDir(d.work, "aside")
+		if err != nil {
+			return keptDist, err
+		}
+		defer asides.Close()
+		if k, _, _ := kind(asides, round); k == "dir" {
+			for _, name := range []string{"next-" + round, "last-" + round} {
+				if err := asides.RemoveAll(name); err != nil {
+					return keptDist, err
+				}
+			}
+		}
 	}
 	copies, err := makeDir(d.work, "copies")
 	if err != nil {
-		return err
+		return keptDist, err
 	}
 	defer copies.Close()
 	dir, err := copies.Open(".")
 	if err != nil {
-		return err
+		return keptDist, err
 	}
 	names, err := dir.Readdirnames(-1)
 	dir.Close()
 	if err != nil {
-		return err
+		return keptDist, err
 	}
 	type saved struct {
 		name string
@@ -654,8 +804,35 @@ func (d *dataFolder) tidy(round string) error {
 	}
 	for i := keep; i < len(all); i++ {
 		if err := remove(copies, all[i].name); err != nil {
-			return err
+			return keptDist, err
 		}
 	}
-	return d.syncAll(copies, d.work)
+	return keptDist, d.syncAll(copies, d.work)
+}
+
+// distNames reports whether the list in dist/ names digest for the file name.
+func (d *dataFolder) distNames(name, digest string) bool {
+	dist, err := realDir(d.root, distName)
+	if err != nil {
+		return false
+	}
+	defer dist.Close()
+	f, err := platform.RootOpenNoFollow(dist, "checksums.txt", os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	data, err := readLimited(f, maxChecksums)
+	if err != nil {
+		return false
+	}
+	for line := range strings.Lines(string(data)) {
+		if fields := strings.Fields(line); len(fields) == 2 && fields[0] == digest && strings.TrimPrefix(fields[1], "*") == name {
+			return true
+		}
+	}
+	return false
 }

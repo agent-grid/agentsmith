@@ -183,8 +183,31 @@ func CopyForUpdate(ctx context.Context, path, to string) (err error) {
 			os.Remove(to)
 		}
 	}()
+	// VACUUM INTO an existing empty file works with the SQLite that is built in
+	// (modernc.org/sqlite), and keeps that file. Some older ones refuse it.
 	if _, err := db.ExecContext(ctx, `VACUUM INTO ?`, to); err != nil {
 		return fmt.Errorf("copy the database: %w", err)
 	}
 	return f.Sync()
+}
+
+// ErrInUse says that something else has the database open.
+var ErrInUse = errors.New("something still uses the database")
+
+// SettleForUpdate brings the rows that are only in the -wal into the database
+// file itself, so that the file is whole without it.
+func SettleForUpdate(ctx context.Context, path string) error {
+	db, err := openForUpdate(path, url.Values{"mode": {"rw"}})
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var busy, frames, done int
+	if err := db.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &frames, &done); err != nil {
+		return fmt.Errorf("settle the database: %w", err)
+	}
+	if busy != 0 {
+		return ErrInUse
+	}
+	return nil
 }
