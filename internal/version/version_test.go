@@ -67,3 +67,23 @@ func TestFeatures(t *testing.T) {
 		t.Fatal("this build must list drain")
 	}
 }
+
+func TestProtocol(t *testing.T) {
+	if lo, hi, ok := ParseProtocol(ProtocolLine(1, 2) + "\n"); !ok || lo != 1 || hi != 2 {
+		t.Fatalf("%d %d %v", lo, hi, ok)
+	}
+	for _, out := range []string{"", "agentsmith v0.3.0\n", "protocol: 2", "protocol: 3-2", "protocol: 1-2\nmore"} {
+		if _, _, ok := ParseProtocol(out); ok {
+			t.Errorf("%q was read", out)
+		}
+	}
+}
+
+func TestRelease(t *testing.T) {
+	for v, want := range map[string]bool{"v0.2.0": true, "v10.2.33": true, "0.2.0": false, "v0.2": false,
+		"v0.2.0-3-gabc1234": false, "v0.2.0-dirty": false, "v0.2.0-rc.1": false, "abc1234": false, "": false, "v0.2.0\n": false} {
+		if Release(v) != want {
+			t.Errorf("Release(%q) = %v", v, !want)
+		}
+	}
+}

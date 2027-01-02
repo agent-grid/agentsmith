@@ -30,10 +30,11 @@ const laneProcesses = 2
 // the release snapshot (30 to 93 s), but few runs need it, so it doesn't count:
 // the job must stay under 300 s with it. The fourth has the race tests of the
 // packages that no other job runs (about 110 s more; Go takes some of them from
-// its cache), the sixth the Windows build and vet (about 60 s more), and the
-// eighth the race tests of internal/store and internal/burst side by side
-// (about 60 s more).
-var allowancesMS = []int{70_000, 60_000, 30_000, 140_000, 30_000, 90_000, 30_000, 90_000}
+// its cache), the sixth the Windows build and vet (about 60 s more), the
+// seventh every case of the killed server updates (about 130 s more, half of it
+// the build), and the eighth the race tests of internal/store and internal/burst
+// side by side (about 60 s more).
+var allowancesMS = []int{70_000, 60_000, 30_000, 140_000, 30_000, 90_000, 160_000, 90_000}
 
 // What a test without a weight counts for. About 92% of the measured tests take
 // no longer.

@@ -34,6 +34,7 @@ Usage:
   agentsmith server api-token create --name NAME [--scope read|operate] [--tools TOOL,...] [--expires DAYS] | list | revoke ID
   agentsmith server mcp-operate on|off
   agentsmith server drain <machine> --until reboot|undrain [--wait] [--timeout 30m] | undrain <machine>
+  agentsmith server update run [--check | --repaired] | status [--json]   # signed releases; this build only checks
   agentsmith keeper run [--watch-only] | check [--online] [--json]   # holds the runners of listed machines before a stop
   agentsmith keeper watch [--once]              # reads only: are listed Azure VMs on, and is their shutdown far enough away
   agentsmith join <server-url> [-] [--token-file F] [--json] [--re-enroll]   # token: stdin, file or AGENTSMITH_JOIN_TOKEN
@@ -136,6 +137,10 @@ func run(argv []string, stdout, stderr io.Writer) int {
 	case "version", "--version", "-v":
 		if len(args) == 1 && args[0] == "--features" {
 			fmt.Fprintln(stdout, version.FeaturesLine())
+			break
+		}
+		if len(args) == 1 && args[0] == "--protocol" {
+			fmt.Fprintln(stdout, version.ProtocolLine(api.ProtocolMin, api.ProtocolVersion))
 			break
 		}
 		fmt.Fprintln(stdout, "agentsmith", api.Version)

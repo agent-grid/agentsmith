@@ -28,10 +28,14 @@ import (
 // SignatureFile is the name of the signature next to checksums.txt.
 const SignatureFile = "checksums.txt.sig"
 
-// keys are the public keys a release may be signed with, in base64. One, or two
+// Keys are public keys a release may be signed with, in base64. One, or two
 // while the key is being changed: the old and the new one. Without any, no
 // signature is good.
-var keys = []string{}
+type Keys []string
+
+// keys are the ones of this program. Nothing outside this package can change
+// them.
+var keys = Keys{}
 
 var (
 	// ErrNoKey says that this build knows no key, so it can't check anything.
@@ -62,6 +66,11 @@ func signed(version, commit, sum string) (string, error) {
 // checksums.txt in hex. It refuses a key that Verify would not accept, so that
 // no release goes out that nobody can check.
 func Sign(private ed25519.PrivateKey, version, commit, sum string) ([]byte, error) {
+	return keys.Sign(private, version, commit, sum)
+}
+
+// Sign is the package's Sign with these keys.
+func (k Keys) Sign(private ed25519.PrivateKey, version, commit, sum string) ([]byte, error) {
 	text, err := signed(version, commit, sum)
 	if err != nil {
 		return nil, err
@@ -71,7 +80,7 @@ func Sign(private ed25519.PrivateKey, version, commit, sum string) ([]byte, erro
 	}
 	signature := base64.StdEncoding.EncodeToString(ed25519.Sign(private, []byte(text)))
 	file := []byte(text + "signature " + signature + "\n")
-	if _, err := verify(file, sum, version); err != nil {
+	if _, err := k.verify(file, sum, version); err != nil {
 		return nil, err
 	}
 	return file, nil
@@ -81,12 +90,17 @@ func Sign(private ed25519.PrivateKey, version, commit, sum string) ([]byte, erro
 // this version, and returns the commit that was released. The caller still has
 // to compare each file with its line in checksums.txt.
 func Verify(file, checksums []byte, version string) (commit string, err error) {
-	sum := sha256.Sum256(checksums)
-	return verify(file, hex.EncodeToString(sum[:]), version)
+	return keys.Verify(file, checksums, version)
 }
 
-func verify(file []byte, sum, version string) (commit string, err error) {
-	known, err := publicKeys()
+// Verify is the package's Verify with these keys.
+func (k Keys) Verify(file, checksums []byte, version string) (commit string, err error) {
+	sum := sha256.Sum256(checksums)
+	return k.verify(file, hex.EncodeToString(sum[:]), version)
+}
+
+func (k Keys) verify(file []byte, sum, version string) (commit string, err error) {
+	known, err := k.public()
 	if err != nil {
 		return "", err
 	}
@@ -116,9 +130,9 @@ func verify(file []byte, sum, version string) (commit string, err error) {
 	return commit, nil
 }
 
-// publicKeys decodes keys. One that is broken breaks them all: it is a mistake
+// public decodes the keys. One that is broken breaks them all: it is a mistake
 // in the source, and a test finds it.
-func publicKeys() ([]ed25519.PublicKey, error) {
+func (keys Keys) public() ([]ed25519.PublicKey, error) {
 	if len(keys) == 0 {
 		return nil, ErrNoKey
 	}

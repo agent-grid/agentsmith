@@ -138,6 +138,7 @@ race_tests() { CGO_ENABLED=1 sh scripts/test-go-race.sh compile >/dev/null; }
 
 step "modules" go mod download
 step "vet" go vet ./...
+step "server update tests" env CGO_ENABLED=0 go test -count=1 -exec true ./internal/serverupdate
 step "race test builds" race_tests
 step "cross-builds" cross_builds
 step "Windows builds and vet" windows

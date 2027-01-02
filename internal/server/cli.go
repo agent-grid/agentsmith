@@ -14,6 +14,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/cliutil"
 	"github.com/agent-grid/agentsmith/internal/platform"
+	"github.com/agent-grid/agentsmith/internal/serverupdate"
 )
 
 const serverUsage = `Usage:
@@ -40,6 +41,7 @@ const serverUsage = `Usage:
   agentsmith server doctor [--data-dir DIR] [--json]
   agentsmith server drain <machine> --until reboot|undrain [--wait] [--timeout 30m] [--data-dir DIR]
   agentsmith server undrain <machine> [--data-dir DIR]
+  agentsmith server update run [--check | --repaired] | status [--json]   # signed releases; this build only checks
 `
 
 // cli carries the process streams so commands can be tested.
@@ -127,6 +129,8 @@ func (c *cli) main(args []string) error {
 		return c.drain(args[1:])
 	case "undrain":
 		return c.undrain(args[1:])
+	case "update":
+		return serverupdate.Main(args[1:], c.stdout, c.stderr, resolveDataDir)
 	case "help", "-h", "--help":
 		fmt.Fprint(c.stdout, serverUsage)
 		return nil
