@@ -323,9 +323,6 @@ func (r *round) accept() Result {
 	if err := r.finish(Request{Op: OpTidy}); err != nil {
 		return r.fail(err)
 	}
-	if err := r.renewOwn(); err != nil {
-		r.note("the updater's own copy could not be renewed yet: %v", err)
-	}
 	return res
 }
 

@@ -26,7 +26,7 @@ import (
 // The server's data folder belongs to the server's account, and the updater
 // runs as root. So the updater never opens anything there itself. It asks Data,
 // with a request and a reply that are plain data: the real one is a child
-// process with the rights of the server's account. A link that this account
+// process with the rights of the server's account (child.go). A link that this account
 // planted then leads only to what the account can reach anyway.
 //
 // LocalData is the work of that child. It refuses links as well, so that a
@@ -112,6 +112,7 @@ const (
 	HoldFile = "server-update.hold"
 	workName = ".server-update"
 	keepDBs  = 3
+	lockWait = 20 * time.Second
 )
 
 var roundText = regexp.MustCompile(`^[0-9a-f]{16}$`)
@@ -127,6 +128,7 @@ type dataFolder struct {
 	path string
 	root *os.Root // Dir
 	work *os.Root // Dir/.server-update, nil when not asked for
+	lock *os.File // in work, held while work is open
 	dev  uint64
 	hook func(string)
 	sync func(*os.File) error
@@ -160,7 +162,7 @@ func makeDir(root *os.Root, name string) (*os.Root, error) {
 	return realDir(root, name)
 }
 
-func (l LocalData) open(work bool) (*dataFolder, error) {
+func (l LocalData) open(ctx context.Context, work bool) (*dataFolder, error) {
 	before, err := os.Lstat(l.Dir)
 	if err != nil {
 		return nil, err
@@ -189,11 +191,37 @@ func (l LocalData) open(work bool) (*dataFolder, error) {
 			d.close()
 			return nil, err
 		}
+		if err := d.take(ctx); err != nil {
+			d.close()
+			return nil, err
+		}
 	}
 	return d, nil
 }
 
+// take waits until nobody else works in .server-update: a child whose round was
+// killed may need a moment to end.
+func (d *dataFolder) take(ctx context.Context) (err error) {
+	if d.lock, err = platform.RootOpenNoFollow(d.work, "lock", os.O_CREATE|os.O_RDWR|syscall.O_NONBLOCK, 0600); err != nil {
+		return errors.New("the lock can't be opened safely")
+	}
+	if info, err := d.lock.Stat(); err != nil || !info.Mode().IsRegular() {
+		return errors.New("the lock is not a regular file")
+	}
+	for began := time.Now(); ; time.Sleep(20 * time.Millisecond) {
+		if platform.Lock(d.lock, false, true) == nil {
+			return nil
+		}
+		if ctx.Err() != nil || time.Since(began) > lockWait {
+			return errors.New("an earlier step still works in the data folder")
+		}
+	}
+}
+
 func (d *dataFolder) close() {
+	if d.lock != nil {
+		d.lock.Close()
+	}
 	if d.work != nil {
 		d.work.Close()
 	}
@@ -201,6 +229,7 @@ func (d *dataFolder) close() {
 }
 
 func copyName(round string) string    { return filepath.Join("copies", round+".db") }
+func partName(round string) string    { return "part-" + round + ".db" }
 func restoreName(round string) string { return "restore-" + round + ".db" }
 func newDist(round string) string     { return filepath.Join(workName, "dist-new-"+round) }
 func oldDist(round string) string     { return filepath.Join(workName, "dist-old-"+round) }
@@ -211,7 +240,7 @@ func (l LocalData) Do(ctx context.Context, r Request) (out Reply, err error) {
 	if needRound && !roundText.MatchString(r.Round) {
 		return out, errors.New("no round was named")
 	}
-	d, err := l.open(needRound)
+	d, err := l.open(ctx, needRound)
 	if err != nil {
 		return out, fmt.Errorf("the data folder can't be opened safely: %w", err)
 	}
@@ -255,6 +284,9 @@ func (l LocalData) Do(ctx context.Context, r Request) (out Reply, err error) {
 			return out, err
 		}
 		defer copies.Close()
+		if err := d.dropPart(r.Round); err != nil {
+			return out, err
+		}
 		for _, more := range []string{"", "-journal", "-wal", "-shm"} {
 			if err := remove(copies, r.Round+".db"+more); err != nil {
 				return out, err
@@ -386,10 +418,24 @@ func (d *dataFolder) copyDatabase(ctx context.Context, round string) error {
 		return err
 	}
 	defer copies.Close()
-	if err := store.CopyForUpdate(ctx, filepath.Join(d.path, databaseName), filepath.Join(d.path, workName, copyName(round))); err != nil {
+	// It gets its name when it is whole: this process may be killed meanwhile.
+	if err := d.dropPart(round); err != nil {
+		return err
+	}
+	if k, _, err := kind(d.work, copyName(round)); k != "" || err != nil {
+		return errors.Join(errors.New("there is a copy of this round already"), err)
+	}
+	if err := store.CopyForUpdate(ctx, filepath.Join(d.path, databaseName), filepath.Join(d.path, workName, partName(round))); err != nil {
+		return err
+	}
+	if err := d.work.Rename(partName(round), copyName(round)); err != nil {
 		return err
 	}
 	return d.syncAll(copies, d.work, d.root)
+}
+
+func (d *dataFolder) dropPart(round string) error {
+	return errors.Join(remove(d.work, partName(round)), remove(d.work, partName(round)+"-journal"))
 }
 
 func (d *dataFolder) stageDist(r Request) (out Reply, err error) {
@@ -829,7 +875,7 @@ func (d *dataFolder) tidy(r Request) (keptDist bool, err error) {
 			}
 		}
 	}
-	if err := remove(d.work, restoreName(round)); err != nil {
+	if err := errors.Join(remove(d.work, restoreName(round)), d.dropPart(round)); err != nil {
 		return keptDist, err
 	}
 	// Of a try that was cut off. What is in place is never removed.

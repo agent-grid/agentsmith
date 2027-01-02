@@ -30,7 +30,18 @@ import (
 	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
-func TestMain(m *testing.M) { os.Exit(testutil.IsolateAgentHome(m, config.SystemTrust().CheckPath)) }
+func TestMain(m *testing.M) {
+	if len(os.Args) == 4 && os.Args[1] == "server" && os.Args[2] == "update" && os.Args[3] == childArg { // a real child of a test
+		if err := Main(os.Args[3:], os.Stdout, io.Discard, nil); err != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	if len(os.Args) == 3 && os.Args[1] == "a round that is killed" {
+		roundToKill(os.Args[2])
+	}
+	os.Exit(testutil.IsolateAgentHome(m, config.SystemTrust().CheckPath))
+}
 
 // build is a program of the tests: a file that says how it behaves.
 type build struct {
@@ -91,6 +102,7 @@ type world struct {
 	killIn   int  // the round is killed at the n-th step from now; 0: never
 	exact    bool // a look every 10 seconds
 	real     bool
+	child    Data // the real one
 	locked   bool // somebody really has the lock
 	rows     int
 	walRow   string                                // a row that only the -wal of the new version has; "-": it is to leave one
@@ -564,7 +576,11 @@ func (w *world) Do(ctx context.Context, q Request) (Reply, error) {
 	if w.real {
 		w.writeSeen()
 	}
-	got, err := LocalData{Dir: w.data, hook: w.step, sync: w.sync()}.Do(ctx, sent)
+	var local Data = LocalData{Dir: w.data, hook: w.step, sync: w.sync()}
+	if w.child != nil {
+		local = w.child
+	}
+	got, err := local.Do(ctx, sent)
 	if w.pid != 0 && q.Op == OpInspect && !q.Copy {
 		for i := range got.Facts.Agents {
 			a := &got.Facts.Agents[i]

@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"strconv"
 	"syscall"
 )
 
@@ -97,10 +98,40 @@ func NewSession(cmd *exec.Cmd) error {
 // RunAs makes cmd run as uid and gid, with gid as its only supplementary
 // group. It keeps the SysProcAttr already set (a group or session).
 func RunAs(cmd *exec.Cmd, uid, gid uint32) error {
+	return RunAsGroups(cmd, uid, gid, []uint32{gid})
+}
+
+// RunAsGroups is RunAs with these supplementary groups. Before the program
+// starts, Go sets the groups, then the gid, then the uid, and starts nothing
+// when one of them fails.
+func RunAsGroups(cmd *exec.Cmd, uid, gid uint32, groups []uint32) error {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
-	cmd.SysProcAttr.Credential = &syscall.Credential{Uid: uid, Gid: gid, Groups: []uint32{gid}}
+	cmd.SysProcAttr.Credential = &syscall.Credential{Uid: uid, Gid: gid, Groups: groups}
+	return nil
+}
+
+// BecomesRoot tries to get root's rights, and reports whether that worked.
+func BecomesRoot() bool {
+	return syscall.Setuid(0) == nil || syscall.Setreuid(0, 0) == nil
+}
+
+// Umask sets the mask for new files.
+func Umask(mask int) { syscall.Umask(mask) }
+
+// CloseOthersOnExec sees to it that a program that this process starts gets no
+// handle that this process was itself given by whoever started it.
+func CloseOthersOnExec() error {
+	names, err := os.ReadDir("/dev/fd")
+	if err != nil {
+		return err
+	}
+	for _, n := range names {
+		if fd, err := strconv.Atoi(n.Name()); err == nil && fd > 2 {
+			syscall.CloseOnExec(fd)
+		}
+	}
 	return nil
 }
 

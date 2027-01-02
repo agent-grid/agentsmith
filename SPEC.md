@@ -5736,7 +5736,7 @@ A release that fails again and again before the stop (a download, for example) h
 | `copied` | look at the hold once more | the same |
 | `swapping` | rename the program, then `dist/` | old program: the same. New program: goes on |
 | `watching` | start, check | checks again from the beginning; the third time it goes back |
-| `accepted` | renew the updater's own copy, keep the last 3 database copies | repeats it |
+| `accepted` | keep the last 3 database copies; after that the updater's own copy is renewed | repeats it |
 | `going-back` | see below | repeats it; what is done already is recognized |
 | `old-placed` | start the old version, check | the same; nothing is placed a second time |
 | `stuck` | nothing: neither version comes up, somebody changed the program meanwhile, or going back failed in three rounds while a server runs | nothing, until `run --repaired` finds the server well |
@@ -5757,7 +5757,17 @@ A release that fails again and again before the stop (a download, for example) h
 - A version that was taken back is never tried again. The next one is.
 - When the scaler was switched on or its inventory changed during the check, it goes back all the same and names that in the result.
 
-*The data folder belongs to the server's account*, and a round runs with more rights. So a round opens nothing there itself. It asks `Data` with a request and a reply of plain data, which the service part will run as a child with the rights of the server's account. What comes back decides only about that server. The operations also refuse links:
+*The data folder belongs to the server's account*, and a round runs with more rights. So a round opens nothing there itself. It starts a child for each thing: the updater's own copy of the program, as `agentsmith server update child`, with the uid, gid and groups of the server's account. A child does the work in the data folder, one asks the server at its public address (the account chose that address), and one with the account of this computer's agent reads the machine id, and nothing else, from `agent.json`. What comes back decides only about that server.
+
+- **Rights.** Groups, gid and uid are set in this order before the child starts (at most 16 groups on macOS; when they can't be read, only the own one). The child compares its uid and gid with what it was told, tries to become root again, and does nothing when that works. It works as root only when it was told that the account is root; then every folder from `/` to the data folder, and that folder, must be writable by root alone.
+- **What it gets.** One line of JSON on stdin (at most 1 MiB), an environment of `PATH` and `LC_ALL`, `/` as its folder, a session of its own, and no open file but stdin, stdout and stderr. The program must be one that no other account can write.
+- **What it gives.** One JSON value on stdout (at most 4 MiB), no unknown field, nothing after it. Each text is cut to 300 printable characters (the address to 2048).
+- **Time.** 30 seconds for small things, 10 minutes for copies and the soundness check, 1 or 2 for the rest, and never more than the round has left. Then it is killed, with all that it started.
+- **No child outlives its round.** Its stdin stays open while the round lives; when it closes, the child ends at once. It also holds a lock in `.server-update/` while it works there, and the next one waits for it.
+- **Killed while it copies,** it leaves a file that does not have the name of a whole one. The next try removes it and begins again.
+- The updater's own copy is renewed as the last thing in a round, so that round and child are always of one build.
+
+The operations also refuse links:
 
 | Operation | How it refuses a link |
 |---|---|
