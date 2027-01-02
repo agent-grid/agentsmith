@@ -3,7 +3,8 @@
 
   release_vm.py --config FILE run build --run RUN_ID   < token
   release_vm.py --config FILE run publish --run RUN_ID --tested-by NUMBER   < token
-  release_vm.py --config FILE run sign --run RUN_ID --tested-by NUMBER --built-by NUMBER   < token
+  release_vm.py --config FILE run sign --run RUN_ID --tested-by NUMBER --built-by NUMBER
+                              --tag TAG --commit SHA --checksums SHA256   < token
   release_vm.py --config FILE run --probe
   release_vm.py --config FILE run --upgrade --run RUN_ID --checksums SHA256   < token
   release_vm.py --config FILE sweep [--older-than MINUTES | --all] [--registrations < token]
@@ -29,8 +30,13 @@ So `run` starts only with an empty runner group, checks until the job has ended
 that ours is the only one, and compares the runner of each job with ours by
 name and id. If another one is there or had a job, it cancels the run with the
 login of `gh`. Between `run build`, `run publish` and `run sign` nothing looks:
-the next one finds out what happened then. After `run sign` the operator
-compares once more (packaging/README.md).
+the next one finds out what happened then.
+
+`run sign` goes the other way round, because its job gets the release key. It
+takes the finished run of the release as --run, makes the VM first, with a label
+that only this one run of the workflow will ask for, and starts that run with the
+login of `gh` once the runner is online and the only one. So the job never waits
+for a runner, and there is no time in which another could take it.
 
 The registration (GitHub's just-in-time config) is a secret, so:
 
@@ -84,7 +90,7 @@ GROUP = "agentsmith-release"  # the runner group
 JOBS = {  # role: (job in release.yml, its label), in the order they run
     "build": ("test", "agentsmith-release-build"),
     "publish": ("release", "agentsmith-release-publish"),
-    "sign": ("sign", "agentsmith-release-sign"),
+    "sign": ("sign", "agentsmith-release-sign-"),  # and a part for the one run
 }
 WORKFLOW = ".github/workflows/release.yml"
 
@@ -102,6 +108,7 @@ if any(LIFE[role] < JOB_LIMIT[role] + AROUND for role in LIFE):
 # Before the end of its life:
 POWER_OFF = 4 * MINUTE  # the VM powers itself off
 DELETE = 5 * MINUTE  # this script deletes it, first
+ONLINE = 10 * MINUTE  # a runner must be online by then, before its job is started
 IDLE = 10 * MINUTE  # and this long after its start, when it took no job
 MAX_VMS = 2
 POLL = 10
@@ -611,11 +618,43 @@ class GitHub:
         if group.get("allows_public_repositories") is not True:
             raise Fail("the runner group refuses public repositories")
         runners = self.group_runners(group["id"])
-        if runners and all(r.get("name") in vms and earlier.get(f"{r['name']}-".split("-")[1], r.get("id")) == r.get("id") for r in runners):
+        def ours(r):
+            role = f"{r.get('name')}-".split("-")[1]
+            return r.get("name") in vms and role in JOBS and earlier.get(role, r.get("id")) == r.get("id")
+
+        if runners and all(map(ours, runners)):
             raise Fail("the runner group is not empty: a VM of ours is at work")
         if runners:
             raise Intruder("the runner group is not empty: an earlier run left its registration (sweep --registrations), or somebody else's runner is in it")
         return group["id"]
+
+    def wait_until_online(self, group, runner, end):
+        """Waits for our new runner. Any other one in the group ends it."""
+        while clock() < end:
+            self.check_alone(group, runner)
+            found = self.call("reading the runner", "GET", f"/orgs/{self.org}/actions/runners/{runner}")
+            if found.get("status") == "online" and not found.get("busy"):
+                self.check_alone(group, runner)  # once more: the next thing is the job
+                return
+            sleep(POLL)
+        raise Fail("the runner did not come online")
+
+    def find_run(self, label):
+        """The run that was started for label, which its name has, or None."""
+        runs = self.pages("reading the runs", f"/repos/{self.repo}/actions/workflows/release.yml/runs", "workflow_runs")
+        return next((r for r in runs if str(r.get("display_title")).endswith(" on " + label)), None)
+
+    def started_run(self, label):
+        last = ""
+        for _ in range(12):
+            try:
+                found = self.find_run(label)
+                if found:
+                    return found["id"]
+            except HTTPFail as e:
+                last = note(e, last)
+            sleep(POLL)
+        raise Fail("the run that signs is not listed")
 
     def group_runners(self, group):
         return self.pages("reading the runner group's runners", f"/orgs/{self.org}/actions/runner-groups/{group}/runners", "runners")
@@ -644,7 +683,8 @@ class GitHub:
         return True
 
     def check_run(self, run, role, earlier, vms):
-        """A VM takes any waiting job with its label. So the job that is meant
+        """For signing, run is the release, and has ended well. Otherwise:
+        a VM takes any waiting job with its label. So the job that is meant
         must be waiting, and no other run of the workflow may be active. No
         runner but ours may have had a job of this run: earlier has the ids of
         those that were made for the jobs before this one, {role: id}."""
@@ -660,8 +700,10 @@ class GitHub:
             if ended:  # nothing is left to cancel
                 raise Fail(f"{e}. The run has ended") from None
             raise
-        if ended:
+        if ended and role != "sign":
             raise Fail("that run has ended")
+        if role == "sign" and (not ended or found.get("conclusion") != "success"):
+            raise Fail("that run has not ended well")
         runs = self.pages("reading the runs", f"{path}/workflows/release.yml/runs", "workflow_runs")
         others = [str(r.get("id")) for r in runs if r.get("status") != "completed" and r.get("id") != run]
         if others:
@@ -670,7 +712,7 @@ class GitHub:
             if (jobs.get(JOBS[before][0]) or {}).get("conclusion") != "success":
                 raise Fail(f"the {JOBS[before][0]} job of that run has not passed")
         job = jobs.get(JOBS[role][0])
-        if not job or job.get("status") != "queued":
+        if role != "sign" and (not job or job.get("status") != "queued"):
             raise Fail(f"the job {JOBS[role][0]} of that run is not waiting for a runner")
 
     def check_takers(self, jobs, earlier, vms):
@@ -722,8 +764,8 @@ class GitHub:
             raise Fail("asking for the download link: GitHub gave none")
         return link
 
-    def register(self, name, group, role):
-        body = {"name": name, "runner_group_id": group, "labels": [JOBS[role][1]], "work_folder": "_work"}
+    def register(self, name, group, label):
+        body = {"name": name, "runner_group_id": group, "labels": [label], "work_folder": "_work"}
         answer = self.call("registering the runner", "POST", f"/orgs/{self.org}/actions/runners/generate-jitconfig", body=body)
         config = answer.get("encoded_jit_config")
         runner = (answer.get("runner") or {}).get("id")
@@ -799,6 +841,37 @@ def cancel(repo, run):
         say(f"asked GitHub to cancel run {run}. Check that it ended")
     except (OSError, subprocess.SubprocessError):
         say(f"RUN {run} IS NOT CANCELLED. Do it now: " + " ".join(command))
+
+
+def start_signing(repo, args, label):
+    """Starts the run that signs, with the login of `gh`."""
+    command = ["gh", "api", "--silent", "-X", "POST", f"/repos/{repo}/actions/workflows/release.yml/dispatches", "-f", "ref=main"]
+    inputs = {"release_tag": args.tag, "release_commit": args.commit, "sign_checksums": args.checksums, "sign_runner": label}
+    for name, value in inputs.items():
+        command += ["-f", f"inputs[{name}]={value}"]
+    try:
+        subprocess.run(command, check=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=30, start_new_session=True)
+    except (OSError, subprocess.SubprocessError):
+        raise Fail("starting the run that signs: `gh` failed") from None
+    say(f"started the run that signs {args.tag}")
+
+
+def end_signing(github, label):
+    """Cancels the run that signs, also when we never saw it in the list: its
+    job has the release key and must not wait for a runner. Does not raise."""
+    last = ""
+    for _ in range(18):
+        try:
+            found = github.find_run(label)
+            if found and found.get("status") == "completed":
+                say("the run that signs has ended")
+                return
+            if found:
+                cancel(github.repo, found["id"])
+        except Exception as e:
+            last = note(e, last)
+        sleep(POLL)
+    say(f'THE RUN THAT SIGNS MAY BE WAITING FOR A RUNNER. Look for "on {label}" at https://github.com/{github.repo}/actions and cancel it NOW')
 
 
 def wait_for_job(azure, github, name, group, runner, run, role, start, end):
@@ -905,6 +978,11 @@ def run(config, args):
         reader = GitHub(config["GITHUB_REPO"], read_token(args.token_fd))
     elif not args.probe:
         github = GitHub(config["GITHUB_REPO"], read_token(args.token_fd))
+    signs = (args.tag, args.commit, args.checksums)
+    if role == "sign" and not all(re.fullmatch(p, v or "") for p, v in zip((r"v[0-9A-Za-z.-]+", r"[0-9a-f]{40}", r"[0-9a-f]{64}"), signs)):
+        raise Fail("sign needs --tag, --commit with the full SHA, and --checksums, the SHA-256 of checksums.txt in the log of the release job")
+    if role != "sign" and any(signs[:2]) or args.checksums and role not in ("sign", "upgrade"):
+        raise Fail("--tag and --commit go with sign, --checksums with sign and --upgrade")
     earlier = {"build": args.tested_by, "publish": args.built_by}
     earlier = {before: number for before, number in earlier.items() if number is not None}
     if list(earlier) != {"publish": ["build"], "sign": ["build", "publish"]}.get(role, []) or not all(earlier.values()):
@@ -919,24 +997,28 @@ def run(config, args):
         github.check_runner_version()
         names = {r.name for r in vms}
         try:
+            ended = False
             github.check_run(args.run, role, earlier, names)
+            ended = role == "sign"  # so there is nothing to cancel
             group = github.check_group(names, earlier)
         except Intruder as e:
             say(reason(e))
-            cancel(config["GITHUB_REPO"], args.run)
+            if not ended:
+                cancel(config["GITHUB_REPO"], args.run)
             return 1
     if reader:
         artifact = reader.trial_files(args.run)
         reader.download_link(artifact)  # it may read it
 
-    name = f"release-{role}-{secrets.token_hex(6)}"
+    name, one_run = f"release-{role}-{secrets.token_hex(6)}", secrets.token_hex(8)
+    watched, started = None if role == "sign" else args.run, False  # the run whose job our runner is for
     ok, sent, taken = False, 0, False
     # Two layers: a signal raises once at most (stop), but can do so anywhere,
     # also between the end of the inner one and settle().
     try:
         try:
             if github:
-                secret, runner = github.register(name, group, role)
+                secret, runner = github.register(name, group, JOBS[role][1] + (one_run if role == "sign" else ""))
                 github.check_alone(group, runner)
             elif reader:
                 secret = ""
@@ -962,7 +1044,14 @@ def run(config, args):
             if len([r for r in azure.inventory() if r.kind == VMS]) > MAX_VMS:
                 raise Fail(f"another VM was made at the same time, and {MAX_VMS} is the limit")
             if github:
-                job = wait_for_job(azure, github, name, group, runner, args.run, role, sent, sent + LIFE[role] - DELETE)
+                ready = sent
+                if role == "sign":
+                    github.wait_until_online(group, runner, sent + ONLINE)
+                    started = True  # also when it fails: GitHub may have taken it
+                    start_signing(config["GITHUB_REPO"], args, one_run)
+                    watched, ready = github.started_run(one_run), clock()
+                    say(f"it is run {watched}")
+                job = wait_for_job(azure, github, name, group, runner, watched, role, ready, sent + LIFE[role] - DELETE)
                 taken = bool(job)
                 ok = taken and job.get("conclusion") == "success"
                 if job:
@@ -975,7 +1064,8 @@ def run(config, args):
             say("stopped by a signal")
         except Intruder as e:
             say(reason(e))
-            cancel(config["GITHUB_REPO"], args.run)
+            if role != "sign":  # that one follows below
+                cancel(config["GITHUB_REPO"], watched)
         except Exception as e:
             say(reason(e))
         finally:
@@ -983,7 +1073,11 @@ def run(config, args):
     except Stopped:
         say("stopped by a signal")
     finally:
-        clean = clean_up(azure, github, name, sent, taken)
+        try:
+            if started and not taken:
+                end_signing(github, one_run)
+        finally:
+            clean = clean_up(azure, github, name, sent, taken)
     return 0 if ok and clean else 1
 
 
@@ -1150,12 +1244,14 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     one = commands.add_parser("run", help="make a VM for one waiting job, and delete it afterwards")
     one.add_argument("role", nargs="?", choices=list(JOBS))
-    one.add_argument("--run", type=int, metavar="RUN_ID", help="the run of release.yml whose job is waiting, or the trial of --upgrade")
+    one.add_argument("--run", type=int, metavar="RUN_ID", help="the run of release.yml whose job is waiting; with sign, the finished run of the release; with --upgrade, the trial")
     one.add_argument("--tested-by", type=int, metavar="NUMBER", help="with publish and sign: the runner number that `run build` printed for this run")
     one.add_argument("--built-by", type=int, metavar="NUMBER", help="with sign: the runner number that `run publish` printed for this run")
     one.add_argument("--probe", action="store_true", help="send a harmless marker, and start no runner")
     one.add_argument("--upgrade", action="store_true", help=f"test the upgrade from {UPGRADE_FROM} to the files of the trial --run, without a runner")
-    one.add_argument("--checksums", metavar="SHA256", help="with --upgrade: of checksums.txt, from the trial's log")
+    one.add_argument("--checksums", metavar="SHA256", help="of checksums.txt: with --upgrade from the trial's log, with sign from the log of the release job")
+    one.add_argument("--tag", help="with sign: the release")
+    one.add_argument("--commit", metavar="SHA", help="with sign: its full commit SHA")
     many = commands.add_parser("sweep", help="delete what an earlier run left")
     many.add_argument("--older-than", type=int, metavar="MINUTES", help="by age; without this, what is past its expiry time")
     many.add_argument("--all", action="store_true", help="whatever its age, running jobs included")
