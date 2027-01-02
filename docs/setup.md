@@ -527,6 +527,7 @@ agentsmith server github token-source set (--url URL [--credential-file F] | -- 
 agentsmith server github app-token --app-id ID --installation-id ID --key-file F
 agentsmith server watch add|remove|list [owner/repo]
 agentsmith server doctor [--json]
+agentsmith server update run --check | status [--json]   # would a newer signed release go in? It can't install yet
 agentsmith join <server-url> [-] [--token-file F] [--allow-http] [--name NAME] [--json] [--re-enroll]
 agentsmith join --check <server-url> [--allow-http]
 agentsmith mcp <dashboard-url> [--token-file F] [--allow-http] | mcp login <dashboard-url> [--allow-http]
@@ -537,7 +538,7 @@ agentsmith service install|uninstall|status server|agent [--user USER]
 agentsmith status [--json]
 agentsmith doctor [--json]
 agentsmith upgrade [--server URL [--allow-http]] [--check] [--allow-downgrade] [--sha256 HEX] [--force] | --rollback
-agentsmith version [--features]
+agentsmith version [--features | --protocol]
 ```
 
 | Command | What it does |

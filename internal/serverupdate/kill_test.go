@@ -156,3 +156,54 @@ func TestKilledAtEveryStep(t *testing.T) {
 		}
 	}
 }
+
+// killAt kills the next round right after step, and lets the computer start
+// again with what is in place.
+func (w *world) killAt(step string) {
+	w.t.Helper()
+	w.onStep = func(s string) {
+		if s == step {
+			w.onStep = nil
+			w.killIn = 1
+		}
+	}
+	if _, dead := w.round(); !dead {
+		w.t.Fatalf("not killed at %q", step)
+	}
+	w.boot++
+	w.up = time.Minute
+	w.boots()
+	w.addRows(3)
+}
+
+// The old server wrote rows after the copy was made and before anything was
+// replaced. They must stay, and the version is not to blame.
+func TestKilledBeforeTheProgramWentIn(t *testing.T) {
+	for _, step := range []string{"journal copied: after", "journal swapping: after"} {
+		w := due(t, build{Migrates: true})
+		w.killAt(step)
+		w.mustRound(Failed)
+		w.sound(scene{ends: Failed})
+		if asides, _ := filepath.Glob(filepath.Join(w.data, workName, "aside", "*")); len(asides) > 0 {
+			t.Errorf("%s: the database was replaced", step)
+		}
+		w.pass(24 * time.Hour)
+		w.mustRound(Updated)
+	}
+}
+
+// The old database was put back and is in use, but that was not noted. It must
+// not be put back a second time.
+func TestKilledAfterTheDatabaseWentBack(t *testing.T) {
+	w := due(t, build{Migrates: true, Broken: "health"})
+	w.killAt("database back: after")
+	now := w.rowNames(filepath.Join(w.data, databaseName))
+	w.mustRound(WentBack)
+	got := w.rowNames(filepath.Join(w.data, databaseName))
+	for _, k := range now {
+		if !slices.Contains(got, k) {
+			t.Errorf("%s is lost", k)
+		}
+	}
+	w.whole(oldVersion)
+}

@@ -69,6 +69,7 @@ type world struct {
 	listErr    error
 	noGet      string // a file that can't be downloaded
 	sent       []string
+	ran        map[string]bool // digests of the programs that were run
 	sendErr    error
 	pid        int
 	pids       int
@@ -433,6 +434,10 @@ func (w *world) Run(_ context.Context, program string, args ...string) (string, 
 	if err != nil {
 		return "", err
 	}
+	if w.ran == nil {
+		w.ran = map[string]bool{}
+	}
+	w.ran[sumOf(data)] = true
 	var b build
 	if err := json.Unmarshal(data, &b); err != nil {
 		return "", err

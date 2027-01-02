@@ -5010,6 +5010,7 @@ agentsmith server watch add|remove|list [owner/repo]
 agentsmith server doctor [--data-dir DIR] [--json]
 agentsmith server drain <machine> --until reboot|undrain [--wait] [--timeout 30m] [--data-dir DIR]
 agentsmith server undrain <machine> [--data-dir DIR]
+agentsmith server update run [--check | --repaired] [--updater-dir DIR] [--data-dir DIR] [--program FILE] [--json] | status [--updater-dir DIR] [--json]   # §9.2; this build only checks
 agentsmith join <server-url> [-] [--token-file F] [--allow-http] [--name NAME] [--json] [--re-enroll]
 sudo agentsmith agent provision allow OWNER|OWNER/REPO [--labels size-s,size-m] | deny OWNER|OWNER/REPO | list   # §3.5: the root-owned allowlist for provision orders and the roles each entry accepts (ci by default); allowing an owner trusts every repo admin in it
 agentsmith join --check <server-url> [--allow-http]
@@ -5026,7 +5027,7 @@ agentsmith status [--json]
 agentsmith doctor [--json]
 agentsmith upgrade [--server URL [--allow-http]] [--check] [--allow-downgrade] [--sha256 HEX] [--force] [--binary PATH] [--user USER]
 agentsmith upgrade --rollback [--force] [--binary PATH] [--user USER]
-agentsmith version [--features]
+agentsmith version [--features | --protocol]
 ```
 
 **On Windows, until managed runners exist there (§3.6, #227).** `agentsmith agent provision allow|deny …`, `agentsmith runner add …` and `agentsmith runner remove …` change nothing, print one line and exit 2: `agentsmith: error: managed runners are not available on Windows yet: this machine is watch-only (see https://github.com/agent-grid/agentsmith/issues/227)`. `agentsmith agent provision list` still works and prints an empty policy. `agentsmith agent -h` leaves out the `sudo agentsmith agent provision …` line.
@@ -5057,6 +5058,8 @@ agentsmith version [--features]
 | 8 | `service uninstall agent` on Windows (§3.6, File protections): the agent is uninstalled, with one leftover, the removed account's profile, which Windows holds until a restart. Restart, then run it once more |
 
 `agentsmith upgrade` has its own exit codes (§9.1): 0, 1 and 2 as above, but 3 means the new binary did not start and the previous one is restored and confirmed, and 4 means not confirmed and not restored (or the restore could not be confirmed). They do not mean "not configured" and "server unreachable" there.
+
+`agentsmith server update run` will end a real round with 0 (updated, nothing to do, or waiting), 1 (failed, nothing installed), 3 (went back) or 4 (needs a person). `--check` and `status` end with 0, whatever they find.
 
 `install.sh` exits 0, 1 or 2. When `agentsmith join` fails with 2–5, it passes that code through.
 
@@ -5679,7 +5682,7 @@ The owner's coordinator took each recommended default. Any of them can still cha
 - **Automatic or dashboard-triggered upgrades.** They would let the server run code on agents, which nothing can do today. The agent has to check the release signature (§9.2) first.
 - **Checking the release signature in an agent upgrade (§9.2).** It covers release builds, not a self-built `dist/`.
 - **Pinning the server URL for root.** If it is ever pinned, the value must come from an operator flag at `service install`, never from `agent.json`.
-- **A server upgrade command.**
+- **A server upgrade command.** The server's own update is in §9.2.
 - **Pre-release ordering.**
 
 ### 9.2 Release signature and server updates
@@ -5701,13 +5704,59 @@ signature <base64>
 - **Who signs.** The `sign` job of `release.yml` (§11). It signs the SHA-256 that the release job proved, and refuses a key that this build would not accept.
 - **Not checked yet** by the installers, by `agentsmith upgrade` and by `/dl`.
 
-**Server updates: designed, not built.** `agentsmith server update` will let the server's machine install each new release by itself. These points are fixed:
+**Server updates.** `agentsmith server update run` is one round: it looks for a newer release, waits, installs it, checks the server, and keeps it or goes back. It can be killed at any point; the next round finishes or undoes it. The code is in `internal/serverupdate`.
 
-- It installs only a newer release with a good signature, from this repository, and only over a release build.
-- It waits before it installs, from when it first saw the release and by its own clock. The wait is a setting. A file on the machine holds updates back.
-- It copies the database with the server stopped, swaps the program, and watches the new one. When that is not healthy, program and database go back together, and that version is not tried again.
-- It runs from its own copy of the program, which is replaced only after an update was accepted. So a bad version can't break the way back.
-- A server whose scaler starts or stops machines does not update itself in this version: going back could forget a power action.
+**Not built yet:** the part that stops and starts the real service, the job that starts a round each hour, its install and uninstall, the channel for its message, its result on the dashboard and as an alarm, and a test of each release with it. Until the first of these exists, `run` refuses in one sentence and changes nothing. `run --check` (says what a round would do; writes nothing, sends nothing, downloads no program) and `status` work.
+
+*Which release*
+
+- The repository is fixed in the program. The list and the files are read without a login. Only `vX.Y.Z` counts: no draft, no pre-release, newer than the installed one, not taken back before. Only a plain release is ever replaced: not a build from main, not a dirty one, not one of a package manager.
+- `checksums.txt` and its signature come first, with a limit on their size, and must be good for exactly that version. Then this platform's program, then the other five programs and the two installers, each checked against the signed list. They lie in the updater's own folder, which only its account can write. Only there is the new program run, without rights, and it must name the same version.
+- **The delay** is 12 hours, or what `settings.json` in the updater's folder says (`delay_s`; 0 is allowed). Each release has its own time, at most the 10 newest are kept, and the newest one whose time is over goes in. So releases that come often don't stop all updates, as long as fewer than 10 come within one delay. One that is no longer public is forgotten with its time.
+- The time begins when a message about the release was delivered (or at once with `no_message_needed`). Other files under the same version begin it again, and the message says so.
+- **No clock setting makes it shorter.** Counted is the time since the start of the computer, between two rounds of the same boot; after a reboot, only the time since it. It comes from `CLOCK_BOOTTIME` and the boot id on Linux, and from `CLOCK_MONOTONIC_RAW` and the boot session id on macOS. Where it can't be read, nothing is counted.
+
+*When it waits*, with the reason in the result, and with `waiting_long` after 24 hours:
+
+- a file `server-update.hold` in the data folder; anything of that name counts;
+- too little room: on the disk of the data folder three times the database and a new `dist/`, on those of the updater's folder and of the program what goes there; on one disk, the sum;
+- a scaler switch is on, or any power action, stop, hold or start request is open, or its records can't be read: going back could forget it;
+- an online agent speaks a protocol that the new server no longer reads. The new program is asked with `agentsmith version --protocol`, which prints `protocol: 1-2`;
+- the last try stopped the server and installed nothing less than 24 hours ago.
+
+*The open round.* `round.json` is written whole and synced before each step:
+
+| State | What is done then | Killed there, the next round |
+|---|---|---|
+| `stopping` | stop; copy the database with `VACUUM INTO`; the copy opens, is sound, has the same schema and counts | starts the old server; nothing was installed |
+| `copied` | look at the hold once more | the same |
+| `swapping` | rename the program, then `dist/` | old program: the same. New program: goes on |
+| `watching` | start, check | checks again from the beginning; the third time it goes back |
+| `accepted` | renew the updater's own copy, keep the last 3 database copies | repeats it |
+| `going-back` | stop; old program, old `dist/`, database copy back | repeats it; what is done already is recognized |
+| `old-placed` | start the old version, check | the same; nothing is placed a second time |
+| `stuck` | nothing: neither version comes up, or somebody changed the program meanwhile | nothing, until `run --repaired` finds the server well |
+
+- Stop, copy and its check may take 8 minutes together, because agents keep their samples for about 10. Longer: the old server starts again.
+- The live program is always wholly old or new. The old one comes back from the updater's folder; `agentsmith.prev` is not used.
+- **Database back:** the path is never empty, or an old server would make a new database. The newer database is kept in `.server-update/aside/`, with its `-wal`, and is never deleted. `agentsmith.db.handsoff` is never touched (§10).
+
+*The check.* Right for the first time within 10 minutes, then for 5 more: exactly the new file runs, in one process without a restart; `/healthz`, version and page are good; the database is sound and has no fewer machines and jobs; this computer's own agent and at least half of the agents that were online report again. Nothing is asked about GitHub or the queue. The old version is checked after going back without the agents.
+
+- A version that was taken back is never tried again. The next one is.
+- When the scaler was switched on or its inventory changed during the check, it goes back all the same and names that in the result.
+
+*The data folder belongs to the server's account*, and a round runs with more rights. So a round opens nothing there itself. It asks `Data` with a request and a reply of plain data, which the service part will run as a child with the rights of the server's account. What comes back decides only about that server. The operations also refuse links:
+
+| Operation | How it refuses a link |
+|---|---|
+| all | the folder is opened as a handle and compared with what was looked at; names are relative to it |
+| `hold` | looks at the name alone; a link is a hold |
+| `space`, `address` | each must be a regular file; `server.json` is opened with `O_NOFOLLOW` |
+| `inspect`, `copy` | database, `-wal` and `-shm` must be regular files before SQLite opens them by name; the copy is a new file |
+| `stage-dist`, `ready` | sources with `O_NOFOLLOW`; only new files |
+| `dist-in`, `dist-back`, `back` | each must be a real folder or file; then only renames and links, which act on the name |
+| `drop-copy`, `tidy` | the folders must be real; what is removed is the name |
 
 ## 10. Repo layout
 
@@ -5735,6 +5784,7 @@ internal/service/          launchd and systemd install; the Windows service (§3
 internal/provider/         runner provider classification (§3.1.1)
 internal/redact/           log redaction
 internal/release/          the release signature (§9.2)
+internal/serverupdate/     one round of the server's own update (§9.2)
 internal/mcp/              MCP server: JSON-RPC subset, scoped tools, view types and schemas (§5.5)
 internal/mcpbridge/        agentsmith mcp: the stdio bridge and mcp login (§5.5)
 web/                       embed.go + static/ (index.html, css, js)

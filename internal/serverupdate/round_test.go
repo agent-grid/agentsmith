@@ -803,3 +803,43 @@ func TestStepNames(t *testing.T) {
 		last += i + 1
 	}
 }
+
+// A program that is not the signed one is not even asked for its version.
+func TestOnlyASignedProgramIsRun(t *testing.T) {
+	w := newWorld(t)
+	w.addRelease(build{Version: newVersion})
+	other := build{Version: newVersion, Pad: 1}.bytes()
+	w.releases[newVersion]["agentsmith-linux-amd64"] = other
+	w.due()
+	w.mustRound(Failed)
+	if w.ran[sumOf(other)] {
+		t.Error("it was run")
+	}
+	// Changed after it was downloaded: it is downloaded again, and not run.
+	w = newWorld(t)
+	w.addRelease(build{Version: newVersion, Protocol: "3-4"})
+	w.due()
+	w.mustRound(Waiting)
+	w.write(filepath.Join(w.folder, releaseFolder(newVersion), "agentsmith-linux-amd64"), other, 0755)
+	w.mustRound(Waiting)
+	if w.ran[sumOf(other)] {
+		t.Error("the changed one was run")
+	}
+}
+
+// Time that counted without a message does not count once one is needed.
+func TestMessageNeededAgain(t *testing.T) {
+	w := newWorld(t)
+	path := filepath.Join(w.folder, settingsFile)
+	w.write(path, []byte(`{"no_message_needed":true}`), 0600)
+	w.addRelease(build{Version: newVersion})
+	w.mustRound(Waiting)
+	w.pass(11 * time.Hour)
+	w.mustRound(Waiting)
+	os.Remove(path)
+	w.mustRound(Waiting)
+	w.pass(11 * time.Hour)
+	w.mustRound(Waiting)
+	w.pass(time.Hour)
+	w.mustRound(Updated)
+}
