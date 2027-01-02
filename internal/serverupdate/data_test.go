@@ -5,6 +5,7 @@ package serverupdate
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -79,7 +80,7 @@ func TestPlantedLinks(t *testing.T) {
 		{OpBack, workName + "/restore-" + testRound + ".db", "database", saved, false},
 		{OpBack, workName + "/aside", "folder", saved, false},
 		{OpBack, workName + "/aside/" + testRound, "folder", saved, false},
-		{OpBack, databaseName + "-wal", "file", saved, true}, // SQLite is kept from it, and the link itself is removed
+		{OpBack, databaseName + "-wal", "file", saved, false},
 		{OpTidy, workName + "/copies", "folder", copied, false},
 		{OpTidy, workName + "/dist-new-" + testRound, "folder", staged, true},
 		{OpTidy, workName + "/restore-" + testRound + ".db", "database", ready, true},
@@ -270,5 +271,145 @@ func TestBackWithALeftWAL(t *testing.T) {
 	}
 	if _, err := (LocalData{Dir: w.data}).Do(t.Context(), Request{Op: OpBack, Round: testRound, File: FileID{1, 2}}); err == nil {
 		t.Error("another file is taken for the restored one")
+	}
+}
+
+// walWorld has a stopped server with a row that is only in the -wal, the old
+// copy ready, and the newer database saved.
+func walWorld(t *testing.T) (w *world, do func(LocalData, Request) (Reply, error), file FileID) {
+	t.Helper()
+	w = newWorld(t)
+	w.Stop(t.Context())
+	do = func(l LocalData, r Request) (Reply, error) {
+		l.Dir, r.Round = w.data, testRound
+		return l.Do(t.Context(), r)
+	}
+	for _, op := range []string{OpCopy, OpReady} {
+		out, err := do(LocalData{}, Request{Op: op})
+		if err != nil {
+			t.Fatal(op, err)
+		}
+		file = out.File
+	}
+	w.leaveWAL()
+	if out, err := do(LocalData{}, Request{Op: OpAside, File: file}); err != nil || !out.Saved {
+		t.Fatal(out, err)
+	}
+	return w, do, file
+}
+
+func (w *world) asideHas(row string) bool {
+	w.t.Helper()
+	found, _ := filepath.Glob(filepath.Join(w.data, workName, "aside", "*", databaseName))
+	for _, a := range found {
+		w.intact(a)
+		if slices.Contains(w.rowNames(a), row) {
+			return true
+		}
+	}
+	return false
+}
+
+// A database that can't be settled, and is not damaged, keeps its -wal.
+func TestNotSettled(t *testing.T) {
+	w, do, file := walWorld(t)
+	db := filepath.Join(w.data, databaseName)
+	if os.Geteuid() == 0 {
+		t.Skip("root writes to every file")
+	}
+	os.Chmod(db, 0400)
+	killed := LocalData{hook: func(s string) {
+		if s == "data: removed -wal" {
+			panic(killed{s})
+		}
+	}}
+	func() {
+		defer func() {
+			if p := recover(); p != nil {
+				t.Errorf("went on: %v", p)
+			}
+		}()
+		if _, err := do(killed, Request{Op: OpBack, File: file}); err == nil {
+			t.Error("no error")
+		}
+	}()
+	if info, err := os.Stat(db + "-wal"); err != nil || info.Size() == 0 {
+		t.Errorf("the -wal is gone: %v", err)
+	}
+	os.Chmod(db, 0600)
+	os.Chmod(db+"-shm", 0600) // SQLite gives it the mode of the database
+	for _, op := range []string{OpAside, OpBack} {
+		if _, err := do(LocalData{}, Request{Op: op, File: file}); err != nil {
+			t.Fatal(op, err)
+		}
+	}
+	if !w.asideHas(w.walRow) {
+		t.Error("the row of the -wal is lost")
+	}
+	w.intact(db)
+}
+
+// A copy that is whole is not replaced by one without the rows of the -wal, and
+// the same copy is not made twice.
+func TestAsideKeepsTheEarlier(t *testing.T) {
+	w, do, file := walWorld(t)
+	db := filepath.Join(w.data, databaseName)
+	count := func() int {
+		found, _ := filepath.Glob(filepath.Join(w.data, workName, "aside", "*"))
+		return len(found)
+	}
+	aside := func() {
+		t.Helper()
+		if _, err := do(LocalData{}, Request{Op: OpAside, File: file}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if aside(); count() != 1 {
+		t.Errorf("%d copies of the same", count())
+	}
+	os.Remove(db + "-wal")
+	os.Remove(db + "-shm")
+	w.addRows(1) // by a server that started without it
+	later := w.lastRow()
+	aside()
+	if aside(); count() != 2 {
+		t.Errorf("%d copies", count())
+	}
+	if _, err := do(LocalData{}, Request{Op: OpBack, File: file}); err != nil {
+		t.Fatal(err)
+	}
+	if !w.asideHas(w.walRow) || !w.asideHas(later) {
+		t.Errorf("-wal row %v, later row %v", w.asideHas(w.walRow), w.asideHas(later))
+	}
+}
+
+// A damaged database does not stop the old one from going back.
+func TestBackOverADamagedDatabase(t *testing.T) {
+	w, do, file := walWorld(t)
+	db := filepath.Join(w.data, databaseName)
+	os.Remove(db + "-wal")
+	w.write(db, []byte(strings.Repeat("no database ", 1000)), 0600)
+	for _, op := range []string{OpAside, OpBack} {
+		if _, err := do(LocalData{}, Request{Op: op, File: file}); err != nil {
+			t.Fatal(op, err)
+		}
+	}
+	w.intact(db)
+}
+
+// Somebody writes to the database while it is saved.
+func TestAsideWhileItChanges(t *testing.T) {
+	w, do, file := walWorld(t)
+	w.write(filepath.Join(w.data, databaseName+"-wal"), nil, 0600)
+	done := false
+	_, err := do(LocalData{sync: func(f *os.File) error {
+		if !done {
+			done = true
+			w.addRows(1)
+		}
+		return nil
+	}}, Request{Op: OpAside, File: file})
+	if err == nil || !strings.Contains(err.Error(), "changed while it was copied") {
+		t.Errorf("%v", err)
 	}
 }

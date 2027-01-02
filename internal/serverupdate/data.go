@@ -568,8 +568,9 @@ var beside = []string{"-wal", "-journal", "-shm"}
 // The files are copied as they are, without SQLite, so that a database that is
 // damaged is saved as well.
 //
-// A later try makes the copy again, since a server may have run in between. The
-// earlier one goes only when the new one is in its place.
+// A later try copies again, since a server may have run in between. An earlier
+// copy is never replaced: it can have rows of a -wal that the live file never
+// got. The new one is put beside it, unless the two are the same.
 func (d *dataFolder) aside(round string, id FileID) (saved bool, err error) {
 	k, live, err := kind(d.root, databaseName)
 	switch {
@@ -585,7 +586,7 @@ func (d *dataFolder) aside(round string, id FileID) (saved bool, err error) {
 		return false, err
 	}
 	defer asides.Close()
-	next, last := "next-"+round, "last-"+round
+	next := "next-" + round
 	if err := asides.RemoveAll(next); err != nil {
 		return false, err
 	}
@@ -609,30 +610,61 @@ func (d *dataFolder) aside(round string, id FileID) (saved bool, err error) {
 	if err := d.syncAll(to); err != nil {
 		return false, err
 	}
-	k, _, err = kind(asides, round)
-	if err != nil {
-		return false, err
-	}
-	if k != "" && k != "dir" {
-		return false, errors.New("the place of the newer database is not a folder")
-	}
-	if k == "dir" {
-		if err := asides.RemoveAll(last); err != nil {
+	name, before := round, ""
+	for n := 2; ; n++ {
+		k, _, err := kind(asides, name)
+		if err != nil {
 			return false, err
 		}
-		if err := asides.Rename(round, last); err != nil {
+		if k == "" {
+			break
+		}
+		if k != "dir" {
+			return false, errors.New("the place of the newer database is not a folder")
+		}
+		name, before = fmt.Sprintf("%s-%d", round, n), name
+	}
+	if before != "" {
+		same, err := sameSaved(asides, before, next)
+		if err != nil {
 			return false, err
 		}
-		d.hook("data: renamed the earlier aside")
+		if same {
+			return true, asides.RemoveAll(next)
+		}
 	}
-	if err := asides.Rename(next, round); err != nil {
+	if err := asides.Rename(next, name); err != nil {
 		return false, err
 	}
 	d.hook("data: renamed aside")
-	if err := d.syncAll(asides, d.work); err != nil {
-		return false, err
+	return true, d.syncAll(asides, d.work)
+}
+
+// sameSaved compares two copies of aside.
+func sameSaved(asides *os.Root, a, b string) (bool, error) {
+	for _, more := range []string{"", "-wal", "-journal"} {
+		var sums [2]string
+		for i, dir := range []string{a, b} {
+			f, err := platform.RootOpenNoFollow(asides, filepath.Join(dir, databaseName+more), os.O_RDONLY|syscall.O_NONBLOCK, 0)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return false, err
+			}
+			h := sha256.New()
+			_, err = io.Copy(h, f)
+			f.Close()
+			if err != nil {
+				return false, err
+			}
+			sums[i] = hex.EncodeToString(h.Sum(nil))
+		}
+		if sums[0] != sums[1] {
+			return false, nil
+		}
 	}
-	return true, asides.RemoveAll(last)
+	return true, nil
 }
 
 // copyTwice copies a file of the data folder and reads both again: they must be
@@ -711,8 +743,9 @@ func (d *dataFolder) back(ctx context.Context, round string, id FileID) error {
 			return errors.New("the newer database was not saved")
 		}
 		defer saved.Close()
-		// A damaged one can't be settled. It is saved as it was, and goes.
-		if err := store.SettleForUpdate(ctx, filepath.Join(d.path, databaseName)); errors.Is(err, store.ErrInUse) || ctx.Err() != nil {
+		// A damaged one can't be settled. It is saved as it was, and goes. Any
+		// other error leaves the -wal where it is.
+		if err := store.SettleForUpdate(ctx, filepath.Join(d.path, databaseName)); err != nil && !errors.Is(err, store.ErrDamaged) {
 			return err
 		}
 		d.hook("data: settled the database")
@@ -766,7 +799,7 @@ func (d *dataFolder) tidy(r Request) (keptDist bool, err error) {
 		}
 		defer asides.Close()
 		if k, _, _ := kind(asides, round); k == "dir" {
-			for _, name := range []string{"next-" + round, "last-" + round} {
+			for _, name := range []string{"next-" + round} {
 				if err := asides.RemoveAll(name); err != nil {
 					return keptDist, err
 				}

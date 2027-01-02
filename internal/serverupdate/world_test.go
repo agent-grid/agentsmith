@@ -96,6 +96,7 @@ type world struct {
 	walRow   string                                // a row that only the -wal of the new version has; "-": it is to leave one
 	facts    func(q Request, f *store.UpdateFacts) // changes what the database seems to say
 	fault    func(name string) error               // an error of a call of Data, Stop, Start or a sync
+	runErr   func() error                          // the service can't be asked
 	onStep   func(string)
 	seen     map[string]int64 // what agents reported and is not yet written
 	ctx      context.Context
@@ -380,6 +381,9 @@ func (w *world) Start(context.Context) error {
 	if b.Broken == "jobs" {
 		s.Exec(`DELETE FROM machines WHERE id='m4'`)
 	}
+	if b.Broken == "dies" {
+		return nil // after it has changed the database
+	}
 	w.pids++
 	w.pid, w.running, w.runs, w.began = 100+w.pids, sumOf(data), b, w.up
 	w.report()
@@ -387,7 +391,17 @@ func (w *world) Start(context.Context) error {
 }
 
 func (w *world) Running(context.Context) (int, string, error) {
+	if w.runErr != nil {
+		if err := w.runErr(); err != nil {
+			return 0, "", err
+		}
+	}
 	switch w.runs.Broken {
+	case "loop": // the service manager starts it again and again
+		if w.pid != 0 {
+			w.pids++
+			w.pid = 100 + w.pids
+		}
 	case "restarts":
 		if w.pid != 0 && w.up-w.began > 3*time.Minute {
 			w.pids++
@@ -448,7 +462,7 @@ func (w *world) Look(_ context.Context, address string) (Look, error) {
 	}
 	l := Look{Healthy: true, Version: w.runs.Version, Page: true}
 	switch w.runs.Broken {
-	case "health":
+	case "health", "loop":
 		l.Healthy = false
 	case "page":
 		l.Page = false

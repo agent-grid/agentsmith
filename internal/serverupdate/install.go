@@ -34,6 +34,7 @@ type journal struct {
 	Format   int              `json:"format"`
 	Round    string           `json:"round"`
 	State    string           `json:"state"`
+	StuckIn  string           `json:"stuck_in,omitempty"` // the state before "stuck"
 	From     string           `json:"from"`
 	To       string           `json:"to"`
 	Old      string           `json:"old_sha256"`
@@ -428,53 +429,49 @@ func (r *round) age() (_ time.Duration, ok bool) {
 	return c.Sum, true
 }
 
-// tooLate says why nothing may be put back any more: the copy is older than an
-// hour, and a server could have written since. Without a pair that fits, none
-// could, and going back is right at any age. An error: it can't be told now.
-func (r *round) tooLate() (string, error) {
+// late ends going back when it is too late for it: the copy is older than an
+// hour, and a server may have worked with the newer database since. None could
+// when the pair in place does not fit, and none does when it was started again
+// and nothing stays running: then going back is right at any age.
+func (r *round) late() (Result, bool) {
 	age, ok := r.age()
 	if ok && age <= backWithin {
-		return "", nil
+		return Result{}, false
 	}
-	_, l := r.fits()
+	name, l := r.fits()
 	switch {
 	case l.unknown:
-		return "", errors.New(l.says)
-	case !l.runs || l.restored:
-		return "", nil
+		return r.again(errors.New(l.says)), true
+	case !l.fits || l.restored:
+		return Result{}, false
+	}
+	if l = r.leaveAs(name, l, true); l.down {
+		return Result{}, false
 	}
 	old := "more than an hour ago"
 	if !ok {
 		old = "and how long ago that is can't be counted"
 	}
-	return fmt.Sprintf("the copy of the old database was made at %s, %s, and a server may have written since. So nothing was put back, and a person must choose between what is in place and that copy (%s)",
-		r.j.CopiedAt, old, filepath.Join(workName, copyName(r.j.Round))), nil
+	return r.stay(fmt.Sprintf("%s is not good (%s), but the copy of the old database was made at %s, %s, and a server may have written since. So nothing was put back, and a person must choose between what is in place and that copy (%s)",
+		r.j.To, r.j.Reason, r.j.CopiedAt, old, filepath.Join(workName, copyName(r.j.Round))), l), true
 }
 
-// late ends going back when it is too late for it, or can't be told.
-func (r *round) late() (Result, bool) {
-	why, err := r.tooLate()
-	if err != nil {
-		return r.again(err), true
-	}
-	if why == "" {
-		return Result{}, false
-	}
-	return r.stuck(fmt.Sprintf("%s is not good (%s), but %s", r.j.To, r.j.Reason, why)), true
-}
-
-// moved says what is only in aside/ after the database went back.
+// moved says how old the database is that was put back, and where the newer one
+// is.
 func (r *round) moved() string {
 	age, ok := r.age()
 	n := int((age + time.Minute - 1) / time.Minute)
 	long := fmt.Sprintf("%d minutes", n)
+	if n == 1 {
+		long = "1 minute"
+	}
 	switch {
 	case !ok:
-		long = "time, not known how long,"
+		long = "a time that can't be counted"
 	case r.j.Gap:
-		long = fmt.Sprintf("at least %d minutes", n)
+		long = "at least " + long
 	}
-	return fmt.Sprintf("what the server wrote in the %s after the copy was made is not in the database that was put back, only in %s", long, filepath.Join(workName, "aside", r.j.Round))
+	return fmt.Sprintf("the database that was put back is a copy made %s before; what a server wrote since is only in %s, in what begins with %s", long, filepath.Join(workName, "aside"), r.j.Round)
 }
 
 // goBack puts program, dist/ and database back. Every step looks first whether
@@ -659,8 +656,12 @@ func (r *round) watchOld() Result {
 
 // left is what a round that can't go on leaves behind.
 type left struct {
-	runs bool
+	fits bool // the program in place can run with the database in place
+	runs bool // a server runs
+	down bool // none does, for certain
 	says string
+	// place is the digest of the program in place.
+	place string
 	// mixed: the old version has the database of the new one, which it can read.
 	mixed bool
 	// restored: the old version has its own database back.
@@ -673,15 +674,20 @@ type left struct {
 func (r *round) fits() (name string, l left) {
 	j := r.j
 	sum, err := r.prog.Hash(r.live)
+	defer func() { l.place = sum }()
+	state := j.State
+	if state == stStuck {
+		state = j.StuckIn
+	}
 	switch {
 	case err != nil:
 		return "", left{says: "the program in place can't be read", unknown: true}
 	case sum == j.New: // it reads every database that this round had
-		return j.To, left{runs: true}
+		return j.To, left{fits: true}
 	case sum != j.Old:
 		return "", left{says: "the program in place is not one of this round, so it is not known whether it fits the database"}
-	case j.State == stStopping || j.State == stCopied || j.State == stSwapping || j.State == stOldPlaced:
-		return j.From, left{runs: true} // the database was not touched, or is back
+	case state == stStopping || state == stCopied || state == stSwapping || state == stOldPlaced:
+		return j.From, left{fits: true} // the database was not touched, or is back
 	}
 	var out Reply
 	for n := range maxTries {
@@ -696,51 +702,87 @@ func (r *round) fits() (name string, l left) {
 	case err != nil:
 		return j.From, left{says: fmt.Sprintf("%s is in place, and whether the database fits it can't be read: %v", j.From, err), unknown: true}
 	case j.File != (FileID{}) && out.File == j.File:
-		return j.From, left{runs: true, restored: true}
+		return j.From, left{fits: true, restored: true}
 	case out.Facts.Schema == j.Schema:
-		return j.From, left{runs: true, mixed: true}
+		return j.From, left{fits: true, mixed: true}
 	}
 	return j.From, left{says: fmt.Sprintf("%s is in place, and it can't read the database of %s", j.From, j.To)}
+}
+
+// lasting looks whether a process of the server lasts, and which program it is.
+// One that is restarted again and again does not. known is false when the
+// service can't be asked. With start it is started while nothing runs.
+func (r *round) lasting(start bool) (program string, runs, known bool, err error) {
+	ask := func() (int, string, error) {
+		ctx, cancel := r.must(time.Minute)
+		defer cancel()
+		return r.Service.Running(ctx)
+	}
+	began := r.Clock.Elapsed()
+	quiet, since, last := began, began, 0 // quiet: since then each question was answered
+	for {
+		pid, sum, askErr := ask()
+		now := r.Clock.Elapsed()
+		switch {
+		case askErr != nil:
+			quiet, last = now, 0
+		case pid == 0:
+			if last = 0; start {
+				err = r.start()
+			}
+		case pid != last:
+			last, since = pid, now
+		case now-since >= staysUp:
+			return sum, true, true, nil
+		}
+		// One that began within the time may still show that it lasts.
+		if askErr == nil && now-quiet >= lookDown && (last == 0 || since-quiet >= lookDown) {
+			return "", false, true, err
+		}
+		if now-began >= askFor {
+			return "", false, false, askErr
+		}
+		_ = r.Clock.Sleep(context.WithoutCancel(r.ctx), tryAgain)
+	}
 }
 
 // leave sees to it that a server runs, when program and database in place fit
 // each other, and says what runs or why nothing can.
 func (r *round) leave() left {
-	running := func() bool {
-		ctx, cancel := r.must(time.Minute)
-		defer cancel()
-		pid, _, err := r.Service.Running(ctx)
-		return err == nil && pid != 0
-	}
 	name, l := r.fits()
-	if running() {
-		if l.runs {
-			l.says = name + " runs"
-		} else {
-			l.runs, l.says = true, "a server runs, but "+l.says
-		}
-	} else if l.runs {
-		l.runs = false
-		var err error
-		for range maxTries {
-			err = r.start()
-			_ = r.Clock.Sleep(context.WithoutCancel(r.ctx), tryAgain)
-			if l.runs = running(); l.runs {
-				break
-			}
-		}
-		switch {
-		case l.runs:
-			l.says = name + " runs"
-		case err != nil:
-			l.says = fmt.Sprintf("no server runs: %s is in place and could not be started: %v", name, err)
-		default:
-			l.says = "no server runs: " + name + " is in place, was started again and did not stay up"
-		}
-	} else {
-		l.says = "no server runs: " + l.says
+	return r.leaveAs(name, l, true)
+}
+
+// leaveAs is leave for what fits has said. Without start it only looks.
+func (r *round) leaveAs(name string, l left, start bool) left {
+	sum, runs, known, err := r.lasting(start && l.fits)
+	l.runs, l.down = runs, known && !runs
+	who := map[string]string{r.j.Old: r.j.From, r.j.New: r.j.To}[sum]
+	if who == "" {
+		who = "another program"
 	}
-	if l.mixed {
+	switch {
+	case !known:
+		l.says = fmt.Sprintf("whether a server runs can't be asked: %v", err)
+	case runs && sum != l.place:
+		if name == "" {
+			name = "a program that is not of this round"
+		}
+		l.says = fmt.Sprintf("%s runs, while %s is in place", who, name)
+	case runs && l.fits:
+		l.says = name + " runs"
+	case runs:
+		l.says = who + " runs, but " + l.says
+	case !l.fits:
+		l.says = "no server runs: " + l.says
+	case err != nil:
+		l.says = fmt.Sprintf("no server runs: %s is in place and could not be started: %v", name, err)
+	case start:
+		l.says = "no server runs: " + name + " is in place, was started again and did not stay up"
+	default:
+		l.says = "no server runs: " + name + " is in place"
+	}
+	if l.mixed && (!runs || sum == l.place) {
 		l.says += ", with the database of " + r.j.To
 	}
 	return l
@@ -786,12 +828,16 @@ func (r *round) again(err error) Result {
 // stuck ends the tries: a person must look at it.
 func (r *round) stuck(reason string) Result { return r.stay(reason, r.leave()) }
 
+// stay notes only the cause. What runs is looked at again in each round.
 func (r *round) stay(reason string, l left) Result {
-	r.j.Reason = reason + "; " + l.says
+	if r.j.State != stStuck {
+		r.j.StuckIn = r.j.State
+	}
+	r.j.Reason = reason
 	if err := r.persistIn(stStuck); err != nil {
 		r.note("%v", err)
 	}
-	return Result{Outcome: NeedsPerson, From: r.j.From, To: r.j.To, Reason: r.j.Reason, Notes: r.j.Notes}
+	return Result{Outcome: NeedsPerson, From: r.j.From, To: r.j.To, Reason: reason + "; " + l.says, Notes: r.j.Notes}
 }
 
 // goOn finishes or undoes a round that was cut off. Since then the service
@@ -800,7 +846,9 @@ func (r *round) goOn() Result {
 	j := r.j
 	r.age() // noted with the next state
 	if j.State == stStuck {
-		return Result{Outcome: NeedsPerson, From: j.From, To: j.To, Reason: j.Reason, Notes: j.Notes}
+		name, l := r.fits()
+		l = r.leaveAs(name, l, false) // somebody may have stopped it to repair it
+		return Result{Outcome: NeedsPerson, From: j.From, To: j.To, Reason: j.Reason + "; " + l.says, Notes: j.Notes}
 	}
 	sum, err := r.prog.Hash(r.live)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {

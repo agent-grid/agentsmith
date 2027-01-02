@@ -425,6 +425,37 @@ func TestBadSignatureIsToldOf(t *testing.T) {
 	}
 }
 
+// The bad one is named in the reason also while an older one waits.
+func TestBadNewerIsNamed(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.addRelease(build{Version: "v0.2.1"})
+	w.addRelease(build{Version: "v0.2.2"})
+	w.sign("v0.2.2", w.releases["v0.2.2"], 2)
+	named := func(when, s string) {
+		t.Helper()
+		if strings.Count(s, "v0.2.2 is out, but it can't go in") != 1 {
+			t.Errorf("%s: %s", when, s)
+		}
+	}
+	res := w.mustRound(Waiting)
+	if named("delay", res.Reason); !strings.Contains(res.Reason, "v0.2.1 goes in after") {
+		t.Errorf("%+v", res)
+	}
+	named("--check", w.updater().Check(t.Context()).Would)
+	w.pass(defaultDelay)
+	w.write(filepath.Join(w.data, HoldFile), nil, 0600)
+	named("hold", w.mustRound(Waiting).Reason)
+	// An older one that is bad says nothing about the newer one.
+	w = newWorld(t)
+	w.addRelease(build{Version: "v0.2.1"})
+	w.addRelease(build{Version: "v0.2.2"})
+	w.sign("v0.2.1", w.releases["v0.2.1"], 2)
+	if res := w.mustRound(Waiting); strings.Contains(res.Reason, "v0.2.1") {
+		t.Errorf("%+v", res)
+	}
+}
+
 func TestFetchFailsForLong(t *testing.T) {
 	t.Parallel()
 	w := due(t, build{})

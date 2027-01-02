@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -275,14 +276,12 @@ func (u *Updater) Check(ctx context.Context) (p Preview) {
 		p.Would = "stop: " + err.Error()
 		return p
 	}
-	kept, sums, bad := []seen{}, map[string][]byte{}, ""
+	kept, sums := []seen{}, map[string][]byte{}
 	for _, v := range newest(list, installed, st.Bad) {
 		checksums, _, err := r.signed(v)
 		if err != nil {
 			p.Releases = append(p.Releases, Offer{Version: v, Problem: err.Error()})
-			if bad == "" {
-				bad = v + " is out, but it can't go in: " + err.Error()
-			}
+			r.problems = append(r.problems, problem{v, err})
 			continue
 		}
 		sums[v] = checksums
@@ -301,7 +300,7 @@ func (u *Updater) Check(ctx context.Context) (p Preview) {
 	case len(p.Releases) == 0:
 		p.Would = "do nothing: there is no newer release"
 	case len(sums) == 0:
-		p.Would = "wait: " + bad
+		p.Would = "wait: " + strings.TrimPrefix(r.badNewer(installed), "; ")
 	case next == nil:
 		p.Would = "wait: no newer release has waited long enough"
 	case st.BackOff != nil && st.BackOff.Sum < backOff:
@@ -312,6 +311,14 @@ func (u *Updater) Check(ctx context.Context) (p Preview) {
 		p.Would = "install " + next.Version
 		if why := r.previewBlocked(); why != "" {
 			p.Would = "wait with " + next.Version + ": " + why
+		}
+	}
+	if len(sums) > 0 {
+		for _, o := range p.Releases { // the newest that is good
+			if o.Problem == "" {
+				p.Would += r.badNewer(o.Version)
+				break
+			}
 		}
 	}
 	return p

@@ -9,6 +9,9 @@ import (
 	"net/url"
 	"os"
 	"time"
+
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // What the server's updater does with the database (SPEC.md §9.2). It never
@@ -194,6 +197,9 @@ func CopyForUpdate(ctx context.Context, path, to string) (err error) {
 // ErrInUse says that something else has the database open.
 var ErrInUse = errors.New("something still uses the database")
 
+// ErrDamaged says that SQLite can't read the file as a database.
+var ErrDamaged = errors.New("the database is damaged")
+
 // SettleForUpdate brings the rows that are only in the -wal into the database
 // file itself, so that the file is whole without it.
 func SettleForUpdate(ctx context.Context, path string) error {
@@ -204,6 +210,11 @@ func SettleForUpdate(ctx context.Context, path string) error {
 	defer db.Close()
 	var busy, frames, done int
 	if err := db.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &frames, &done); err != nil {
+		if e := (*sqlite.Error)(nil); errors.As(err, &e) {
+			if code := e.Code() & 0xff; code == sqlite3.SQLITE_CORRUPT || code == sqlite3.SQLITE_NOTADB {
+				return fmt.Errorf("%w: %w", ErrDamaged, err)
+			}
+		}
 		return fmt.Errorf("settle the database: %w", err)
 	}
 	if busy != 0 {

@@ -28,6 +28,9 @@ const (
 	lookBefore   = time.Minute      // for the look before the stop
 	tryAgain     = 10 * time.Second // after a step of going back that failed
 	backWithin   = time.Hour        // after the copy, an older database goes over what a server may have written
+	staysUp      = 30 * time.Second // a process that lasts this long runs; a shorter one is a restart
+	lookDown     = 90 * time.Second // without one that lasts: nothing runs
+	askFor       = 4 * time.Minute  // then it is not known what runs
 	tryFor       = 3 * time.Minute  // all such tries of a round together
 	lookEvery    = 10 * time.Second
 	agentFresh   = 90 * time.Second // an agent that was not heard from for this long is gone

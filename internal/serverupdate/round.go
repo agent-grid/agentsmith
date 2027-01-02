@@ -184,6 +184,7 @@ func (r *round) wait(to, reason string) Result {
 		r.st.Blocked = &counted{}
 	}
 	r.st.Blocked.add(r.boot, r.up)
+	reason += r.badNewer(to)
 	if err := r.saveState(); err != nil {
 		return r.fail(err)
 	}
@@ -457,12 +458,22 @@ func (r *round) notYet(installed string) Result {
 		return r.fail(err)
 	}
 	if first != nil {
-		return Result{Outcome: Waiting, From: installed, Reason: fmt.Sprintf("%s goes in after %s more", first.Version, (r.set.delay() - first.Waited.Sum).Round(time.Minute))}
+		return Result{Outcome: Waiting, From: installed, Reason: fmt.Sprintf("%s goes in after %s more", first.Version, (r.set.delay()-first.Waited.Sum).Round(time.Minute)) + r.badNewer(first.Version)}
 	}
 	if len(r.st.Seen) > 0 {
 		return Result{Outcome: Waiting, From: installed, Reason: "nobody could be told about the new release yet"}
 	}
 	return Result{Outcome: Nothing, From: installed, Reason: "there is no newer release"}
+}
+
+// badNewer names a release that is newer than the one that waits and can't go
+// in, or "".
+func (r *round) badNewer(than string) string {
+	if len(r.problems) == 0 || !newer(r.problems[0].version, than) { // the newest comes first
+		return ""
+	}
+	p := r.problems[0]
+	return fmt.Sprintf("; %s is out, but it can't go in: %v", p.version, p.err)
 }
 
 func (r *round) problem(version string) string {
