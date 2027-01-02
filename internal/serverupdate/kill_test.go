@@ -1,0 +1,158 @@
+//go:build !windows
+
+package serverupdate
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+)
+
+type scene struct {
+	name string
+	with build
+	set  func(*world)
+	ends string // of a round that is not killed
+}
+
+var scenes = []scene{
+	{"good", build{Version: newVersion, Migrates: true}, nil, Updated},
+	{"same schema", build{Version: newVersion, Broken: "page"}, nil, WentBack},
+	{"broken", build{Version: newVersion, Migrates: true, Broken: "health"}, nil, WentBack},
+	{"does not start", build{Version: newVersion, Migrates: true, Broken: "start"}, nil, WentBack},
+	{"bad copy", build{Version: newVersion, Migrates: true}, func(w *world) { w.soundBad = true }, Failed},
+}
+
+// The number of steps must not depend on the order of a map.
+func (s scene) world(t *testing.T) *world {
+	w := newWorld(t)
+	w.quick = true
+	w.addRelease(s.with)
+	w.due()
+	if s.set != nil {
+		s.set(w)
+	}
+	w.steps = nil
+	return w
+}
+
+// kills are the steps worth a kill: every one, but of a long row of the same
+// only the first two and the last.
+func kills(steps []string) (out []int) {
+	for i, s := range steps {
+		if i > 1 && i+1 < len(steps) && s == steps[i-1] && s == steps[i-2] && s == steps[i+1] {
+			continue
+		}
+		out = append(out, i+1)
+	}
+	return out
+}
+
+// settle runs rounds until none is open, and checks where that ends.
+func (w *world) settle() {
+	w.t.Helper()
+	for n := 0; ; n++ {
+		if n == 8 {
+			w.t.Fatal("the round does not come to an end")
+		}
+		res, dead := w.round()
+		w.t.Logf("%s: %s %v", res.Outcome, res.Reason, res.Notes)
+		if res.Outcome == NeedsPerson {
+			w.t.Fatalf("needs a person: %s %v", res.Reason, res.Notes)
+		}
+		if _, err := os.Stat(filepath.Join(w.folder, journalFile)); err != nil && !dead {
+			break
+		}
+		w.pass(time.Minute)
+	}
+}
+
+// sound checks that what runs is whole and that no row is lost but those of a
+// version that was taken back.
+func (w *world) sound(s scene) {
+	w.t.Helper()
+	v := w.programVersion()
+	w.whole(v)
+	if v == newVersion && s.ends != Updated {
+		w.t.Error("a bad version stayed")
+	}
+	got, all := w.rowNames(filepath.Join(w.data, databaseName)), []string{}
+	for i := range w.rows {
+		all = append(all, fmt.Sprintf("row%04d", i+1))
+	}
+	asides, _ := filepath.Glob(filepath.Join(w.data, workName, "aside", "*", databaseName))
+	if len(asides) == 0 {
+		if !slices.Equal(got, all) {
+			w.t.Errorf("rows are lost: %v of %v", got, all)
+		}
+	} else {
+		if v != oldVersion {
+			w.t.Error("the new version runs with an old database")
+		}
+		// The rows of before the update, and those since it was taken back.
+		for _, k := range append(slices.Clone(all[:4]), all[len(all)-1]) {
+			if !slices.Contains(got, k) {
+				w.t.Errorf("%s is lost: %v", k, got)
+			}
+		}
+	}
+	if v == oldVersion && w.schema() != realSchema(w.t) {
+		w.t.Errorf("the old version has schema %d", w.schema())
+	}
+	if data, _ := os.ReadFile(filepath.Join(w.data, databaseName+".handsoff")); string(data) != string(template.files[databaseName+".handsoff"]) {
+		w.t.Error("the handsoff file was touched")
+	}
+	// Nothing half done is left.
+	for _, pattern := range []string{filepath.Join(w.data, workName, "dist-*"), filepath.Join(w.data, workName, "restore-*"),
+		filepath.Join(w.folder, ".agentsmith-*"), filepath.Join(filepath.Dir(w.program), ".agentsmith-*")} {
+		if left, _ := filepath.Glob(pattern); len(left) > 0 {
+			w.t.Errorf("left behind: %v", left)
+		}
+	}
+}
+
+// A round is killed at every step, with and without a reboot after it, and a
+// third time the next round is killed too. The end is always the new version,
+// whole, or the old one with its rows.
+func TestKilledAtEveryStep(t *testing.T) {
+	for _, s := range scenes {
+		whole := s.world(t)
+		if res, _ := whole.round(); res.Outcome != s.ends {
+			t.Fatalf("%s: %+v", s.name, res)
+		}
+		whole.sound(s)
+		for i, n := range kills(whole.steps) {
+			for _, after := range []string{"", "reboot", "second kill"} {
+				if testing.Short() && i%5 != 0 {
+					continue
+				}
+				t.Run(fmt.Sprintf("%s/%d %s/%s", s.name, n, whole.steps[n-1], after), func(t *testing.T) {
+					t.Parallel()
+					w := s.world(t)
+					w.killIn = n
+					if _, dead := w.round(); !dead {
+						t.Fatal("the round was not killed")
+					}
+					if after != "" {
+						w.boot++
+						w.up = time.Minute
+						w.boots()
+					}
+					if after == "second kill" {
+						w.killIn = i*7%31 + 1
+						w.round()
+						w.killIn = 0
+						if i%2 == 0 {
+							w.boots()
+						}
+					}
+					w.settle()
+					w.sound(s)
+				})
+			}
+		}
+	}
+}
