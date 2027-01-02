@@ -99,7 +99,8 @@ class Cloud:
         self.sign_job = {"name": "sign", "status": "queued", "conclusion": None, "runner_name": ""}
         self.arguments = None  # the file that the fake tools write to
         self.online_after = 3  # looks at the runner
-        self.sign_run_is_listed = True
+        self.listed_after = 0  # looks at the runs, once it is started
+        self.cancelled = False
         self.vm_comes_online = True
         self.conclusion = "success"
         self.keep_parts = False  # deleting a VM leaves its parts
@@ -199,9 +200,16 @@ class Cloud:
         with open(self.arguments, "a+") as f:
             f.seek(0)
             label = re.search(r"/dispatches .*inputs\[sign_runner\]=(\w+)", f.read())
-        if not label or not self.sign_run_is_listed:
+            f.seek(0)
+            self.cancelled = f"/runs/{SIGN_RUN}/cancel" in f.read() and not os.path.exists(os.path.dirname(self.arguments) + "/gh-fails")
+        if not label:
             return []
-        return [{"id": SIGN_RUN, "status": "queued", "display_title": "Sign v0.2.0 on " + label.group(1)}]
+        self.listed_after -= 1
+        if self.listed_after >= 0:
+            return []
+        status = "completed" if self.cancelled or self.sign_job["status"] == "completed" else "queued"
+        other = {"id": 99, "status": "completed", "display_title": "Sign v0.2.0 on 0123456789abcdef"}
+        return [other, {"id": SIGN_RUN, "status": status, "display_title": "Sign v0.2.0 on " + label.group(1)}]
 
     def github(self, method, path, body):
         actions = f"/repos/{REPO}/actions"
@@ -483,13 +491,78 @@ class ScriptTest(unittest.TestCase):
         os.remove(self.dir + "/arguments")
         self.use(Cloud())
         self.built()
-        self.cloud.sign_run_is_listed = False
+        self.cloud.listed_after = 15  # longer than it is waited for
+        self.assertNotSigned("is not listed", "the run that signs has ended", started=True, cancelled=True)
+        os.remove(self.dir + "/arguments")
+        self.use(Cloud())
+        self.built()
+        self.cloud.listed_after = 10**6
         self.assertNotSigned("is not listed", "MAY BE WAITING FOR A RUNNER", started=True)
+
+    def test_a_signal_right_after_the_start_of_the_signing_run(self):
+        def dispatched():
+            with open(self.dir + "/arguments", "a+") as f:
+                f.seek(0)
+                return "/dispatches" in f.read()
+
+        for number in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+            with self.subTest(number):
+                if os.path.exists(self.dir + "/arguments"):
+                    os.remove(self.dir + "/arguments")
+                self.use(Cloud())
+                self.built()
+                self.cloud.listed_after = 14
+                code, output = self.script(*SIGN, send_signal=(number, dispatched))
+                self.assertEqual(code, 1, output)
+                self.assertIn("the run that signs has ended", output)
+                self.assertTrue(self.cloud.cancelled)
+                self.assertEmpty()
+
+    def test_the_list_of_runs_can_not_be_read_for_a_while(self):
+        class Unreadable(Cloud):
+            def create(self, path, body):
+                self.fail[("GET", "/workflows/release.yml/runs")] = [502, 5, {}]
+                return super().create(path, body)
+
+        self.use(Unreadable())
+        self.built()
+        code, output = self.script(*SIGN)
+        self.assertEqual(code, 0, output)
+
+    def test_a_busy_runner_is_not_ours_to_use(self):
+        class Busy(Cloud):
+            def github(self, method, path, body):
+                status, answer = super().github(method, path, body)
+                if method == "GET" and re.search(r"/actions/runners/\d+$", path):
+                    answer["busy"] = True
+                return status, answer
+
+        self.use(Busy())
+        self.built()
+        self.assertNotSigned("the runner did not come online")
+
+    def test_a_runner_that_comes_online_late_has_time_for_its_job(self):
+        class Late(Cloud):
+            def advance(self):
+                self.looks = getattr(self, "looks", 0) + 1
+                if self.looks > 20:  # the job comes 200 s after the run
+                    super().advance()
+
+        self.use(Late())
+        self.built()
+        self.cloud.online_after = 50
+        code, output = self.script(*SIGN)
+        self.assertEqual(code, 0, output)
+
+    def test_sign_finds_an_intruder_in_a_release_that_still_runs(self):
+        self.tested()
+        self.cloud.release_job.update(status="in_progress", runner_name="someone-else", runner_id=9)
+        self.assertStoppedBefore("ANOTHER RUNNER TOOK THE JOB release", arguments=SIGN)
 
     def test_gh_can_not_start_the_run(self):
         self.built()
         open(self.dir + "/gh-fails", "w").close()
-        self.assertNotSigned("`gh` failed", "MAY BE WAITING FOR A RUNNER", started=True)
+        self.assertNotSigned("`gh` failed", "MAY BE WAITING FOR A RUNNER", "IS NOT CANCELLED", started=True, cancelled=True)
 
     def test_sign_needs_what_it_signs(self):
         for n in (8, 10, 12):
@@ -1119,6 +1192,7 @@ class PartsTest(unittest.TestCase):
             self.assertEqual(release_vm.JOB_LIMIT[role], limit)
             self.assertGreaterEqual(release_vm.LIFE[role], limit + 15 * 60)
             self.assertIn(f"{label}${{{{ inputs.sign_runner }}}}\"]" if role == "sign" else f"labels: [{label}]", text)
+        self.assertIn("format('Sign {0} on {1}', inputs.release_tag, inputs.sign_runner)", workflow)  # find_run
         self.assertEqual(release_vm.LIFE["build"], 80 * 60)
         self.assertEqual(release_vm.LIFE["publish"], 40 * 60)
         self.assertEqual(release_vm.LIFE["sign"], 30 * 60)

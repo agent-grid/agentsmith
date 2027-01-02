@@ -92,7 +92,7 @@ The order matters. A tag push runs the `release.yml` of the *tagged* commit, and
    gh workflow disable release.yml
    ```
 
-   The release job uploads a draft, proves its files and compares them with what GitHub holds. If anything fails, it deletes the draft. `run sign` takes the release run when it has ended, and `SHA256` from the last line under `checksums.txt` in the log of the `release` job. It makes the VM first and starts a second run of the workflow, "Sign …", once its runner is online and the only one in the group. **Never start that run yourself:** its job has the release key, and must not wait for a runner. It adds `checksums.txt.sig` to the draft. If that fails, the draft stays without it and can't be published: give the `run sign` command again. If the script says that a run may be waiting for a runner, cancel it at once. If the VM dies in between, the draft stays: only people with write access see it, and the next run for the tag deletes it. To delete it by hand (this never deletes a published release):
+   The release job uploads a draft, proves its files and compares them with what GitHub holds. If anything fails, it deletes the draft. `run sign` takes the release run when it has ended, and `SHA256` from the last line under `checksums.txt` in the log of the `release` job. It makes the VM first and starts a second run of the workflow, "Sign …", once its runner is online and the only one in the group. **Never start that run yourself:** its job has the release key, and must not wait for a runner. It adds `checksums.txt.sig` to the draft. If that fails, the draft stays without it and can't be published: give the `run sign` command again. If the job succeeded and only something after it failed, such as deleting the VM, the draft is signed: don't sign again, clean up (step 7) and go on. If anything goes wrong, the script looks for that run and cancels it. If it says that a run may be waiting for a runner, cancel it at once. If the VM dies in between, the draft stays: only people with write access see it, and the next run for the tag deletes it. To delete it by hand (this never deletes a published release):
 
    ```sh
    GITHUB_TOKEN=$(gh auth token) GITHUB_REPOSITORY=ORG/REPO RELEASE_TAG='<new version>' python3 scripts/release-draft.py delete
@@ -104,7 +104,7 @@ The order matters. A tag push runs the `release.yml` of the *tagged* commit, and
    gh api repos/ORG/REPO/actions/runs/RUN_ID/jobs --jq '.jobs[] | [.name, .conclusion, .runner_name, .runner_id]'
    ```
 
-   Do the same for the run that signed, and check that no other run of the workflow had a `sign` job.
+   Do the same for the run that signed (`run sign` printed its number), and check that no other run of the workflow had a `sign` job.
 
    Then download the draft to a new directory, check the signature and publish it. `SHA256` is the last line under `checksums.txt` in the log of the `release` job:
 

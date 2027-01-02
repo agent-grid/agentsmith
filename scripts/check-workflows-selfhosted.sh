@@ -82,12 +82,18 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 				bad=1
 			fi
 			# The job with the release key keeps to the commit of main that it was
-			# started from: no git command, and no other ref or repository. The
-			# released commit may reach it in variables only.
+			# started from. So this is a list of what it may have: no other
+			# action or input of one, no shell or container of its own, and no
+			# command that fetches. The released commit may reach it in
+			# variables only.
 			# shellcheck disable=SC2016  # the expression marker is literal
-			if ! moved=$("$yq" -o=json -I=0 'explode(.) | [.jobs.sign.steps[]
-				| select(((.run // "") | test("(^|[^a-z])git([^a-z]|$)|\$\{\{"))
-					or .with.ref != null or .with.repository != null)]' "$f" 2>/dev/null) ||
+			if ! moved=$("$yq" -o=json -I=0 'explode(.) | [
+				(keys | .[] | select(. == "defaults" or . == "env")),
+				(.jobs | select(has("sign")) | .sign | keys | .[] | select(test("^(if|runs-on|timeout-minutes|environment|permissions|steps)$") | not)),
+				(.jobs.sign.steps[] | keys | .[] | select(test("^(name|env|uses|with|run)$") | not)),
+				(.jobs.sign.steps[] | select(has("uses")) | .uses | select(test("^actions/(checkout|setup-go)@") | not)),
+				(.jobs.sign.steps[] | select(has("with")) | .with | keys | .[] | select(test("^(fetch-depth|persist-credentials|clean|go-version-file|cache)$") | not)),
+				(.jobs.sign.steps[] | select(has("run")) | .run | select(test("(^|[^a-z])(git|gh|curl|wget|tar)([^a-z]|$)|\$\{\{")))]' "$f" 2>&1) ||
 				[ "$moved" != '[]' ]; then
 				echo "$f: the sign job must run only the code of main that it was started from" >&2
 				bad=1

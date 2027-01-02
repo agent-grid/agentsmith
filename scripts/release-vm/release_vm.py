@@ -639,13 +639,20 @@ class GitHub:
             sleep(POLL)
         raise Fail("the runner did not come online")
 
+    def find_run(self, label):
+        """The run that was started for label, which its name has, or None."""
+        runs = self.pages("reading the runs", f"/repos/{self.repo}/actions/workflows/release.yml/runs", "workflow_runs")
+        return next((r for r in runs if str(r.get("display_title")).endswith(" on " + label)), None)
+
     def started_run(self, label):
-        """The id of the run that was started for label, which its name has."""
+        last = ""
         for _ in range(12):
-            runs = self.pages("reading the runs", f"/repos/{self.repo}/actions/workflows/release.yml/runs", "workflow_runs")
-            found = [r["id"] for r in runs if str(r.get("display_title")).endswith(" on " + label)]
-            if len(found) == 1:
-                return found[0]
+            try:
+                found = self.find_run(label)
+                if found:
+                    return found["id"]
+            except HTTPFail as e:
+                last = note(e, last)
             sleep(POLL)
         raise Fail("the run that signs is not listed")
 
@@ -849,6 +856,24 @@ def start_signing(repo, args, label):
     say(f"started the run that signs {args.tag}")
 
 
+def end_signing(github, label):
+    """Cancels the run that signs, also when we never saw it in the list: its
+    job has the release key and must not wait for a runner. Does not raise."""
+    last = ""
+    for _ in range(18):
+        try:
+            found = github.find_run(label)
+            if found and found.get("status") == "completed":
+                say("the run that signs has ended")
+                return
+            if found:
+                cancel(github.repo, found["id"])
+        except Exception as e:
+            last = note(e, last)
+        sleep(POLL)
+    say(f'THE RUN THAT SIGNS MAY BE WAITING FOR A RUNNER. Look for "on {label}" at https://github.com/{github.repo}/actions and cancel it NOW')
+
+
 def wait_for_job(azure, github, name, group, runner, run, role, start, end):
     """Returns the finished job, or None with the reason printed. Raises
     Intruder when another runner has the job, or could still get it."""
@@ -972,11 +997,13 @@ def run(config, args):
         github.check_runner_version()
         names = {r.name for r in vms}
         try:
+            ended = False
             github.check_run(args.run, role, earlier, names)
+            ended = role == "sign"  # so there is nothing to cancel
             group = github.check_group(names, earlier)
         except Intruder as e:
             say(reason(e))
-            if role != "sign":  # that run has ended, and the one that signs is not started
+            if not ended:
                 cancel(config["GITHUB_REPO"], args.run)
             return 1
     if reader:
@@ -1023,6 +1050,7 @@ def run(config, args):
                     started = True  # also when it fails: GitHub may have taken it
                     start_signing(config["GITHUB_REPO"], args, one_run)
                     watched, ready = github.started_run(one_run), clock()
+                    say(f"it is run {watched}")
                 job = wait_for_job(azure, github, name, group, runner, watched, role, ready, sent + LIFE[role] - DELETE)
                 taken = bool(job)
                 ok = taken and job.get("conclusion") == "success"
@@ -1046,11 +1074,8 @@ def run(config, args):
         say("stopped by a signal")
     finally:
         try:
-            if started and not taken:  # its job must not wait for a runner that is gone
-                if watched:
-                    cancel(config["GITHUB_REPO"], watched)
-                else:
-                    say(f"THE RUN THAT SIGNS MAY BE WAITING FOR A RUNNER. Look for \"on {one_run}\" at https://github.com/{config['GITHUB_REPO']}/actions and cancel it NOW")
+            if started and not taken:
+                end_signing(github, one_run)
         finally:
             clean = clean_up(azure, github, name, sent, taken)
     return 0 if ok and clean else 1
