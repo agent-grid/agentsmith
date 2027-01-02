@@ -93,7 +93,7 @@ func openProtected(dir string, trust config.Trust, hook func(string) error) (*pr
 	}
 	if err := platform.Lock(lock, false, true); err != nil {
 		lock.Close()
-		return nil, errors.New("another agentsmith upgrade or rollback is running on this binary")
+		return nil, ErrBusy
 	}
 	root, err := os.OpenRoot(physical)
 	if err != nil {
