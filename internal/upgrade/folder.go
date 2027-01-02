@@ -77,8 +77,8 @@ func (f *Folder) Trusted(name string, owner uint32) (string, fs.FileInfo, error)
 
 // Stage puts a program with this digest beside the one it will replace, with
 // that one's owner and mode 0755, and returns its name.
-func (f *Folder) Stage(src io.Reader, digest string, like fs.FileInfo) (name string, err error) {
-	name = randomName(tempPrefix)
+func (f *Folder) Stage(src io.Reader, digest string, like fs.FileInfo) (_ string, err error) {
+	name := randomName(tempPrefix)
 	w, err := platform.RootOpenNoFollow(f.d.root, name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return "", fmt.Errorf("could not create a file in %s: %w", f.d.path, err)
