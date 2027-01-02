@@ -94,6 +94,7 @@ func TestCheck(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t)
 			tc.set(w)
+			w.writeSeen()
 			base := filepath.Dir(w.folder)
 			before, sent := tree(t, base), len(w.sent)
 			u := w.updater()

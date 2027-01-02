@@ -618,6 +618,13 @@ jobs:
       - *paths
       - *setup-go
       - *fetch_node
+      # The race tests of this package (race-server-fourth) kill an update once at
+      # each step. This is every case: each step, each in three ways.
+      - name: kill a server update at every step
+        if: steps.paths.outputs.docs_only != 'true'
+        env:
+          CGO_ENABLED: "0"
+        run: go test ./internal/serverupdate
       - run: sh scripts/test-go-race.sh seventh
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup_go.outcome == 'success' }}
         env:

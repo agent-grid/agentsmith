@@ -29,7 +29,6 @@ var scenes = []scene{
 // The number of steps must not depend on the order of a map.
 func (s scene) world(t *testing.T) *world {
 	w := newWorld(t)
-	w.quick = true
 	w.addRelease(s.with)
 	w.due()
 	if s.set != nil {
@@ -120,8 +119,9 @@ func (w *world) sound(s scene) {
 //
 // With the race detector, which makes this many times slower, every step is
 // still killed, but with only one of the three, in turn. All of them run without
-// it, or with AGENTSMITH_KILL_ALL=1.
+// it, which CI does in race-server-seventh, or with AGENTSMITH_KILL_ALL=1.
 func TestKilledAtEveryStep(t *testing.T) {
+	t.Parallel()
 	inTurn := raceDetector && os.Getenv("AGENTSMITH_KILL_ALL") == ""
 	for _, s := range scenes {
 		whole := s.world(t)
@@ -184,6 +184,7 @@ func (w *world) killAt(step string) {
 // The old server wrote rows after the copy was made and before anything was
 // replaced. They must stay, and the version is not to blame.
 func TestKilledBeforeTheProgramWentIn(t *testing.T) {
+	t.Parallel()
 	for _, step := range []string{"journal copied: after", "journal swapping: after"} {
 		w := due(t, build{Migrates: true})
 		w.killAt(step)
@@ -200,6 +201,7 @@ func TestKilledBeforeTheProgramWentIn(t *testing.T) {
 // The old database was put back and is in use, but that was not noted. It must
 // not be put back a second time.
 func TestKilledAfterTheDatabaseWentBack(t *testing.T) {
+	t.Parallel()
 	w := due(t, build{Migrates: true, Broken: "health"})
 	w.killAt("database back: after")
 	now := w.rowNames(filepath.Join(w.data, databaseName))

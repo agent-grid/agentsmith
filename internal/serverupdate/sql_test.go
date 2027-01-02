@@ -4,8 +4,10 @@ package serverupdate
 
 import (
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -19,10 +21,14 @@ func sqlOpen(path string) (*sql.DB, error) {
 }
 
 // template is a migrated database with four machines and an inventory of the
-// scaler. Making one takes long, so the tests copy it.
+// scaler. Making one takes long, so the tests copy it. SQLite reads the whole
+// schema whenever a database is opened, which is most of the time of these
+// tests: so files has only the tables that the updater reads, as the migrations
+// made them. whole has all of them, for TestUpdate.
 var template struct {
 	sync.Once
 	files  map[string][]byte
+	whole  map[string][]byte
 	schema int
 }
 
@@ -49,12 +55,18 @@ func makeTemplate(t *testing.T) {
 			t.Fatal(err)
 		}
 		s.Close()
-		template.files = map[string][]byte{}
-		for _, n := range []string{databaseName, databaseName + ".handsoff"} {
-			if template.files[n], err = os.ReadFile(filepath.Join(dir, n)); err != nil {
-				t.Fatal(err)
+		read := func() map[string][]byte {
+			files := map[string][]byte{}
+			for _, n := range []string{databaseName, databaseName + ".handsoff"} {
+				if files[n], err = os.ReadFile(filepath.Join(dir, n)); err != nil {
+					t.Fatal(err)
+				}
 			}
+			return files
 		}
+		template.whole = read()
+		dropUnread(t, path)
+		template.files = read()
 		f, err := store.InspectForUpdate(t.Context(), path, store.UpdateInspect{})
 		if err != nil {
 			t.Fatal(err)
@@ -63,9 +75,43 @@ func makeTemplate(t *testing.T) {
 	})
 }
 
-func copyTemplate(t *testing.T, dir string) {
+// dropUnread drops the tables that the updater does not read.
+func dropUnread(t *testing.T, path string) {
+	db, err := sqlOpen(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	rows, err := db.Query(`SELECT type, name FROM sqlite_schema WHERE type IN ('trigger','view')
+		UNION ALL SELECT type, name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'scaler_%'
+			AND name NOT IN ('schema_migrations','machines','jobs','settings')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var drop strings.Builder
+	for rows.Next() {
+		var kind, name string
+		if err := rows.Scan(&kind, &name); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(&drop, "DROP %s IF EXISTS %q;\n", kind, name)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("PRAGMA foreign_keys=0;" + drop.String() + "VACUUM;"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func copyTemplate(t *testing.T, dir string, whole bool) {
 	makeTemplate(t)
-	for n, data := range template.files {
+	files := template.files
+	if whole {
+		files = template.whole
+	}
+	for n, data := range files {
 		if err := os.WriteFile(filepath.Join(dir, n), data, 0600); err != nil {
 			t.Fatal(err)
 		}

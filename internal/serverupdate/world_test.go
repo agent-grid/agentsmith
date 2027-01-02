@@ -55,46 +55,46 @@ type killed struct{ step string }
 // world is a made-up machine: real folders and a real database, and fakes for
 // all the rest.
 type world struct {
-	t          *testing.T
-	folder     string
-	data       string
-	program    string
-	wall       time.Time
-	up         time.Duration
-	boot       int
-	noBoot     bool
-	timers     []*timer
-	releases   map[string]map[string][]byte
-	hidden     map[string]bool // withdrawn
-	listErr    error
-	noGet      string // a file that can't be downloaded
-	sent       []string
-	ran        map[string]bool // digests of the programs that were run
-	sendErr    error
-	pid        int
-	pids       int
-	running    string // the digest of the running program
-	runs       build
-	began      time.Duration // when it was started
-	stops      int
-	starts     int
-	stopErr    error
-	slow       map[string]time.Duration // how long an operation of Data takes
-	broken     map[string]error
-	soundBad   bool
-	free       map[string]uint64
-	dev        map[string]uint64
-	noAgents   bool
-	packaged   bool
-	own        string
-	steps      []string
-	killIn     int // the round is killed at the n-th step from now; 0: never
-	quick      bool
-	wholeTrust bool
-	locked     bool // somebody really has the lock
-	rows       int
-	onStep     func(string)
-	ctx        context.Context
+	t        *testing.T
+	folder   string
+	data     string
+	program  string
+	wall     time.Time
+	up       time.Duration
+	boot     int
+	noBoot   bool
+	timers   []*timer
+	releases map[string]map[string][]byte
+	hidden   map[string]bool // withdrawn
+	listErr  error
+	noGet    string // a file that can't be downloaded
+	sent     []string
+	ran      map[string]bool // digests of the programs that were run
+	sendErr  error
+	pid      int
+	pids     int
+	running  string // the digest of the running program
+	runs     build
+	began    time.Duration // when it was started
+	stops    int
+	starts   int
+	stopErr  error
+	slow     map[string]time.Duration // how long an operation of Data takes
+	broken   map[string]error
+	soundBad bool
+	free     map[string]uint64
+	dev      map[string]uint64
+	noAgents bool
+	packaged bool
+	own      string
+	steps    []string
+	killIn   int // the round is killed at the n-th step from now; 0: never
+	real     bool
+	locked   bool // somebody really has the lock
+	rows     int
+	onStep   func(string)
+	seen     map[string]int64 // what agents reported and is not yet written
+	ctx      context.Context
 }
 
 type timer struct {
@@ -114,7 +114,11 @@ const (
 	newVersion = "v0.2.1"
 )
 
-func newWorld(t *testing.T) *world {
+func newWorld(t *testing.T) *world { t.Helper(); return makeWorld(t, false) }
+
+// makeWorld with real has the whole database, the whole rule of who may own a
+// folder, real syncs and a look every 10 seconds.
+func makeWorld(t *testing.T, real bool) *world {
 	t.Helper()
 	base := testutil.TrustedTempDir(t, config.SystemTrust().CheckPath)
 	w := &world{t: t, folder: filepath.Join(base, "updater"), data: filepath.Join(base, "data"), program: filepath.Join(base, "bin", "agentsmith"),
@@ -129,7 +133,8 @@ func newWorld(t *testing.T) *world {
 	w.write(w.program, build{Version: oldVersion}.bytes(), 0755)
 	w.write(filepath.Join(w.data, "dist", "checksums.txt"), []byte("old\n"), 0644)
 	w.write(filepath.Join(w.data, "server.json"), []byte(`{"public_url":"http://127.0.0.1:7878"}`), 0600)
-	copyTemplate(t, w.data)
+	w.real = real
+	copyTemplate(t, w.data, real)
 	w.addRows(3)
 	w.boots()
 	return w
@@ -250,8 +255,8 @@ func (w *world) Boot() (string, time.Duration, error) {
 }
 func (w *world) Elapsed() time.Duration { return time.Duration(w.boot)*1000*time.Hour + w.up }
 func (w *world) Sleep(ctx context.Context, d time.Duration) error {
-	if w.quick {
-		d *= 7 // fewer looks
+	if !w.real {
+		d *= 8 // fewer looks, but an agent stays fresh between two
 	}
 	w.pass(d)
 	w.step("sleep")
@@ -266,12 +271,14 @@ func (w *world) WithTimeout(ctx context.Context, d time.Duration) (context.Conte
 // The service.
 
 func (w *world) boots() { // the service manager starts what is in place
+	w.writeSeen()
 	w.pid, w.running = 0, ""
 	w.Start(context.Background())
 }
 
 func (w *world) Stop(ctx context.Context) error {
 	w.stops++
+	w.writeSeen()
 	if d := w.slow["stop"]; d > 0 {
 		w.pass(d)
 	}
@@ -349,11 +356,6 @@ func (w *world) report() {
 	if w.pid == 0 || w.noAgents {
 		return
 	}
-	s, err := sqlOpen(filepath.Join(w.data, databaseName))
-	if err != nil {
-		return
-	}
-	defer s.Close()
 	ids := []string{"m1", "m2", "m3", "m4"}
 	switch w.runs.Broken {
 	case "agents":
@@ -363,9 +365,30 @@ func (w *world) report() {
 	case "own":
 		ids = ids[1:]
 	}
+	w.seen = map[string]int64{}
 	for _, id := range ids {
-		s.Exec(`UPDATE machines SET last_seen_at=? WHERE id=?`, w.wall.Unix(), id)
+		w.seen[id] = w.wall.Unix()
 	}
+}
+
+// writeSeen writes what was reported. Opening the database takes long, so this
+// waits until the server stops, and Do adds what is not yet written. With real,
+// it is written before every read.
+func (w *world) writeSeen() {
+	if len(w.seen) == 0 {
+		return
+	}
+	s, err := sqlOpen(filepath.Join(w.data, databaseName))
+	if err != nil {
+		return
+	}
+	defer s.Close()
+	var q strings.Builder
+	for id, at := range w.seen {
+		fmt.Fprintf(&q, "UPDATE machines SET last_seen_at=%d WHERE id='%s';", at, id)
+	}
+	s.Exec(q.String())
+	w.seen = nil
 }
 
 func (w *world) Look(_ context.Context, address string) (Look, error) {
@@ -473,7 +496,18 @@ func (w *world) Do(ctx context.Context, q Request) (Reply, error) {
 	if err := w.broken[q.Op]; err != nil {
 		return Reply{}, err
 	}
+	if w.real {
+		w.writeSeen()
+	}
 	got, err := LocalData{Dir: w.data, hook: w.step, sync: w.sync()}.Do(ctx, sent)
+	if w.pid != 0 && q.Op == OpInspect && !q.Copy {
+		for i := range got.Facts.Agents {
+			a := &got.Facts.Agents[i]
+			if at, ok := w.seen[a.ID]; ok {
+				a.SeenAt, a.Online = at, time.Unix(q.Now, 0).Sub(time.Unix(at, 0)) <= store.OnlineAfter
+			}
+		}
+	}
 	if q.Op == OpSpace {
 		got.Dev = w.dev["data"]
 		if free, ok := w.free["data"]; ok {
@@ -518,15 +552,15 @@ func quickTrust() config.Trust {
 }
 
 func (w *world) sync() func(*os.File) error {
-	if w.quick {
-		return func(*os.File) error { return nil }
+	if w.real {
+		return nil
 	}
-	return nil
+	return func(*os.File) error { return nil } // TestUpdate has the real one
 }
 
 func (w *world) updater() *Updater {
 	trust := quickTrust()
-	if w.wholeTrust {
+	if w.real {
 		trust = config.SystemTrust()
 	}
 	return &Updater{Folder: w.folder, Program: w.program, GOOS: "linux", GOARCH: "amd64", Trust: trust, Owner: uint32(os.Geteuid()),

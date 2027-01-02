@@ -22,7 +22,6 @@ import (
 // due is a world in which a release may go in at once.
 func due(t *testing.T, b build) *world {
 	w := newWorld(t)
-	w.quick = true
 	if b.Version == "" {
 		b.Version = newVersion
 	}
@@ -32,8 +31,8 @@ func due(t *testing.T, b build) *world {
 }
 
 func TestUpdate(t *testing.T) {
-	w := newWorld(t)
-	w.wholeTrust = true // and real fsyncs, and a look every 10 seconds
+	t.Parallel()
+	w := makeWorld(t, true)
 	w.addRelease(build{Version: newVersion, Migrates: true})
 	w.due()
 	if len(w.sent) != 1 || !strings.Contains(w.sent[0], newVersion) || !strings.Contains(w.sent[0], "about 12 hours") || !strings.Contains(w.sent[0], testCommit[:12]) {
@@ -60,6 +59,7 @@ func TestUpdate(t *testing.T) {
 }
 
 func TestGoesBack(t *testing.T) {
+	t.Parallel()
 	for _, why := range []string{"start", "health", "page", "version", "other file", "agents", "own", "restarts", "jobs", "too late", "breaks later"} {
 		t.Run(why, func(t *testing.T) {
 			w := due(t, build{Migrates: true, Broken: why})
@@ -85,6 +85,7 @@ func TestGoesBack(t *testing.T) {
 
 // The twins of TestGoesBack: this much is allowed.
 func TestStays(t *testing.T) {
+	t.Parallel()
 	for _, why := range []string{"late", "half"} {
 		t.Run(why, func(t *testing.T) {
 			w := due(t, build{Broken: why})
@@ -102,6 +103,7 @@ func TestStays(t *testing.T) {
 
 // Healthy in every way, but the wrong version or the wrong file.
 func TestWrongVersionOrFileNeverStays(t *testing.T) {
+	t.Parallel()
 	for why, reason := range map[string]string{"version": "names another version", "other file": "runs another program"} {
 		w := due(t, build{Broken: why})
 		if res := w.mustRound(WentBack); !strings.Contains(res.Reason, reason) {
@@ -114,6 +116,7 @@ func TestWrongVersionOrFileNeverStays(t *testing.T) {
 }
 
 func TestNeitherComesUp(t *testing.T) {
+	t.Parallel()
 	w := due(t, build{Migrates: true, Broken: "health"})
 	w.onStep = func(s string) {
 		if s == "program back: after" { // the old one is broken as well
@@ -147,6 +150,7 @@ func TestNeitherComesUp(t *testing.T) {
 }
 
 func TestSignature(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		change func(w *world, files map[string][]byte)
 		good   bool
@@ -178,6 +182,7 @@ func TestSignature(t *testing.T) {
 
 // A file that is not what the signed list says is never run and never put in.
 func TestFiles(t *testing.T) {
+	t.Parallel()
 	for name, change := range map[string]func(w *world, f map[string][]byte){
 		"program changed":   func(_ *world, f map[string][]byte) { f["agentsmith-linux-amd64"][3]++ },
 		"other one changed": func(_ *world, f map[string][]byte) { f["agentsmith-darwin-arm64"][0]++ },
@@ -212,6 +217,7 @@ func TestFiles(t *testing.T) {
 }
 
 func TestWhichRelease(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		installed string
 		offered   []string
@@ -256,6 +262,7 @@ func TestWhichRelease(t *testing.T) {
 
 // The delay counts from the first look at these very files.
 func TestDelay(t *testing.T) {
+	t.Parallel()
 	install := func(w *world) bool { w.round(); return w.programVersion() != oldVersion }
 	setting := func(w *world, s string) { w.write(filepath.Join(w.folder, settingsFile), []byte(s), 0600) }
 	t.Run("12 hours", func(t *testing.T) {
@@ -353,6 +360,7 @@ func TestDelay(t *testing.T) {
 
 // No setting of the clock makes the wait shorter.
 func TestClockJumps(t *testing.T) {
+	t.Parallel()
 	for name, change := range map[string]func(*world){
 		"forward": func(w *world) { w.wall = w.wall.AddDate(1, 0, 0) },
 		"back":    func(w *world) { w.wall = w.wall.AddDate(-1, 0, 0) },
@@ -405,8 +413,8 @@ func TestClockJumps(t *testing.T) {
 
 // Releases that come faster than the delay must not stop all updates.
 func TestManyReleases(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
-	w.quick = true
 	installed := []string{}
 	for h := range 48 {
 		if h%3 == 0 {
@@ -435,6 +443,7 @@ func TestManyReleases(t *testing.T) {
 func atoi(s string) (n int) { fmt.Sscan(s, &n); return n }
 
 func TestSeveralReady(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	w.addRelease(build{Version: "v0.2.1"})
 	w.mustRound(Waiting)
@@ -458,6 +467,7 @@ func TestSeveralReady(t *testing.T) {
 }
 
 func TestWithdrawn(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	w.addRelease(build{Version: newVersion})
 	w.due()
@@ -486,6 +496,7 @@ func TestWithdrawn(t *testing.T) {
 }
 
 func TestAtMostTenSeen(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	for i := range 14 {
 		w.addRelease(build{Version: fmt.Sprintf("v0.3.%d", i)})
@@ -499,6 +510,7 @@ func TestAtMostTenSeen(t *testing.T) {
 }
 
 func TestHold(t *testing.T) {
+	t.Parallel()
 	w := due(t, build{})
 	hold := filepath.Join(w.data, HoldFile)
 	w.write(hold, nil, 0600)
@@ -540,6 +552,7 @@ func TestHold(t *testing.T) {
 }
 
 func TestPowerWaits(t *testing.T) {
+	t.Parallel()
 	w := due(t, build{})
 	s := w.store()
 	w.exec(s, `INSERT INTO scaler_actions(at,machine_id,action,kind) VALUES(1,'m1','start','auto')`)
@@ -556,6 +569,7 @@ func TestPowerWaits(t *testing.T) {
 // The scaler was switched on and its inventory changed while the new version
 // was checked. It goes back all the same, and says so.
 func TestPowerDuringTheCheck(t *testing.T) {
+	t.Parallel()
 	w := due(t, build{Migrates: true, Broken: "breaks later"})
 	w.onStep = func(s string) {
 		if s == "check: before" && w.runs.Version == newVersion {
@@ -576,6 +590,7 @@ func TestPowerDuringTheCheck(t *testing.T) {
 }
 
 func TestProtocol(t *testing.T) {
+	t.Parallel()
 	for protocol, want := range map[string]string{"1-2": Updated, "2-3": Updated, "3-4": Waiting, "1-1": Waiting, "none": Waiting} {
 		w := due(t, build{Protocol: protocol})
 		if w.mustRound(want); want == Waiting && w.stops > 0 {
@@ -595,6 +610,7 @@ func TestProtocol(t *testing.T) {
 }
 
 func TestRoom(t *testing.T) {
+	t.Parallel()
 	size := func(w *world) uint64 {
 		r, err := LocalData{Dir: w.data}.Do(t.Context(), Request{Op: OpSpace})
 		if err != nil {
@@ -631,6 +647,7 @@ func TestRoom(t *testing.T) {
 
 // The server must not be down for more than 8 minutes before the swap.
 func TestTooLongDown(t *testing.T) {
+	t.Parallel()
 	for _, op := range []string{"stop", OpCopy} {
 		w := due(t, build{})
 		w.slow[op] = maxDown - time.Second
@@ -660,6 +677,7 @@ func TestTooLongDown(t *testing.T) {
 
 // What goes wrong before the swap ends with the old server and its rows.
 func TestCopyFails(t *testing.T) {
+	t.Parallel()
 	for name, set := range map[string]func(*world){
 		"disk full":    func(w *world) { w.broken[OpCopy] = errors.New("database or disk is full") },
 		"not sound":    func(w *world) { w.soundBad = true },
@@ -678,8 +696,8 @@ func TestCopyFails(t *testing.T) {
 }
 
 func TestKeepsThreeCopies(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
-	w.quick = true
 	for i := range 5 {
 		w.addRelease(build{Version: fmt.Sprintf("v0.3.%d", i)})
 		w.due()
@@ -691,6 +709,7 @@ func TestKeepsThreeCopies(t *testing.T) {
 }
 
 func TestSecondRoundEndsQuietly(t *testing.T) {
+	t.Parallel()
 	for _, dir := range []string{"updater", "bin"} {
 		w := due(t, build{})
 		path := w.folder
@@ -713,6 +732,7 @@ func TestSecondRoundEndsQuietly(t *testing.T) {
 
 // A polite stop is taken only where the server runs.
 func TestToldToStop(t *testing.T) {
+	t.Parallel()
 	for _, at := range []string{"stop: before", "copy: before", "program in: before", "check: right"} {
 		w := due(t, build{})
 		ctx, stop := context.WithCancel(t.Context())
@@ -734,6 +754,7 @@ func TestToldToStop(t *testing.T) {
 }
 
 func TestChangedByHand(t *testing.T) {
+	t.Parallel()
 	w := due(t, build{})
 	w.onStep = func(s string) {
 		if s == "check: right" {
@@ -751,6 +772,7 @@ func TestChangedByHand(t *testing.T) {
 
 // A check that is cut off again and again is no good version.
 func TestCutOffThreeTimes(t *testing.T) {
+	t.Parallel()
 	w := due(t, build{})
 	for range 3 {
 		w.onStep = func(s string) {
@@ -769,6 +791,7 @@ func TestCutOffThreeTimes(t *testing.T) {
 
 // An older round must be understood, and another format never guessed at.
 func TestOtherJournal(t *testing.T) {
+	t.Parallel()
 	w := due(t, build{})
 	w.write(filepath.Join(w.folder, journalFile), []byte(`{"format":2,"round":"0123456789abcdef"}`), 0600)
 	if w.mustRound(Failed); w.stops != 0 {
@@ -777,6 +800,7 @@ func TestOtherJournal(t *testing.T) {
 }
 
 func TestFoldersMustBeClosed(t *testing.T) {
+	t.Parallel()
 	for _, dir := range []string{"updater", "bin"} {
 		w := due(t, build{})
 		path := filepath.Join(filepath.Dir(w.folder), dir)
@@ -790,6 +814,7 @@ func TestFoldersMustBeClosed(t *testing.T) {
 }
 
 func TestStepNames(t *testing.T) {
+	t.Parallel()
 	w := due(t, build{Broken: "health"})
 	w.mustRound(WentBack)
 	// The state is written before what it names.
@@ -806,6 +831,7 @@ func TestStepNames(t *testing.T) {
 
 // A program that is not the signed one is not even asked for its version.
 func TestOnlyASignedProgramIsRun(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	w.addRelease(build{Version: newVersion})
 	other := build{Version: newVersion, Pad: 1}.bytes()
@@ -829,6 +855,7 @@ func TestOnlyASignedProgramIsRun(t *testing.T) {
 
 // Time that counted without a message does not count once one is needed.
 func TestMessageNeededAgain(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	path := filepath.Join(w.folder, settingsFile)
 	w.write(path, []byte(`{"no_message_needed":true}`), 0600)
