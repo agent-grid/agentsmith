@@ -115,7 +115,7 @@ func TestNoRoomToGoBack(t *testing.T) {
 			if w.pid == 0 || w.runs.Version != newVersion || w.stops != 1 || !strings.Contains(res.Reason, "MiB free") || !strings.Contains(res.Reason, newVersion+" runs") {
 				t.Fatalf("%s: %d stops, %+v", disk, w.stops, res)
 			}
-			w.pass(time.Hour)
+			w.pass(5 * time.Minute)
 		}
 		w.onStep = nil
 		delete(w.free, disk)
@@ -139,7 +139,7 @@ func TestCanNotGoBack(t *testing.T) {
 		if want := map[bool]string{true: NeedsPerson, false: Failed}[i >= maxTries-1]; res.Outcome != want || w.pid == 0 || w.stops != 1 {
 			t.Errorf("round %d: %+v, pid %d, %d stops", i, res, w.pid, w.stops)
 		}
-		w.pass(time.Hour)
+		w.pass(5 * time.Minute)
 	}
 }
 

@@ -27,6 +27,7 @@ const (
 	startEvery   = 30 * time.Second // while nothing runs
 	lookBefore   = time.Minute      // for the look before the stop
 	tryAgain     = 10 * time.Second // after a step of going back that failed
+	backWithin   = time.Hour        // after the copy, an older database goes over what a server may have written
 	tryFor       = 3 * time.Minute  // all such tries of a round together
 	lookEvery    = 10 * time.Second
 	agentFresh   = 90 * time.Second // an agent that was not heard from for this long is gone

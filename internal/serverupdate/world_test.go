@@ -180,6 +180,8 @@ func (w *world) addRows(n int) {
 	}
 }
 
+func (w *world) lastRow() string { return fmt.Sprintf("row%04d", w.rows) }
+
 func (w *world) rowNames(path string) []string {
 	w.t.Helper()
 	s, err := sqlOpen(path)

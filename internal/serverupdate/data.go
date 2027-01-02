@@ -92,7 +92,8 @@ type Reply struct {
 	Address string            `json:"address,omitempty"`
 	Facts   store.UpdateFacts `json:"facts,omitzero"`
 	HadDist bool              `json:"had_dist,omitempty"`
-	File    FileID            `json:"file,omitzero"` // OpReady: what it made. OpInspect: the live database
+	File    FileID            `json:"file,omitzero"`   // OpReady: what it made. OpInspect: the live database
+	Saved   bool              `json:"saved,omitempty"` // OpAside made a copy
 	// OpTidy kept the other dist/, because the live one is not of that program.
 	KeptDist bool `json:"kept_dist,omitempty"`
 }
@@ -268,7 +269,8 @@ func (l LocalData) Do(ctx context.Context, r Request) (out Reply, err error) {
 		out.File, err = d.ready(r.Round)
 		return out, err
 	case OpAside:
-		return out, d.aside(r.Round, r.File)
+		out.Saved, err = d.aside(r.Round, r.File)
+		return out, err
 	case OpBack:
 		return out, d.back(ctx, r.Round, r.File)
 	case OpTidy:
@@ -568,69 +570,69 @@ var beside = []string{"-wal", "-journal", "-shm"}
 //
 // A later try makes the copy again, since a server may have run in between. The
 // earlier one goes only when the new one is in its place.
-func (d *dataFolder) aside(round string, id FileID) error {
+func (d *dataFolder) aside(round string, id FileID) (saved bool, err error) {
 	k, live, err := kind(d.root, databaseName)
 	switch {
 	case err != nil:
-		return err
+		return false, err
 	case k == "" || k == "file" && isFile(live, id):
-		return nil // nothing to save, or the older one is in place already
+		return false, nil // nothing to save, or the older one is in place already
 	case k != "file":
-		return errors.New("the database is not a regular file")
+		return false, errors.New("the database is not a regular file")
 	}
 	asides, err := makeDir(d.work, "aside")
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer asides.Close()
 	next, last := "next-"+round, "last-"+round
 	if err := asides.RemoveAll(next); err != nil {
-		return err
+		return false, err
 	}
 	to, err := makeDir(asides, next)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer to.Close()
 	for _, more := range []string{"", "-wal", "-journal"} { // SQLite makes a new -shm
 		if k, _, err := kind(d.root, databaseName+more); err != nil {
-			return err
+			return false, err
 		} else if k == "" {
 			continue
 		}
 		if err := d.copyTwice(to, databaseName+more); err != nil {
 			_ = asides.RemoveAll(next)
-			return fmt.Errorf("the newer database could not be saved: %s %w", databaseName+more, err)
+			return false, fmt.Errorf("the newer database could not be saved: %s %w", databaseName+more, err)
 		}
 		d.hook("data: saved a file aside")
 	}
 	if err := d.syncAll(to); err != nil {
-		return err
+		return false, err
 	}
 	k, _, err = kind(asides, round)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if k != "" && k != "dir" {
-		return errors.New("the place of the newer database is not a folder")
+		return false, errors.New("the place of the newer database is not a folder")
 	}
 	if k == "dir" {
 		if err := asides.RemoveAll(last); err != nil {
-			return err
+			return false, err
 		}
 		if err := asides.Rename(round, last); err != nil {
-			return err
+			return false, err
 		}
 		d.hook("data: renamed the earlier aside")
 	}
 	if err := asides.Rename(next, round); err != nil {
-		return err
+		return false, err
 	}
 	d.hook("data: renamed aside")
 	if err := d.syncAll(asides, d.work); err != nil {
-		return err
+		return false, err
 	}
-	return asides.RemoveAll(last)
+	return true, asides.RemoveAll(last)
 }
 
 // copyTwice copies a file of the data folder and reads both again: they must be

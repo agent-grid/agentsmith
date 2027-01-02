@@ -46,8 +46,16 @@ type journal struct {
 	Own      string           `json:"own_machine,omitempty"`
 	File     FileID           `json:"file"` // the restored database
 	Tries    int              `json:"tries"`
-	Reason   string           `json:"reason,omitempty"`
-	Notes    []string         `json:"notes,omitempty"`
+	// Copied counts the time since the copy was made, and CopiedAt is when, by
+	// the clock, for people. Gap: the computer started again in between, so some
+	// time before that is not counted.
+	Copied   counted `json:"copied"`
+	CopiedAt string  `json:"copied_at,omitempty"`
+	Gap      bool    `json:"gap,omitempty"`
+	// Moved says which writes are only in aside/, when something was saved there.
+	Moved  string   `json:"moved,omitempty"`
+	Reason string   `json:"reason,omitempty"`
+	Notes  []string `json:"notes,omitempty"`
 }
 
 func readJournal(dir *upgrade.Folder) (*journal, error) {
@@ -218,6 +226,10 @@ func (r *round) stopAndCopy(before store.UpdateFacts) error {
 	if inTime(err) != nil {
 		return fmt.Errorf("the database can't be read: %w", inTime(err))
 	}
+	if boot, up, err := r.Clock.Boot(); err == nil {
+		r.j.Copied.add(boot, up)
+	}
+	r.j.CopiedAt = r.Clock.Now().UTC().Format(time.RFC3339)
 	err = r.step("copy", func() error {
 		_, err := r.Data.Do(ctx, Request{Op: OpCopy, Round: r.j.Round})
 		return err
@@ -403,6 +415,68 @@ func (r *round) persistIn(state string) error {
 	return r.persist(func() error { return r.enter(state) })
 }
 
+// age is the counted time since the copy was made; ok is false when it can't be
+// known.
+func (r *round) age() (_ time.Duration, ok bool) {
+	c := &r.j.Copied
+	boot, up, err := r.Clock.Boot()
+	if err != nil || boot == "" || c.Boot == "" {
+		return 0, false
+	}
+	r.j.Gap = r.j.Gap || c.Boot != boot
+	c.add(boot, up)
+	return c.Sum, true
+}
+
+// tooLate says why nothing may be put back any more: the copy is older than an
+// hour, and a server could have written since. Without a pair that fits, none
+// could, and going back is right at any age. An error: it can't be told now.
+func (r *round) tooLate() (string, error) {
+	age, ok := r.age()
+	if ok && age <= backWithin {
+		return "", nil
+	}
+	_, l := r.fits()
+	switch {
+	case l.unknown:
+		return "", errors.New(l.says)
+	case !l.runs || l.restored:
+		return "", nil
+	}
+	old := "more than an hour ago"
+	if !ok {
+		old = "and how long ago that is can't be counted"
+	}
+	return fmt.Sprintf("the copy of the old database was made at %s, %s, and a server may have written since. So nothing was put back, and a person must choose between what is in place and that copy (%s)",
+		r.j.CopiedAt, old, filepath.Join(workName, copyName(r.j.Round))), nil
+}
+
+// late ends going back when it is too late for it, or can't be told.
+func (r *round) late() (Result, bool) {
+	why, err := r.tooLate()
+	if err != nil {
+		return r.again(err), true
+	}
+	if why == "" {
+		return Result{}, false
+	}
+	return r.stuck(fmt.Sprintf("%s is not good (%s), but %s", r.j.To, r.j.Reason, why)), true
+}
+
+// moved says what is only in aside/ after the database went back.
+func (r *round) moved() string {
+	age, ok := r.age()
+	n := int((age + time.Minute - 1) / time.Minute)
+	long := fmt.Sprintf("%d minutes", n)
+	switch {
+	case !ok:
+		long = "time, not known how long,"
+	case r.j.Gap:
+		long = fmt.Sprintf("at least %d minutes", n)
+	}
+	return fmt.Sprintf("what the server wrote in the %s after the copy was made is not in the database that was put back, only in %s", long, filepath.Join(workName, "aside", r.j.Round))
+}
+
 // goBack puts program, dist/ and database back. Every step looks first whether
 // it was done already. What needs room comes before the step that it is for can
 // leave a pair that does not fit: first, while the new server may still run, the
@@ -411,6 +485,7 @@ func (r *round) persistIn(state string) error {
 func (r *round) goBack(reason string) Result {
 	j := r.j
 	r.until = 0 // the few minutes begin now
+	r.age()     // noted with the next state
 	if j.State != stGoingBack {
 		j.Reason, j.Tries = reason, 0
 		if err := r.persistIn(stGoingBack); err != nil {
@@ -426,6 +501,9 @@ func (r *round) goBack(reason string) Result {
 			delete(r.st.Bad, j.To) // the next round notes it
 			return r.again(err)
 		}
+	}
+	if res, yes := r.late(); yes {
+		return res
 	}
 	if why := r.roomBack(); why != "" {
 		return r.again(errors.New(why))
@@ -457,6 +535,9 @@ func (r *round) goBack(reason string) Result {
 			return r.again(err)
 		}
 	}
+	if res, yes := r.late(); yes { // the copies may have taken long
+		return res
+	}
 	if err := r.persist(func() error {
 		return r.step("stop", func() error {
 			ctx, cancel := r.must(2 * time.Minute)
@@ -477,8 +558,17 @@ func (r *round) goBack(reason string) Result {
 		}
 	}
 	if err := r.persist(func() error {
-		return r.step("database aside", func() error { _, err := r.do(Request{Op: OpAside, File: j.File}); return err })
+		return r.step("database aside", func() error {
+			out, err := r.do(Request{Op: OpAside, File: j.File})
+			if out.Saved {
+				j.Moved = r.moved()
+			}
+			return err
+		})
 	}); err != nil {
+		return r.again(err)
+	}
+	if err := r.persistIn(stGoingBack); err != nil { // with Moved
 		return r.again(err)
 	}
 	// The program before the database: an old program refuses a database that
@@ -550,6 +640,9 @@ func (r *round) watchOld() Result {
 	if err := r.start(); err != nil {
 		r.note("the start of the server: %v", err)
 	}
+	if j.Moved != "" {
+		r.note("%s", j.Moved)
+	}
 	err := r.watch(want{program: j.Old, version: j.From, schema: j.Schema, sameSchema: true, machines: j.Machines, jobs: j.Jobs, sound: true, start: true})
 	if errors.Is(err, errStopped) {
 		return Result{Outcome: WentBack, From: j.From, To: j.To, Reason: j.Reason + "; " + err.Error()}
@@ -570,6 +663,9 @@ type left struct {
 	says string
 	// mixed: the old version has the database of the new one, which it can read.
 	mixed bool
+	// restored: the old version has its own database back.
+	restored bool
+	unknown  bool // it can't be told whether the two fit
 }
 
 // fits says whether the program in place can run with the database in place,
@@ -579,7 +675,7 @@ func (r *round) fits() (name string, l left) {
 	sum, err := r.prog.Hash(r.live)
 	switch {
 	case err != nil:
-		return "", left{says: "the program in place can't be read"}
+		return "", left{says: "the program in place can't be read", unknown: true}
 	case sum == j.New: // it reads every database that this round had
 		return j.To, left{runs: true}
 	case sum != j.Old:
@@ -598,9 +694,9 @@ func (r *round) fits() (name string, l left) {
 	}
 	switch {
 	case err != nil:
-		return j.From, left{says: fmt.Sprintf("%s is in place, and whether the database fits it can't be read: %v", j.From, err)}
+		return j.From, left{says: fmt.Sprintf("%s is in place, and whether the database fits it can't be read: %v", j.From, err), unknown: true}
 	case j.File != (FileID{}) && out.File == j.File:
-		return j.From, left{runs: true}
+		return j.From, left{runs: true, restored: true}
 	case out.Facts.Schema == j.Schema:
 		return j.From, left{runs: true, mixed: true}
 	}
@@ -702,6 +798,7 @@ func (r *round) stay(reason string, l left) Result {
 // manager may have started whatever was in place.
 func (r *round) goOn() Result {
 	j := r.j
+	r.age() // noted with the next state
 	if j.State == stStuck {
 		return Result{Outcome: NeedsPerson, From: j.From, To: j.To, Reason: j.Reason, Notes: j.Notes}
 	}
