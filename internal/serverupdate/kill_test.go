@@ -117,7 +117,12 @@ func (w *world) sound(s scene) {
 // A round is killed at every step, with and without a reboot after it, and a
 // third time the next round is killed too. The end is always the new version,
 // whole, or the old one with its rows.
+//
+// With the race detector, which makes this many times slower, every step is
+// still killed, but with only one of the three, in turn. All of them run without
+// it, or with AGENTSMITH_KILL_ALL=1.
 func TestKilledAtEveryStep(t *testing.T) {
+	inTurn := raceDetector && os.Getenv("AGENTSMITH_KILL_ALL") == ""
 	for _, s := range scenes {
 		whole := s.world(t)
 		if res, _ := whole.round(); res.Outcome != s.ends {
@@ -125,8 +130,8 @@ func TestKilledAtEveryStep(t *testing.T) {
 		}
 		whole.sound(s)
 		for i, n := range kills(whole.steps) {
-			for _, after := range []string{"", "reboot", "second kill"} {
-				if testing.Short() && i%5 != 0 {
+			for j, after := range []string{"", "reboot", "second kill"} {
+				if testing.Short() && i%5 != 0 || inTurn && i%3 != j {
 					continue
 				}
 				t.Run(fmt.Sprintf("%s/%d %s/%s", s.name, n, whole.steps[n-1], after), func(t *testing.T) {
