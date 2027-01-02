@@ -48,6 +48,7 @@ const (
 	OpDistIn    = "dist-in"    // renames folders; a link in the place of one is refused
 	OpDistBack  = "dist-back"  // the same
 	OpReady     = "ready"      // the copy opened with O_NOFOLLOW; the new file O_EXCL
+	OpSaved     = "saved"      // as aside, and writes nothing
 	OpAside     = "aside"      // database, -wal and -journal opened with O_NOFOLLOW; new files (O_EXCL) in a new folder
 	OpBack      = "back"       // Lstat of each, then remove and rename, which act on a name
 	OpTidy      = "tidy"       // removes names in our own folder, never what a link leads to
@@ -88,12 +89,13 @@ type Reply struct {
 	Free    uint64            `json:"free,omitempty"`
 	Dev     uint64            `json:"dev,omitempty"`
 	Size    int64             `json:"size,omitempty"` // the database with its -wal
+	WAL     int64             `json:"wal,omitempty"`  // the -wal alone
 	Copy    int64             `json:"copy,omitempty"` // the round's copy, when a round was named
 	Address string            `json:"address,omitempty"`
 	Facts   store.UpdateFacts `json:"facts,omitzero"`
 	HadDist bool              `json:"had_dist,omitempty"`
 	File    FileID            `json:"file,omitzero"`   // OpReady: what it made. OpInspect: the live database
-	Saved   bool              `json:"saved,omitempty"` // OpAside made a copy
+	Saved   bool              `json:"saved,omitempty"` // OpAside made a copy, OpSaved found one of what is there now
 	// OpTidy kept the other dist/, because the live one is not of that program.
 	KeptDist bool `json:"kept_dist,omitempty"`
 }
@@ -268,6 +270,9 @@ func (l LocalData) Do(ctx context.Context, r Request) (out Reply, err error) {
 	case OpReady:
 		out.File, err = d.ready(r.Round)
 		return out, err
+	case OpSaved:
+		out.Saved, err = d.saved(r.Round)
+		return out, err
 	case OpAside:
 		out.Saved, err = d.aside(r.Round, r.File)
 		return out, err
@@ -340,6 +345,9 @@ func (d *dataFolder) space(round string) (out Reply, err error) {
 			return out, fmt.Errorf("%s is not a regular file", name)
 		}
 		out.Size += info.Size()
+		if i == 1 {
+			out.WAL = info.Size()
+		}
 	}
 	if round != "" {
 		if k, info, err := kind(d.work, copyName(round)); err == nil && k == "file" {
@@ -570,7 +578,8 @@ var beside = []string{"-wal", "-journal", "-shm"}
 //
 // A later try copies again, since a server may have run in between. An earlier
 // copy is never replaced: it can have rows of a -wal that the live file never
-// got. The new one is put beside it, unless the two are the same.
+// got. The new one is put beside it. When the last one is the same as what is
+// there now, nothing is copied, so that this needs no room.
 func (d *dataFolder) aside(round string, id FileID) (saved bool, err error) {
 	k, live, err := kind(d.root, databaseName)
 	switch {
@@ -586,6 +595,15 @@ func (d *dataFolder) aside(round string, id FileID) (saved bool, err error) {
 		return false, err
 	}
 	defer asides.Close()
+	last, name, err := places(asides, round)
+	if err != nil {
+		return false, err
+	}
+	if last != "" {
+		if same, err := d.sameSaved(asides, last); same || err != nil {
+			return same, err
+		}
+	}
 	next := "next-" + round
 	if err := asides.RemoveAll(next); err != nil {
 		return false, err
@@ -610,29 +628,6 @@ func (d *dataFolder) aside(round string, id FileID) (saved bool, err error) {
 	if err := d.syncAll(to); err != nil {
 		return false, err
 	}
-	name, before := round, ""
-	for n := 2; ; n++ {
-		k, _, err := kind(asides, name)
-		if err != nil {
-			return false, err
-		}
-		if k == "" {
-			break
-		}
-		if k != "dir" {
-			return false, errors.New("the place of the newer database is not a folder")
-		}
-		name, before = fmt.Sprintf("%s-%d", round, n), name
-	}
-	if before != "" {
-		same, err := sameSaved(asides, before, next)
-		if err != nil {
-			return false, err
-		}
-		if same {
-			return true, asides.RemoveAll(next)
-		}
-	}
 	if err := asides.Rename(next, name); err != nil {
 		return false, err
 	}
@@ -640,27 +635,73 @@ func (d *dataFolder) aside(round string, id FileID) (saved bool, err error) {
 	return true, d.syncAll(asides, d.work)
 }
 
-// sameSaved compares two copies of aside.
-func sameSaved(asides *os.Root, a, b string) (bool, error) {
-	for _, more := range []string{"", "-wal", "-journal"} {
-		var sums [2]string
-		for i, dir := range []string{a, b} {
-			f, err := platform.RootOpenNoFollow(asides, filepath.Join(dir, databaseName+more), os.O_RDONLY|syscall.O_NONBLOCK, 0)
-			if errors.Is(err, fs.ErrNotExist) {
-				continue
-			}
-			if err != nil {
-				return false, err
-			}
-			h := sha256.New()
-			_, err = io.Copy(h, f)
-			f.Close()
-			if err != nil {
-				return false, err
-			}
-			sums[i] = hex.EncodeToString(h.Sum(nil))
+// places are the last copy of this round in aside/, or "", and the name that
+// the next one gets.
+func places(asides *os.Root, round string) (last, next string, err error) {
+	next = round
+	for n := 2; ; n++ {
+		k, _, err := kind(asides, next)
+		if err != nil {
+			return "", "", err
 		}
-		if sums[0] != sums[1] {
+		if k == "" {
+			return last, next, nil
+		}
+		if k != "dir" {
+			return "", "", errors.New("the place of the newer database is not a folder")
+		}
+		last, next = next, fmt.Sprintf("%s-%d", round, n)
+	}
+}
+
+// saved says whether the last copy in aside/ is what is there now.
+func (d *dataFolder) saved(round string) (bool, error) {
+	if k, _, err := kind(d.work, "aside"); k == "" || err != nil {
+		return false, err
+	}
+	asides, err := realDir(d.work, "aside")
+	if err != nil {
+		return false, err
+	}
+	defer asides.Close()
+	last, _, err := places(asides, round)
+	if last == "" || err != nil {
+		return false, err
+	}
+	return d.sameSaved(asides, last)
+}
+
+// sameSaved compares the live files with a copy of aside. An empty -wal is the
+// same as none.
+func (d *dataFolder) sameSaved(asides *os.Root, name string) (bool, error) {
+	sum := func(root *os.Root, name string) (string, error) {
+		f, err := platform.RootOpenNoFollow(root, name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", nil
+		}
+		if err != nil {
+			return "", err
+		}
+		defer f.Close()
+		if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+			return "", errors.New("is not a regular file")
+		}
+		h := sha256.New()
+		if n, err := io.Copy(h, f); err != nil || n == 0 {
+			return "", err
+		}
+		return hex.EncodeToString(h.Sum(nil)), nil
+	}
+	for _, more := range []string{"", "-wal", "-journal"} {
+		now, err := sum(d.root, databaseName+more)
+		if err != nil {
+			return false, fmt.Errorf("%s%s: %w", databaseName, more, err)
+		}
+		then, err := sum(asides, filepath.Join(name, databaseName+more))
+		if err != nil {
+			return false, fmt.Errorf("the saved %s%s: %w", databaseName, more, err)
+		}
+		if now != then {
 			return false, nil
 		}
 	}
